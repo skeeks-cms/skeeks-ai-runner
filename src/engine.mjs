@@ -4,6 +4,8 @@
  * opaque, or null for an API without resumable sessions. history contains the
  * site's visible messages; request and steps carry the current tool loop.
  * Tools and confirmations are executed by the service, never by this adapter.
+ * An adapter may declare `stateless: true` (the service then sends the whole context with
+ * every call) and `capabilities` (tools, images, sessions, effort, usage, cost).
  */
 export async function loadEngine(id) {
   switch (id) {
@@ -11,6 +13,8 @@ export async function loadEngine(id) {
       return (await import("./claude-engine.mjs")).createClaudeEngine(process.env.SKEEKS_AI_CLAUDE_PROFILE);
     case "codex":
       return (await import("./codex-engine.mjs")).codexEngine;
+    case "opencode":
+      return (await import("./opencode-engine.mjs")).opencodeEngine;
     default:
       throw new Error("Неизвестный движок SkeekS AI: " + id);
   }
