@@ -1,5 +1,7 @@
 {
   "name": "skeeks-ai-runner",
+  "version": "1.0.0",
+  "description": "Исполнитель SkeekS AI: адаптеры движков с общим договором шага",
   "private": true,
   "type": "module",
   "engines": {
