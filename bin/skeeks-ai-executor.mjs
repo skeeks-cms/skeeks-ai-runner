@@ -14,6 +14,7 @@ import {existsSync} from "node:fs";
 import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
 import {createLog} from "../src/executor/log.mjs";
 import {loadEngines, serve} from "../src/executor/executor.mjs";
+import {createSandbox} from "../src/executor/sandbox/index.mjs";
 
 const command = process.argv[2];
 const path = configPath(process.argv.slice(3));
@@ -65,6 +66,10 @@ async function check() {
   } else out("Рабочие папки: не настроены (раздел workspaces) — поручения идут без папки");
   const python = spawnSync(config.attachments.python, ["-c", "import PIL, fitz"], {encoding: "utf8", timeout: 15000, windowsHide: true});
   out("Разбор вложений: " + (python.error ? "недоступен — нет " + config.attachments.python : python.status === 0 ? "готов" : "частично — нет Pillow или PyMuPDF у " + config.attachments.python));
+  const sandbox = await createSandbox(config.sandbox).check();
+  out("Среда запуска (" + config.sandbox.mode + "): " + (sandbox.problems.length ? "не работает — " + sandbox.problems.join("; ")
+    : config.sandbox.mode === "none" ? "выключена — команды движков без изоляции, только для стенда и разработки" : "готова (" + Object.values(sandbox.details).join(", ") + ")"));
+  for (const warning of config.sandbox.mode === "none" ? [] : sandbox.warnings) out("Среда запуска: " + warning);
   try {
     const response = await fetch(config.service.url + "/", {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000)});
     out("Сервис: отвечает (HTTP " + response.status + ")");
@@ -72,7 +77,8 @@ async function check() {
     out("Сервис: не отвечает по " + config.service.url);
   }
   out(available ? "Готов: движков " + available + " из " + Object.keys(config.engines).length + "." : "Нет ни одного доступного движка.");
-  process.exit(available ? 0 : 1);
+  if (sandbox.problems.length) out("Служба не запустится: среда запуска не работает.");
+  process.exit(available && !sandbox.problems.length ? 0 : 1);
 }
 
 try {

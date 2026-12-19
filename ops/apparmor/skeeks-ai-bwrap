@@ -1,0 +1,25 @@
+# AppArmor profile for the SkeekS AI launch environment (README, «Среда запуска»).
+#
+# Ubuntu 24.04 and newer close unprivileged user namespaces for programs without a profile
+# (kernel.apparmor_restrict_unprivileged_userns=1): bubblewrap then fails with
+# "setting up uid map: Permission denied" or "loopback: Failed RTM_NEWADDR: Operation not permitted".
+# This profile lets /usr/bin/bwrap create them and confines nothing else — the form Ubuntu documents
+# for programs that need user namespaces. It applies to every user of bwrap on the machine.
+#
+# Install (ops/sandbox/install.sh does it):
+#   install -m 0644 ops/apparmor/skeeks-ai-bwrap /etc/apparmor.d/skeeks-ai-bwrap
+#   apparmor_parser -r /etc/apparmor.d/skeeks-ai-bwrap
+# Remove:
+#   apparmor_parser -R /etc/apparmor.d/skeeks-ai-bwrap && rm /etc/apparmor.d/skeeks-ai-bwrap
+#
+# Do not install it next to another profile attached to /usr/bin/bwrap (newer Ubuntu releases ship
+# bwrap-userns-restrict): two profiles for one program conflict.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile skeeks-ai-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/skeeks-ai-bwrap>
+}

@@ -2,6 +2,7 @@ import {readFileSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {isAbsolute, resolve, dirname} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
+import {normalizeSandbox} from "./sandbox/config.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -94,6 +95,8 @@ export function normalize(raw, base = process.cwd()) {
     log: {level: ["debug", "info", "warn", "error"].includes(raw.log?.level) ? raw.log.level : "info"},
     // Working folders of projects and chats (src/executor/workspace); null — runs work without a folder.
     workspaces: normalizeWorkspaces(raw.workspaces, value => expand(value, base), problems),
+    // The launch environment of engine commands: sandbox/config.mjs, README «Среда запуска».
+    sandbox: normalizeSandbox(raw.sandbox, base, problems),
   };
   if (listen.allowFrom !== undefined && !Array.isArray(listen.allowFrom)) problems.push("listen.allowFrom — список адресов, которым разрешено обращаться к службе");
   if (!["127.0.0.1", "::1", "localhost"].includes(config.listen.host) && !config.listen.allowFrom.length) {

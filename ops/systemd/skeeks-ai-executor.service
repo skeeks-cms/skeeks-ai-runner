@@ -41,7 +41,10 @@ TasksMax=256
 # Do not use IPAddressDeny/IPAddressAllow here: they also cut the executor's own outgoing calls
 # (CRM bridge, model providers).
 
-# Hardening of the executor; isolation of the engines' environment is step З1в-3.
+# Hardening of the executor itself. Engine commands run in the launch environment (README, «Среда запуска»):
+# units of this user's own systemd manager, outside this unit and its limits — ops/sandbox/install.sh sets
+# the limits of all launches together and writes the drop-in sandbox.conf (XDG_RUNTIME_DIR, ProtectHome).
+# RuntimeDirectory holds the sockets of the network mediator and of the key gateway of running launches.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -51,6 +54,8 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 StateDirectory=skeeks-ai-executor
 StateDirectoryMode=0700
+RuntimeDirectory=skeeks-ai-executor
+RuntimeDirectoryMode=0700
 UMask=0077
 
 [Install]
