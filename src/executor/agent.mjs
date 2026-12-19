@@ -69,7 +69,7 @@ async function chatTurn(s, turn, image, request = turn, steps = []) {
   if (stateless) turn = statelessTurn(s, turn, request, steps);
   const result = await s.run.step(signal => runEngineStep(s.engine, {
     binding, sessionId: stateless ? null : s.engineSession, turn, image, history: s.history, request, steps,
-    model: s.model || undefined, effort: s.effort || undefined, signal,
+    model: s.model || undefined, effort: s.effort || undefined, signal, workspace: s.workspace ?? null,
   }));
   if (!stateless && s.engineSession === null && result.sessionId !== null) {
     await s.run.bridge("bindEngine", {engine: s.engine.id, session: result.sessionId});
@@ -381,7 +381,7 @@ function doneSummary(s) {
 /**
  * One run, from agentStart to agentFinish (or agentRelease). `engines` resolves the chat's engine profile.
  */
-export async function work(run, {engines, options}) {
+export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null};
   const job = await run.bridge("agentStart", {});
   if (job.done) return {done: true};
@@ -399,6 +399,27 @@ export async function work(run, {engines, options}) {
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files; s.company = Number(chat.company_id) || null;
   if (!s.engine) return run.finish({text: "Профиль движка этого чата сейчас недоступен.", failed: true});
+  // The chat's draft folder (src/executor/workspace): prepared before the steps, committed after them.
+  let folder = null;
+  if (workspaces) {
+    try {
+      folder = await workspaces.prepare({project: run.project.id, chat: run.chat, run: run.id, user: Number(chat.owner_id), stopped: () => !!run.stopReason});
+    } catch (error) {
+      run.checkStop();
+      run.log.warn("workspace.failed", {run: run.id, chat: run.chat, error});
+      return run.finish({text: "Рабочая папка чата недоступна: " + String(error?.message || error).slice(0, 300), failed: true});
+    }
+    s.workspace = folder.descriptor;
+    run.workspace = folder.descriptor;
+  }
+  try {
+    return await steps(s, run, job, options, folder);
+  } finally {
+    folder?.release();
+  }
+}
+
+async function steps(s, run, job, options, folder) {
   const state = job.state && typeof job.state === "object" ? job.state : {};
   let outcome = state.outcome ?? null;
   if (job.confirmed && !outcome) {
@@ -443,6 +464,16 @@ export async function work(run, {engines, options}) {
   if (s.usage && s.lastCall) {
     if (s.contextParts && s.contextHistory) s.contextParts.tools = JSON.stringify(s.contextHistory).length;
     s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}};
+  }
+  if (folder) {
+    // The run's changes become one commit of the draft; the service gets the paths, never the folder.
+    try {
+      const index = await folder.finish({message: job.message, stopped: !!(result.canceled || result.expired || run.stopReason)});
+      if (index) await run.bridge("workspaceIndex", {...index, changes: index.changes.slice(0, 500), truncated: index.changes.length > 500 || undefined});
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      run.log.warn("workspace.commit.failed", {run: run.id, chat: run.chat, error});
+    }
   }
   return run.finish({...result, text, pending: result.canceled || result.failed ? null : s.pending, record: s.record,
     usage: s.usage ?? null, screenshots: [...s.screenshots.values()]});

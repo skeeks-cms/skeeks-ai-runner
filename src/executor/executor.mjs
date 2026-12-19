@@ -3,6 +3,8 @@ import {createHash, timingSafeEqual} from "node:crypto";
 import {loadEngine} from "../engine.mjs";
 import {Run, Stop} from "./run.mjs";
 import {work} from "./agent.mjs";
+import {createWorkspaces} from "./workspace/store.mjs";
+import {workspaceRoute} from "./workspace/http.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -59,7 +61,7 @@ export function validateDelivery(d, config) {
     workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
 }
 
-export function createExecutor({config, log, engines: loaded, problems = {}}) {
+export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null}) {
   const runs = new Map();
   const recent = new Map();
   let draining = false, drained = null;
@@ -88,7 +90,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
     let state = "finished";
     try {
       run.start();
-      const answer = await work(run, {engines: engineFor, options});
+      const answer = await work(run, {engines: engineFor, options, workspaces});
       if (answer?.done && run.state !== "finished") state = "closed";
       if (run.state === "released") state = "released";
     } catch (error) {
@@ -180,6 +182,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
       }
       const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
       if (req.method === "GET" && match) return send(200, status(Number(match[1])));
+      if (await workspaceRoute(workspaces, req, res, url, send)) return;
       if (req.method === "POST" && url.pathname === "/control/drain") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
         if (!local) return send(403, {error: "Только с этой машины."});
@@ -197,11 +200,12 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
 /** Listens; SIGTERM/SIGINT (systemd stop) and POST /control/drain drain the runs and exit. */
 export async function serve({config, log}) {
   const {loaded, problems} = await loadEngines(config, log);
-  const executor = createExecutor({config, log, engines: loaded, problems});
+  const workspaces = await createWorkspaces(config.workspaces, log);
+  const executor = createExecutor({config, log, engines: loaded, problems, workspaces});
   const server = http.createServer(executor.handler);
   server.requestTimeout = 30000;
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
-  log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()],
+  log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()], workspaces: !!workspaces,
     unavailable: Object.keys(problems).length ? Object.keys(problems) : undefined});
   let stopping = false;
   const shutdown = async signal => {

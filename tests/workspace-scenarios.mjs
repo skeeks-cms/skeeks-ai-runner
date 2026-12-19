@@ -1,0 +1,355 @@
+/**
+ * Scenarios of the working folders (src/executor/workspace) without real engines and without a CRM: a fake
+ * service (bridge + REST) in this process, the executor as a child process with `workspaces.root` in a
+ * temporary folder and the test engine, whose #f… directives read and write files of the run's folder.
+ *
+ *   node tests/workspace-scenarios.mjs > out.txt      (writes "OK: N checks" last; exit 1 on a failure)
+ *
+ * Nothing leaves this machine: the fake service listens on 127.0.0.1, the executor on a free local port.
+ */
+import http from "node:http";
+import {spawn, spawnSync} from "node:child_process";
+import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync, mkdirSync, readdirSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {randomBytes} from "node:crypto";
+
+const BIN = fileURLToPath(new URL("../bin/skeeks-ai-executor.mjs", import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), "skeeks-ai-workspace-test-"));
+const ROOT = join(dir, "workspaces");
+const OUTSIDE = join(dir, "outside");
+mkdirSync(OUTSIDE);
+writeFileSync(join(OUTSIDE, "secret.txt"), "секрет");
+const KEY = randomBytes(24).toString("hex");
+const TOKEN = randomBytes(24).toString("hex");
+let checks = 0;
+const ok = (condition, label) => {
+  if (!condition) throw new Error("FAILED: " + label);
+  checks++;
+  console.log("ok " + checks + " — " + label);
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(fn, ms, label) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { const v = await fn(); if (v) return v; await sleep(100); }
+  throw new Error("FAILED (timeout " + ms + " ms): " + label);
+}
+const lease = () => randomBytes(32).toString("base64url");
+
+// ---------- fake service ----------
+const service = {runs: new Map(), index: []};
+let nextRun = 100;
+function record(chat, message, extra = {}) {
+  const id = nextRun++;
+  const r = {id, chat, site: 6, lease: null, status: "queued", cancel: false, state: {}, events: [], finish: null, release: null,
+    message, starts: 0, redelivered: false, index: [], ...extra};
+  service.runs.set(id, r);
+  return r;
+}
+const fake = http.createServer(async (req, res) => {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  const send = (status, data) => { res.writeHead(status, {"content-type": "application/json"}); res.end(JSON.stringify(data)); };
+  const url = new URL(req.url, "http://fake");
+  if (req.headers.authorization !== "Bearer " + TOKEN) return send(401, {});
+  if (url.pathname === "/ai-chat-store/index") {
+    if (req.headers["x-skeeks-ai-bridge"] !== KEY) return send(403, {});
+    const data = JSON.parse(text);
+    const r = service.runs.get(data.run);
+    if (!r || r.chat !== data.id) return send(404, {});
+    if (r.lease !== data.lease) return send(403, {});
+    if (!["queued", "running"].includes(r.status)) return send(200, {done: true});
+    switch (data.op) {
+      case "agentStart":
+        r.starts++;
+        r.status = "running";
+        return send(200, {message: r.message, messageId: 1, confirmed: null, state: r.state, cancel: r.cancel, model: null, effort: null,
+          redelivered: r.redelivered, knowledge: {globalRules: "", skills: [], projectRules: "", projectSkills: ""}});
+      case "get":
+        return send(200, {id: r.chat, site_id: r.site, owner_id: 5, engine: "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
+      case "agentEvent":
+        r.events.push(data.type + ": " + data.text);
+        return send(200, {cancel: r.cancel, notes: []});
+      case "agentHeartbeat":
+        return send(200, {cancel: r.cancel, notes: []});
+      case "agentRelease":
+        r.release = data.checkpoint;
+        r.state.checkpoint = data.checkpoint;
+        r.lease = null;
+        return send(200, {released: true});
+      case "workspaceIndex":
+        r.index.push(data);
+        service.index.push(text);
+        return send(200, {saved: true});
+      case "agentFinish":
+        r.finish = data;
+        r.status = data.canceled ? "canceled" : data.failed ? "failed" : "succeeded";
+        return send(200, {done: true});
+      case "bindEngine": case "catalogSeen":
+        return send(200, {ok: true});
+      default:
+        return send(400, {});
+    }
+  }
+  if (url.pathname === "/cms/rest-api/tools/index") return send(200, {success: true, tools: [{name: "cms_task_list", required_scope: "cms.task.read", description: "Список задач"}]});
+  send(404, {});
+});
+await new Promise(r => fake.listen(0, "127.0.0.1", r));
+const SERVICE = "http://127.0.0.1:" + fake.address().port;
+
+// ---------- executor process ----------
+const PORT = 19000 + Math.floor(Math.random() * 1000);
+const EXEC = "http://127.0.0.1:" + PORT;
+const keyFile = join(dir, "bridge.key");
+writeFileSync(keyFile, KEY + "\n");
+try { chmodSync(keyFile, 0o600); } catch {}
+const config = {
+  listen: {host: "127.0.0.1", port: PORT},
+  service: {url: SERVICE, bridgeKeyFile: keyFile},
+  runs: {maxConcurrent: 4, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 6, drainSeconds: 3},
+  engines: {test: {enabled: true}},
+  browser: {enabled: false},
+  workspaces: {root: ROOT, maxFileMb: 1},
+  log: {level: "debug"},
+};
+const configFile = join(dir, "executor.json");
+writeFileSync(configFile, JSON.stringify(config));
+const journal = [];
+let executor;
+async function startExecutor() {
+  executor = spawn(process.execPath, [BIN, "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
+  executor.stdout.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
+  executor.stderr.setEncoding("utf8").on("data", d => journal.push("STDERR " + d));
+  await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 8000, "executor listens");
+}
+const exited = p => new Promise(r => p.exitCode !== null ? r() : p.once("exit", r));
+async function deliver(r) {
+  r.lease = lease();
+  const response = await fetch(EXEC + "/runs", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + TOKEN, "x-skeeks-ai-bridge": KEY},
+    body: JSON.stringify({version: 1, run: r.id, chat: r.chat, lease: r.lease, project: {kind: "site", id: r.site}, workspace: {project: r.site, chat: r.chat, mode: "project"},
+      target: {kind: "crm", url: SERVICE}, timeLimitSeconds: 3600})});
+  return response.status;
+}
+const finished = (r, ms = 15000) => waitFor(() => r.finish, ms, "finish of run " + r.id);
+async function runOnce(chat, message, extra) {
+  const r = record(chat, message, extra);
+  await deliver(r);
+  await finished(r);
+  return r;
+}
+const H = {"x-skeeks-ai-bridge": KEY};
+async function api(method, path, {body, headers = {}, raw = false} = {}) {
+  const response = await fetch(EXEC + path, {method, headers: {...H, ...headers, ...(body !== undefined && !Buffer.isBuffer(body) ? {"content-type": "application/json"} : {})},
+    body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body)});
+  const data = raw ? Buffer.from(await response.arrayBuffer()) : await response.json().catch(() => null);
+  return {status: response.status, data, headers: response.headers};
+}
+const fileUrl = (chat, path, project = 6) => "/workspaces/" + project + (chat ? "/chats/" + chat : "") + "/files?path=" + encodeURIComponent(path);
+
+// Git of the folders, read by the test itself with the same isolation from the user's configuration.
+const gitEnv = {...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(dir, "empty-gitconfig"), LC_ALL: "C"};
+writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, "");
+const draftGit = chat => join(ROOT, "projects", "6", "chats", String(chat), "git");
+const draftDir = chat => join(ROOT, "projects", "6", "chats", String(chat), "work");
+const repoGit = join(ROOT, "projects", "6", "repo.git");
+const git = (gitDir, ...args) => {
+  const r = spawnSync("git", ["-c", "safe.directory=*", "--git-dir=" + gitDir, ...args], {encoding: "utf8", env: gitEnv});
+  if (r.status !== 0) throw new Error("git " + args.join(" ") + ": " + r.stderr);
+  return r.stdout;
+};
+const subjects = (gitDir, ref = "HEAD") => git(gitDir, "log", "--format=%s", ref).trim().split("\n");
+
+try {
+  await startExecutor();
+
+  // --- 1. first run of a chat creates its draft ---
+  const r1 = await runOnce(1, "Создай страницу #fwrite=site/index.html:Привет");
+  ok(r1.status === "succeeded" && readFileSync(join(draftDir(1), "site", "index.html"), "utf8") === "Привет", "first run: the draft of chat 1 is created and the engine wrote site/index.html in it");
+  ok(existsSync(join(repoGit, "HEAD")) && existsSync(join(ROOT, "projects", "6", "current", ".gitignore")) && !existsSync(join(ROOT, "projects", "6", "current", "site")),
+    "project folder created (repo.git, current/ with .gitignore); the project does not get the draft's file by itself");
+  ok(!existsSync(join(draftDir(1), ".git")) && existsSync(join(draftGit(1), "HEAD")) && git(draftGit(1), "rev-parse", "--abbrev-ref", "HEAD").trim() === "chat/1",
+    "the draft's git lives outside the engine's folder, branch chat/1");
+  ok(subjects(draftGit(1))[0] === "Поручение №" + r1.id + " — Создай страницу #fwrite=site/index.html:Привет", "commit for the run: «Поручение №N — first words»");
+  ok(git(draftGit(1), "log", "-1", "--format=%an|%B").includes("user 5|") && git(draftGit(1), "log", "-1", "--format=%B").includes("Skeeks-AI-Run: " + r1.id),
+    "commit author is the employee (user 5), the run number is in the commit");
+  const idx1 = r1.index[0];
+  ok(idx1?.scope === "draft" && idx1.changes.length === 1 && idx1.changes[0].path === "site/index.html" && idx1.changes[0].op === "add" &&
+    idx1.changes[0].size === Buffer.byteLength("Привет") && /^[0-9a-f]{40}$/.test(idx1.changes[0].sha) && idx1.changed === 1, "workspaceIndex sent to the service: path, size, sha, files differing from the project");
+  ok(service.index.every(t => !t.includes(ROOT) && !t.includes(ROOT.replace(/\\/g, "\\\\")) && !t.includes(dir.replace(/\\/g, "\\\\"))), "the service gets project paths only, never a folder of this machine");
+
+  // --- 2. second run of the same chat continues the draft ---
+  const r2 = await runOnce(1, "Дополни #fread=site/index.html #fwrite=site/style.css:body{}");
+  ok(/site\/index.html=Привет/.test(r2.finish.text) && subjects(draftGit(1)).length === 3, "second run sees the first run's file; one more commit (" + subjects(draftGit(1)).length + " in the branch with the project's first)");
+  const r3 = await runOnce(1, "Просто ответь");
+  ok(subjects(draftGit(1)).length === 3 && r3.index[0]?.commit === null && r3.index[0].changes.length === 0, "a run without changes makes no commit");
+
+  // --- 3. paths outside the folder are refused ---
+  for (const bad of ["../x.txt", "/etc/passwd", "C:/Windows/win.ini", "site\\index.html", ".git/config", "site/../../x", "a/./b", ""]) {
+    const res = await api("GET", fileUrl(1, bad));
+    if (bad === "") { ok(res.status === 200 && res.data.type === "dir", "root of the draft lists the folder"); continue; }
+    ok(res.status === 400, "path «" + bad + "» refused with 400");
+  }
+  ok((await fetch(EXEC + fileUrl(1, "site/index.html"))).status === 403, "file operations need the bridge key");
+  ok((await api("GET", fileUrl(1, "site/index.html", 7))).status === 404, "a chat is not reachable through another project");
+
+  // A link created by the agent (junction on Windows) is never followed, stored or transferred.
+  const r4 = await runOnce(1, "#flink=out:" + OUTSIDE + " #fwrite=site/about.html:О_нас");
+  ok(existsSync(join(draftDir(1), "out", "secret.txt")), "the agent created a link to a folder outside its draft");
+  ok((await api("GET", fileUrl(1, "out/secret.txt"))).status === 403 && (await api("GET", fileUrl(1, "out"))).status === 403, "reading through the link — 403");
+  ok((await api("PUT", fileUrl(1, "out/new.txt"), {body: Buffer.from("x"), headers: {"x-skeeks-ai-user": "5"}})).status === 403 &&
+    !existsSync(join(OUTSIDE, "new.txt")), "writing through the link — 403, nothing written outside");
+  ok(!git(draftGit(1), "ls-tree", "-r", "--name-only", "HEAD").includes("out/") && r4.index[0].links === 1, "the link and the files behind it are not committed");
+  const listing = await api("GET", fileUrl(1, ""));
+  ok(listing.data.entries.some(e => e.name === "out" && e.type === "link"), "the draft listing shows the link as a link, without its content");
+
+  // --- 4. transfer into the project ---
+  const t1 = await api("POST", "/workspaces/6/chats/1/transfer", {body: {user: 5}});
+  ok(t1.status === 200 && t1.data.state === "transferred" && t1.data.fastForward === true &&
+    t1.data.changes.map(c => c.path).sort().join() === "site/about.html,site/index.html,site/style.css", "transfer: fast-forward, the changes for the service index");
+  ok(readFileSync(join(ROOT, "projects", "6", "current", "site", "index.html"), "utf8") === "Привет" && !existsSync(join(ROOT, "projects", "6", "current", "out")),
+    "current/ shows the project with the transferred files, without the link");
+  const read = await api("GET", fileUrl(null, "site/index.html"), {raw: true});
+  ok(read.status === 200 && read.data.toString("utf8") === "Привет" && read.headers.get("x-skeeks-ai-sha") === t1.data.changes.find(c => c.path === "site/index.html").sha,
+    "project file read through the API (bytes and the same sha as in the index)");
+  const pindex = await api("GET", "/workspaces/6/index");
+  ok(pindex.data.files.map(f => f.path).sort().join() === ".gitignore,site/about.html,site/index.html,site/style.css", "project index lists the files of main");
+  const d1 = await api("GET", "/workspaces/6/chats/1/diff");
+  ok(d1.data.files.length === 0 && d1.data.diverged.length === 0 && d1.data.head === d1.data.main, "after the transfer the draft equals the project");
+  ok((await api("POST", "/workspaces/6/chats/1/transfer", {body: {user: 5}})).data.state === "nothing", "repeated transfer — nothing to transfer");
+  const zip = await api("GET", "/workspaces/6/archive?path=site", {raw: true});
+  ok(zip.status === 200 && zip.data.subarray(0, 2).toString() === "PK", "ZIP of a project folder");
+
+  // --- 5. two chats of one project work side by side ---
+  const a = record(2, "#fwrite=site/a.html:A #steps=3 #sleep=0.5"), b = record(3, "#fwrite=site/b.html:B #steps=3 #sleep=0.5");
+  await Promise.all([deliver(a), deliver(b)]);
+  await Promise.all([finished(a), finished(b)]);
+  ok(existsSync(join(draftDir(2), "site", "a.html")) && !existsSync(join(draftDir(2), "site", "b.html")) &&
+    existsSync(join(draftDir(3), "site", "b.html")) && !existsSync(join(draftDir(3), "site", "a.html")), "two chats ran at once, each in its own draft");
+  ok(existsSync(join(draftDir(2), "site", "index.html")), "a new chat's draft starts from the project");
+  const ta = await api("POST", "/workspaces/6/chats/2/transfer", {body: {user: 5}});
+  const tb = await api("POST", "/workspaces/6/chats/3/transfer", {body: {user: 7}});
+  ok(ta.data.state === "transferred" && tb.data.state === "transferred" && tb.data.fastForward === false &&
+    subjects(repoGit, "main")[0] === "Перенос из чата №3", "different files: both transferred without questions (the second one merged)");
+
+  // --- 6. divergence on transfer: the same file changed in the project and in the draft ---
+  const c4 = await runOnce(4, "#fwrite=site/index.html:Версия_чата_4");
+  const c5 = await runOnce(5, "#fwrite=site/index.html:Версия_чата_5 #fwrite=site/c5.html:C5");
+  ok((await api("POST", "/workspaces/6/chats/4/transfer", {body: {user: 5}})).data.state === "transferred", "chat 4 transferred its index.html");
+  const busyRun = record(5, "#hang");
+  await deliver(busyRun);
+  await waitFor(() => busyRun.status === "running", 5000, "run in chat 5 started");
+  await sleep(500);
+  const busy = await api("POST", "/workspaces/6/chats/5/transfer", {body: {user: 5}});
+  ok(busy.status === 409, "transfer while the chat runs — 409");
+  busyRun.cancel = true;
+  await finished(busyRun);
+  const div = await api("POST", "/workspaces/6/chats/5/transfer", {body: {user: 5}});
+  ok(div.data.state === "diverged" && div.data.files.length === 1 && div.data.files[0].path === "site/index.html" && div.data.files[0].project.chat === 4 &&
+    div.data.files[0].project.user === 5, "divergence: the file, who changed it in the project (chat 4, user 5)");
+  ok(readFileSync(join(ROOT, "projects", "6", "current", "site", "index.html"), "utf8") === "Версия_чата_4", "nothing transferred while diverged");
+  const diff5 = await api("GET", "/workspaces/6/chats/5/diff?path=site/index.html");
+  ok(diff5.data.diverged.includes("site/index.html") && /\+Версия_чата_5/.test(diff5.data.patch), "diff of the draft shows the overlap and the text change");
+  const keepProject = await api("POST", "/workspaces/6/chats/5/transfer", {body: {user: 5, resolution: "project"}});
+  ok(keepProject.data.state === "transferred" && readFileSync(join(ROOT, "projects", "6", "current", "site", "index.html"), "utf8") === "Версия_чата_4" &&
+    readFileSync(join(ROOT, "projects", "6", "current", "site", "c5.html"), "utf8") === "C5", "«Оставить проектные»: index.html of the project kept, other files transferred");
+  ok(readFileSync(join(draftDir(5), "site", "index.html"), "utf8") === "Версия_чата_4", "the draft continues from the project after the transfer");
+  await runOnce(6, "#fwrite=site/index.html:Версия_чата_6");
+  await runOnce(4, "#fwrite=site/index.html:Ещё_версия_4");
+  await api("POST", "/workspaces/6/chats/4/transfer", {body: {user: 5}});
+  const keepMine = await api("POST", "/workspaces/6/chats/6/transfer", {body: {user: 9, resolution: "mine"}});
+  ok(keepMine.data.state === "transferred" && readFileSync(join(ROOT, "projects", "6", "current", "site", "index.html"), "utf8") === "Версия_чата_6",
+    "«Оставить мои»: the draft's version replaces the project's");
+
+  // --- 7. refresh the draft from the project ---
+  const c7 = await runOnce(7, "#fread=site/index.html");
+  ok(/site\/index.html=Версия_чата_6/.test(c7.finish.text), "a new chat reads the project as it is now");
+  await api("PUT", fileUrl(null, "site/new.html"), {body: Buffer.from("Новое"), headers: {"x-skeeks-ai-user": "5", "x-skeeks-ai-expect": "none"}});
+  const c7b = await runOnce(7, "#fread=site/new.html");
+  ok(/site\/new.html=Новое/.test(c7b.finish.text), "a draft without own changes is brought up to the project at the start of a run");
+  await runOnce(7, "#fwrite=site/index.html:Версия_чата_7");
+  await runOnce(8, "#fwrite=site/index.html:Версия_чата_8");
+  await api("POST", "/workspaces/6/chats/8/transfer", {body: {user: 5}});
+  const rdiv = await api("POST", "/workspaces/6/chats/7/refresh", {body: {user: 5}});
+  ok(rdiv.data.state === "diverged" && rdiv.data.files[0].path === "site/index.html" && rdiv.data.files[0].project.chat === 8, "refresh: divergence in the other direction");
+  const agent = await api("POST", "/workspaces/6/chats/7/refresh", {body: {user: 5, resolution: "agent"}});
+  const marked = readFileSync(join(draftDir(7), "site", "index.html"), "utf8");
+  ok(agent.data.state === "merged" && marked.includes("<<<<<<<") && marked.includes("Версия_чата_7") && marked.includes("Версия_чата_8") &&
+    readFileSync(join(draftDir(7), "site", "new.html"), "utf8") === "Новое", "«Поручить агенту совместить»: both versions marked in the draft, other files updated");
+  await runOnce(9, "#fwrite=site/style.css:draft9");
+  await api("PUT", fileUrl(null, "site/style.css"), {body: Buffer.from("project"), headers: {"x-skeeks-ai-user": "5"}});
+  const rmine = await api("POST", "/workspaces/6/chats/9/refresh", {body: {user: 5, resolution: "mine"}});
+  ok(rmine.data.state === "merged" && readFileSync(join(draftDir(9), "site", "style.css"), "utf8") === "draft9", "refresh «mine»: the draft keeps its version");
+  await runOnce(10, "#fwrite=site/style.css:draft10");
+  await api("PUT", fileUrl(null, "site/style.css"), {body: Buffer.from("project2"), headers: {"x-skeeks-ai-user": "5"}});
+  const rproj = await api("POST", "/workspaces/6/chats/10/refresh", {body: {user: 5, resolution: "project"}});
+  ok(rproj.data.state === "merged" && readFileSync(join(draftDir(10), "site", "style.css"), "utf8") === "project2", "refresh «project»: the draft takes the project's version");
+  const fresh = await api("POST", "/workspaces/6/chats/10/refresh", {body: {user: 5}});
+  ok(fresh.data.state === "current", "refresh of an up-to-date draft — nothing to do");
+
+  // --- 8. uploads and deletes by an employee ---
+  const stale = await api("PUT", fileUrl(null, "site/new.html"), {body: Buffer.from("x"), headers: {"x-skeeks-ai-user": "5", "x-skeeks-ai-expect": "0".repeat(40)}});
+  ok(stale.status === 409 && /^[0-9a-f]{40}$/.test(stale.data.sha), "upload over a changed file — 409 with the current sha");
+  const big = await api("PUT", fileUrl(null, "big.bin"), {body: Buffer.alloc(1024 * 1024 + 1), headers: {"x-skeeks-ai-user": "5"}});
+  ok(big.status === 413, "upload above workspaces.maxFileMb — 413");
+  const del = await api("DELETE", fileUrl(null, "site/new.html"), {headers: {"x-skeeks-ai-user": "5"}});
+  ok(del.status === 200 && del.data.changes[0].op === "delete" && subjects(repoGit, "main")[0] === "Удалено: site/new.html", "delete from the project is a commit, reported as a change");
+
+  // --- 9. restart in the middle of a run ---
+  const crash = record(11, "#fwrite=site/crash.html:до_падения #hang");
+  await deliver(crash);
+  await waitFor(() => existsSync(join(draftDir(11), "site", "crash.html")), 5000, "the engine wrote before the crash");
+  executor.kill("SIGKILL");
+  await exited(executor);
+  await startExecutor();
+  ok(git(draftGit(11), "--work-tree=" + draftDir(11), "status", "--porcelain").includes("site/"), "after the crash the change is in the draft, not committed");
+  const after = await runOnce(11, "Продолжай #fread=site/crash.html");
+  ok(/site\/crash.html=до_падения/.test(after.finish.text) && subjects(draftGit(11))[0] === "Поручение №" + crash.id + " прервано", "next run: the interrupted run's changes committed «прервано», the work goes on");
+  ok(spawnSync("git", ["-c", "safe.directory=*", "--git-dir=" + draftGit(11), "fsck", "--no-progress", "--no-dangling"], {env: gitEnv}).status === 0, "the draft's repository is intact (fsck)");
+  ok(!readdirSync(draftGit(11)).some(n => n.endsWith(".lock")), "no lock files left after the crash");
+
+  const again = record(12, "#fwrite=site/again.html:один_раз #steps=4 #sleep=1");
+  await deliver(again);
+  await waitFor(() => existsSync(join(draftDir(12), "site", "again.html")), 5000, "written before the crash");
+  await sleep(1200);
+  executor.kill("SIGKILL");
+  await exited(executor);
+  await startExecutor();
+  again.redelivered = true;
+  await deliver(again);
+  await finished(again);
+  ok(again.status === "succeeded" && subjects(draftGit(12))[0] === "Поручение №" + again.id + " — #fwrite=site/again.html:один_раз #steps=4 #sleep=1" &&
+    !subjects(draftGit(12)).some(s => s.includes("прервано")), "the same run delivered again after a crash continues on the draft and commits once");
+
+  const drained = record(13, "#fwrite=site/drain.html:x #steps=5 #sleep=1");
+  await deliver(drained);
+  await sleep(2200);
+  await fetch(EXEC + "/control/drain", {method: "POST", headers: H});
+  await exited(executor);
+  ok(drained.release && !drained.finish && !subjects(draftGit(13)).some(s => s.startsWith("Поручение №" + drained.id)),
+    "graceful restart: the run is released, nothing committed yet");
+  await startExecutor();
+  await deliver(drained);
+  await finished(drained);
+  ok(drained.status === "succeeded" && subjects(draftGit(13))[0].startsWith("Поручение №" + drained.id + " — "), "continued after the restart and committed once");
+
+  // --- 10. the chat belongs to one project ---
+  const other = await runOnce(1, "#fwrite=x.txt:y", {site: 7});
+  ok(other.status === "failed" && /другому проекту/.test(other.finish.text) && !existsSync(join(ROOT, "projects", "7", "chats", "1")), "the same chat delivered for another project is refused");
+
+  const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("Привет") || l.includes("#fwrite"));
+  ok(leaks.length === 0, "journal: no keys, tokens, file contents or message texts");
+
+  executor.kill("SIGKILL");
+  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, crash and graceful restart in the middle of a run, one project per chat, journal.");
+} catch (error) {
+  console.log(error.message);
+  console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));
+  executor?.kill("SIGKILL");
+  process.exitCode = 1;
+} finally {
+  fake.close();
+  await sleep(300);
+  rmSync(dir, {recursive: true, force: true});
+  setTimeout(() => process.exit(process.exitCode ?? 0), 200);
+}

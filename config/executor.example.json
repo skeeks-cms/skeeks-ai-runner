@@ -36,5 +36,6 @@
   },
   "browser": {"enabled": false, "playwright": "/opt/skeeks-ai-executor/node_modules/playwright", "channel": ""},
   "attachments": {"python": "python3"},
+  "workspaces": {"root": "/var/lib/skeeks-ai-executor/workspaces", "git": "git", "maxFileMb": 50, "maxArchiveMb": 200},
   "log": {"level": "info"}
 }

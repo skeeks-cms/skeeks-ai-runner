@@ -1,0 +1,90 @@
+import {WorkspaceError} from "./paths.mjs";
+
+/**
+ * File operations of the executor for the service (README, «Файловые операции»). The executor's handler
+ * has already checked the bridge key; the service checks the employee's rights before it calls. Every
+ * answer is JSON except a file (raw bytes) and an archive (ZIP).
+ *
+ *   POST   /workspaces/{project}                         create the project folder if missing
+ *   GET    /workspaces/{project}/index                   all files of the project (main)
+ *   GET    /workspaces/{project}/files?path=…            a file (bytes) or a folder (JSON) of the project
+ *   PUT    /workspaces/{project}/files?path=…            upload into the project (commit to main)
+ *   DELETE /workspaces/{project}/files?path=…            delete from the project
+ *   GET    /workspaces/{project}/archive?path=…          ZIP of the project or of its folder
+ *   …/chats/{chat}/index|files|archive                   the same for the chat's draft
+ *   GET    /workspaces/{project}/chats/{chat}/diff[?path=…]  draft against the project
+ *   POST   /workspaces/{project}/chats/{chat}/transfer   draft → project {user, resolution?: mine|project}
+ *   POST   /workspaces/{project}/chats/{chat}/refresh    project → draft {user, resolution?: mine|project|agent}
+ */
+const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|files|archive|diff|transfer|refresh))?$/;
+
+async function readBody(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size <= limit) chunks.push(chunk);
+  }
+  // Read to the end even when too big, so the caller gets the answer instead of a broken connection.
+  if (size > limit) throw new WorkspaceError(413, "Файл слишком большой для проекта.");
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req) {
+  const raw = await readBody(req, 64000);
+  if (!raw.length) return {};
+  try { return JSON.parse(raw.toString("utf8")); } catch { throw new WorkspaceError(400, "Запрос не в формате JSON."); }
+}
+
+const userOf = value => {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+};
+
+/** Returns true when the request was a workspace route (answered here), false otherwise. */
+export async function workspaceRoute(workspaces, req, res, url, send) {
+  if (!url.pathname.startsWith("/workspaces/")) return false;
+  const match = ROUTE.exec(url.pathname);
+  if (!match) { send(404, {error: "Не найдено."}); return true; }
+  if (!workspaces) { send(503, {error: "Рабочие папки не настроены на этом исполнителе (раздел workspaces).", reason: "no-workspaces"}); return true; }
+  const project = Number(match[1]), chat = match[2] ? Number(match[2]) : null, op = match[3] ?? null;
+  const path = url.searchParams.get("path") ?? "";
+  try {
+    if (!op && !chat && req.method === "POST") return send(200, await workspaces.ensure(project)), true;
+    if (op === "index" && req.method === "GET") return send(200, await workspaces.index(project, chat)), true;
+    if (op === "files" && req.method === "GET") {
+      const item = await workspaces.read(project, chat, path);
+      if (item.type === "dir") return send(200, item), true;
+      res.writeHead(200, {"content-type": "application/octet-stream", "content-length": item.content.length, "cache-control": "no-store",
+        "x-content-type-options": "nosniff", "x-skeeks-ai-sha": item.sha, "x-skeeks-ai-kind": item.kind, "x-skeeks-ai-scope": item.scope});
+      res.end(item.content);
+      return true;
+    }
+    if (op === "files" && req.method === "PUT") {
+      const content = await readBody(req, workspaces.config.maxFileBytes);
+      const expect = req.headers["x-skeeks-ai-expect"];
+      const result = await workspaces.write(project, chat, path, content, {user: userOf(req.headers["x-skeeks-ai-user"]),
+        expect: expect === undefined ? undefined : expect === "none" ? "" : String(expect)});
+      return send(200, result), true;
+    }
+    if (op === "files" && req.method === "DELETE") return send(200, await workspaces.remove(project, chat, path, {user: userOf(req.headers["x-skeeks-ai-user"])})), true;
+    if (op === "archive" && req.method === "GET") {
+      const child = await workspaces.archive(project, chat, path);
+      res.writeHead(200, {"content-type": "application/zip", "cache-control": "no-store", "x-content-type-options": "nosniff"});
+      child.stdout.pipe(res);
+      child.on("close", code => { if (code !== 0) res.destroy(); });
+      return true;
+    }
+    if (chat && op === "diff" && req.method === "GET") return send(200, await workspaces.diff(project, chat, url.searchParams.has("path") ? {path} : {})), true;
+    if (chat && (op === "transfer" || op === "refresh") && req.method === "POST") {
+      const body = await readJson(req);
+      const result = await workspaces[op](project, chat, {user: userOf(body.user), resolution: body.resolution ?? undefined});
+      return send(200, result), true;
+    }
+    send(404, {error: "Не найдено."});
+  } catch (error) {
+    if (error instanceof WorkspaceError) send(error.status, {error: error.message, ...(error.files ? {files: error.files} : {}), ...(error.sha !== undefined ? {sha: error.sha} : {})});
+    else throw error;
+  }
+  return true;
+}

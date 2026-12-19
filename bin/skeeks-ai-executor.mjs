@@ -59,6 +59,10 @@ async function check() {
       out("Браузер: недоступен — не найден модуль Playwright «" + config.browser.playwright + "»; предпросмотр страниц работать не будет");
     }
   } else out("Браузер: выключен");
+  if (config.workspaces) {
+    const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
+    out("Рабочие папки: " + config.workspaces.root + "; " + (git.error || git.status !== 0 ? "недоступны — не запускается " + config.workspaces.git : String(git.stdout).trim()));
+  } else out("Рабочие папки: не настроены (раздел workspaces) — поручения идут без папки");
   const python = spawnSync(config.attachments.python, ["-c", "import PIL, fitz"], {encoding: "utf8", timeout: 15000, windowsHide: true});
   out("Разбор вложений: " + (python.error ? "недоступен — нет " + config.attachments.python : python.status === 0 ? "готов" : "частично — нет Pillow или PyMuPDF у " + config.attachments.python));
   try {

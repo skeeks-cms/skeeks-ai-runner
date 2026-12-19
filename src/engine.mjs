@@ -9,6 +9,11 @@
  *
  * `signal` (AbortSignal) stops the step: the adapter kills its process and rejects. An adapter
  * gets its settings from the executor configuration (`options`), never from the environment.
+ *
+ * `workspace` — the run's folder or null when the executor has no workspaces: {project, chat, mode,
+ * draftDir (the engine works and writes here), projectDir (the project, read only), engineDir (the chat's
+ * service folder of the engine: sessions, settings), gitDir (the draft's git: never writable by the engine)}.
+ * Absolute paths of this machine; the service never sees them (README, «Рабочие папки»).
  */
 export const ENGINES = ["codex", "claude", "opencode", "test"];
 

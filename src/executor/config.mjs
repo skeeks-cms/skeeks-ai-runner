@@ -1,6 +1,7 @@
 import {readFileSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {isAbsolute, resolve, dirname} from "node:path";
+import {normalizeWorkspaces} from "./workspace/store.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -91,6 +92,8 @@ export function normalize(raw, base = process.cwd()) {
       channel: typeof raw.browser?.channel === "string" ? raw.browser.channel : ""},
     attachments: {python: typeof raw.attachments?.python === "string" && raw.attachments.python ? raw.attachments.python : (process.platform === "win32" ? "python" : "python3")},
     log: {level: ["debug", "info", "warn", "error"].includes(raw.log?.level) ? raw.log.level : "info"},
+    // Working folders of projects and chats (src/executor/workspace); null — runs work without a folder.
+    workspaces: normalizeWorkspaces(raw.workspaces, value => expand(value, base), problems),
   };
   if (listen.allowFrom !== undefined && !Array.isArray(listen.allowFrom)) problems.push("listen.allowFrom — список адресов, которым разрешено обращаться к службе");
   if (!["127.0.0.1", "::1", "localhost"].includes(config.listen.host) && !config.listen.allowFrom.length) {
