@@ -1,7 +1,7 @@
 {
   "name": "skeeks-ai-runner",
   "version": "1.0.0",
-  "description": "Исполнитель SkeekS AI: адаптеры движков с общим договором шага",
+  "description": "Исполнитель SkeekS AI: служба поручений и адаптеры движков с общим договором шага",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,6 +11,8 @@
     "@openai/codex-sdk": "0.169.0"
   },
   "scripts": {
-    "start": "node src/parse-task.mjs"
+    "start": "node bin/skeeks-ai-executor.mjs serve",
+    "check": "node bin/skeeks-ai-executor.mjs check",
+    "test": "node tests/executor-scenarios.mjs"
   }
 }

@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+/**
+ * SkeekS AI executor.
+ *
+ *   node bin/skeeks-ai-executor.mjs serve [--config <file>]   run the service
+ *   node bin/skeeks-ai-executor.mjs check [--config <file>]   check the settings without listening
+ *
+ * The file: --config, else SKEEKS_AI_EXECUTOR_CONFIG (a path only), else /etc/skeeks-ai/executor.json.
+ * Exit codes: 0 — ok; 1 — no engine available (check) or a runtime failure; 78 — settings incomplete.
+ */
+import {spawnSync} from "node:child_process";
+import {createRequire} from "node:module";
+import {existsSync} from "node:fs";
+import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
+import {createLog} from "../src/executor/log.mjs";
+import {loadEngines, serve} from "../src/executor/executor.mjs";
+
+const command = process.argv[2];
+const path = configPath(process.argv.slice(3));
+
+function fail(error) {
+  if (error instanceof ConfigError) {
+    process.stderr.write(error.message + "\n");
+    process.exit(78);
+  }
+  process.stderr.write("Исполнитель не запустился: " + (error?.message || error) + "\n");
+  process.exit(1);
+}
+
+async function check() {
+  const config = loadConfig(path);
+  const out = line => process.stdout.write(line + "\n");
+  out("Настройки: " + path + " — в порядке.");
+  out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервис: " + config.service.url + "; ключ связи: прочитан.");
+  out("Поручения: до " + config.runs.maxConcurrent + " одновременно, связь " + config.runs.heartbeatSeconds + " с / предел " + config.runs.contactTimeoutSeconds +
+    " с, шагов до " + config.runs.maxSteps + ", шаг до " + config.runs.stepTimeoutSeconds + " с, остановка до " + config.runs.drainSeconds + " с.");
+  const {loaded, problems} = await loadEngines(config);
+  let available = 0;
+  for (const id of Object.keys(config.engines)) {
+    if (problems[id]) { out("Движок " + id + ": недоступен — " + problems[id]); continue; }
+    const options = config.engines[id];
+    if (id === "opencode") {
+      const probe = spawnSync(options.bin || "opencode", ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
+      if (probe.error || probe.status !== 0) { out("Движок opencode: недоступен — программа " + (options.bin || "opencode") + " не запускается"); continue; }
+      out("Движок opencode: готов (" + String(probe.stdout).trim().slice(0, 40) + ")");
+    } else if (id === "codex" || id === "claude") {
+      if (!existsSync(options.ssh.identityFile)) { out("Движок " + id + ": недоступен — нет файла ключа SSH " + options.ssh.identityFile); continue; }
+      out("Движок " + id + ": готов к запуску по SSH на " + options.ssh.host + " (соединение не проверялось)");
+    } else {
+      out("Движок " + id + ": готов" + (id === "test" ? " (тестовый, не для рабочей установки)" : ""));
+    }
+    available++;
+  }
+  if (config.browser.enabled) {
+    try {
+      createRequire(import.meta.url).resolve(config.browser.playwright);
+      out("Браузер: Playwright найден (" + config.browser.playwright + ")");
+    } catch {
+      out("Браузер: недоступен — не найден модуль Playwright «" + config.browser.playwright + "»; предпросмотр страниц работать не будет");
+    }
+  } else out("Браузер: выключен");
+  const python = spawnSync(config.attachments.python, ["-c", "import PIL, fitz"], {encoding: "utf8", timeout: 15000, windowsHide: true});
+  out("Разбор вложений: " + (python.error ? "недоступен — нет " + config.attachments.python : python.status === 0 ? "готов" : "частично — нет Pillow или PyMuPDF у " + config.attachments.python));
+  try {
+    const response = await fetch(config.service.url + "/", {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000)});
+    out("Сервис: отвечает (HTTP " + response.status + ")");
+  } catch {
+    out("Сервис: не отвечает по " + config.service.url);
+  }
+  out(available ? "Готов: движков " + available + " из " + Object.keys(config.engines).length + "." : "Нет ни одного доступного движка.");
+  process.exit(available ? 0 : 1);
+}
+
+try {
+  if (command === "check") await check();
+  else if (command === "serve") {
+    const config = loadConfig(path);
+    await serve({config, log: createLog(config.log.level)});
+  } else {
+    process.stderr.write("Использование: skeeks-ai-executor serve|check [--config <файл>]\n");
+    process.exit(64);
+  }
+} catch (error) {
+  fail(error);
+}

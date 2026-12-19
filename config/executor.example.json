@@ -1,0 +1,38 @@
+{
+  "listen": {"host": "127.0.0.1", "port": 18764},
+  "service": {
+    "url": "https://skeeks.com",
+    "bridgeKeyFile": "/etc/skeeks-ai/bridge.key",
+    "allowedTargets": []
+  },
+  "runs": {
+    "maxConcurrent": 6,
+    "heartbeatSeconds": 20,
+    "contactTimeoutSeconds": 120,
+    "maxSteps": 24,
+    "stepTimeoutSeconds": 600,
+    "drainSeconds": 90
+  },
+  "engines": {
+    "codex": {
+      "enabled": false,
+      "ssh": {"host": "runner@engines.example", "identityFile": "/etc/skeeks-ai/ssh/engines", "hostKeyAlias": "engines.example"}
+    },
+    "claude": {
+      "enabled": false,
+      "profile": "vclaude",
+      "ownerUserIds": [],
+      "ssh": {"host": "runner@engines.example", "identityFile": "/etc/skeeks-ai/ssh/engines", "hostKeyAlias": "engines.example"}
+    },
+    "opencode": {
+      "enabled": true,
+      "bin": "/usr/local/bin/opencode",
+      "home": "/var/lib/skeeks-ai/opencode",
+      "defaultModel": "deepseek-v4.1-flash-free"
+    },
+    "test": {"enabled": false}
+  },
+  "browser": {"enabled": true, "playwright": "playwright", "channel": ""},
+  "attachments": {"python": "python3"},
+  "log": {"level": "info"}
+}

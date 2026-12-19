@@ -1,0 +1,39 @@
+# SkeekS AI executor — sample unit for the execution machine (step З1б installs it).
+#   install:  cp ops/systemd/skeeks-ai-executor.service /etc/systemd/system/
+#             systemctl daemon-reload && systemctl enable --now skeeks-ai-executor
+#   check:    sudo -u skai-exec node /opt/skeeks-ai/runner/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai/executor.json
+#   journal:  journalctl -u skeeks-ai-executor -f   (JSON lines: level, event, run, chat; no texts, no keys)
+#
+# Stop: systemd sends SIGTERM; the executor stops taking runs, lets each running run finish its
+# engine step (up to runs.drainSeconds), hands it back to the service with a checkpoint and exits.
+# The service redelivers released runs to the restarted executor. TimeoutStopSec must exceed drainSeconds.
+
+[Unit]
+Description=SkeekS AI executor
+Documentation=https://github.com/skeeks-cms/skeeks-ai-runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=skai-exec
+Group=skai-exec
+WorkingDirectory=/opt/skeeks-ai/runner
+ExecStart=/usr/bin/node /opt/skeeks-ai/runner/bin/skeeks-ai-executor.mjs serve --config /etc/skeeks-ai/executor.json
+Restart=always
+RestartSec=5
+# Exit code 78: the settings are incomplete — restarting will not help.
+RestartPreventExitStatus=78
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# Hardening of the executor itself; isolation of the engines' environment is step З1в-3.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/skeeks-ai
+StateDirectory=skeeks-ai
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

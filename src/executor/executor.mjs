@@ -1,0 +1,213 @@
+import http from "node:http";
+import {createHash, timingSafeEqual} from "node:crypto";
+import {loadEngine} from "../engine.mjs";
+import {Run, Stop} from "./run.mjs";
+import {work} from "./agent.mjs";
+
+/**
+ * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
+ * result reach the service through its bridge (ai-chat-store). Contract: README.md, «Договор с сервисом».
+ */
+export const PROTOCOL = 1;
+const LEASE = /^[A-Za-z0-9_-]{32,128}$/;
+
+/** Engines of the configuration; an engine that cannot start is reported, the others still work. */
+export async function loadEngines(config, log) {
+  const loaded = new Map(), problems = {};
+  for (const [id, options] of Object.entries(config.engines)) {
+    try {
+      const engine = await loadEngine(id, {...options, stepTimeoutSeconds: options.stepTimeoutSeconds});
+      loaded.set(engine.id, {engine, options});
+    } catch (error) {
+      problems[id] = error.message;
+      log?.warn("engine.unavailable", {engine: id, error});
+    }
+  }
+  return {loaded, problems};
+}
+
+function sameKey(presented, key) {
+  return !!key && timingSafeEqual(createHash("sha256").update(String(presented || "")).digest(), createHash("sha256").update(key).digest());
+}
+
+async function body(req, limit = 256000) {
+  req.setEncoding("utf8");
+  let text = "";
+  for await (const chunk of req) { text += chunk; if (text.length > limit) throw Object.assign(Error("Слишком большой запрос."), {status: 413}); }
+  try { return JSON.parse(text); } catch { throw Object.assign(Error("Запрос не в формате JSON."), {status: 400}); }
+}
+
+/** Checks a delivery and returns its normalized form or throws {status, message}. */
+export function validateDelivery(d, config) {
+  const bad = message => Object.assign(Error(message), {status: 400});
+  if (!d || typeof d !== "object") throw bad("Пустое поручение.");
+  if (d.version !== PROTOCOL) throw bad("Неподдерживаемая версия договора: " + d.version);
+  for (const key of ["run", "chat"]) if (!Number.isSafeInteger(d[key]) || d[key] < 1) throw bad("Некорректное поле " + key + ".");
+  if (typeof d.lease !== "string" || !LEASE.test(d.lease)) throw bad("Некорректная аренда запуска.");
+  const project = d.project;
+  if (!project || project.kind !== "site" || !Number.isSafeInteger(project.id) || project.id < 1) throw bad("Некорректный проект.");
+  const workspace = d.workspace ?? {};
+  if (workspace.project !== project.id || workspace.chat !== d.chat) throw bad("Рабочая папка не совпадает с проектом и чатом.");
+  if (workspace.mode !== "project") throw Object.assign(Error("Разовые чаты без проекта пока не поддерживаются."), {status: 422});
+  const target = d.target ?? {};
+  let origin;
+  try { origin = new URL(target.url).origin; } catch { throw bad("Некорректная цель поручения."); }
+  if (target.kind !== "crm") throw Object.assign(Error("Цель вида «" + target.kind + "» пока не поддерживается."), {status: 422});
+  if (!config.service.allowedTargets.includes(origin)) throw Object.assign(Error("Цель поручения не разрешена настройками исполнителя."), {status: 422});
+  if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
+  return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: "site", id: project.id},
+    workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
+}
+
+export function createExecutor({config, log, engines: loaded, problems = {}}) {
+  const runs = new Map();
+  const recent = new Map();
+  let draining = false, drained = null;
+
+  /** The chat's engine profile: an enabled adapter with the same id (claude-<profile>) and, for Claude, its owners. */
+  function engineFor(id, owner) {
+    const entry = loaded.get(id);
+    if (!entry) return null;
+    const owners = entry.options.ownerUserIds;
+    if (Array.isArray(owners) && owners.length && !owners.includes(Number(owner))) return null;
+    return entry.engine;
+  }
+
+  const options = {
+    maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
+    browser: config.browser.enabled ? {playwright: config.browser.playwright, channel: config.browser.channel} : null,
+  };
+
+  function remember(run, state) {
+    recent.set(run.id, {state, lease: run.lease, finishedAt: Date.now()});
+    for (const [id, item] of recent) if (Date.now() - item.finishedAt > 3600000) recent.delete(id);
+  }
+
+  async function execute(run) {
+    const started = Date.now();
+    let state = "finished";
+    try {
+      run.start();
+      const answer = await work(run, {engines: engineFor, options});
+      if (answer?.done && run.state !== "finished") state = "closed";
+      if (run.state === "released") state = "released";
+    } catch (error) {
+      state = error instanceof Stop ? error.reason : "error";
+      if (!(error instanceof Stop)) log.error("run.failed", {run: run.id, chat: run.chat, error});
+    } finally {
+      run.dispose();
+      if (runs.get(run.id) === run) runs.delete(run.id);
+      remember(run, state);
+      log.info("run.end", {run: run.id, chat: run.chat, state, stop: run.stopReason ?? undefined, seconds: Math.round((Date.now() - started) / 1000)});
+    }
+  }
+
+  function accept(delivery, token) {
+    if (draining) return [503, {error: "Исполнитель перезапускается, поручение будет передано снова.", reason: "draining"}];
+    const current = runs.get(delivery.run);
+    if (current && current.lease === delivery.lease) return [200, {accepted: true, already: true, run: delivery.run}];
+    if (!current && recent.get(delivery.run)?.lease === delivery.lease) return [200, {accepted: true, already: true, finished: true, run: delivery.run}];
+    if (!current && runs.size >= config.runs.maxConcurrent) return [429, {error: "Исполнитель занят другими поручениями.", reason: "busy"}];
+    if (current) {
+      // A new lease means the service gave the run to this new delivery: the old one is fenced anyway.
+      current.stop("fenced");
+      runs.delete(delivery.run);
+    }
+    const run = new Run({delivery, token, config, log});
+    runs.set(run.id, run);
+    log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
+    execute(run);
+    return [202, {accepted: true, run: run.id}];
+  }
+
+  function status(id) {
+    const run = runs.get(id);
+    if (run) return {run: id, state: run.state === "accepted" ? "accepted" : "running", lease: run.lease,
+      contactAgeSeconds: Math.round(run.contactAge() / 1000), stop: run.stopReason};
+    const item = recent.get(id);
+    if (item) return {run: id, state: item.state === "released" ? "released" : "finished", lease: item.lease};
+    return {run: id, state: "unknown"};
+  }
+
+  function readiness() {
+    const engines = {};
+    for (const id of Object.keys(config.engines)) engines[id] = problems[id] ? "недоступен: " + problems[id] : "готов";
+    for (const [id] of loaded) engines[id] ??= "готов";
+    const ready = !draining && loaded.size > 0 && runs.size < config.runs.maxConcurrent;
+    return {status: draining ? "draining" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines};
+  }
+
+  /** Stops taking runs; running ones finish their step and are released (or stopped after drainSeconds). */
+  function drain() {
+    if (drained) return drained;
+    draining = true;
+    log.info("executor.draining", {runs: runs.size, seconds: config.runs.drainSeconds});
+    for (const run of runs.values()) run.draining = true;
+    drained = new Promise(resolve => {
+      const deadline = Date.now() + config.runs.drainSeconds * 1000;
+      const check = setInterval(() => {
+        if (!runs.size) { clearInterval(check); resolve(); return; }
+        if (Date.now() >= deadline) for (const run of runs.values()) run.stop("drain");
+        if (Date.now() >= deadline + 20000) { clearInterval(check); resolve(); }
+      }, 200);
+    });
+    return drained;
+  }
+
+  function handler(req, res) {
+    const send = (status, data) => {
+      res.writeHead(status, {"content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff"});
+      res.end(JSON.stringify(data));
+    };
+    const url = new URL(req.url, "http://executor");
+    if (req.method === "GET" && url.pathname === "/health/live") return send(200, {status: "ok"});
+    if (req.method === "GET" && url.pathname === "/health/ready") { const r = readiness(); return send(r.status === "ready" ? 200 : 503, r); }
+    if (!sameKey(req.headers["x-skeeks-ai-bridge"], config.service.bridgeKey)) return send(403, {error: "Нет доступа."});
+    (async () => {
+      if (req.method === "POST" && url.pathname === "/runs") {
+        const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || "")?.[1];
+        if (!token) return send(401, {error: "Отсутствует доступ сотрудника."});
+        const delivery = validateDelivery(await body(req), config);
+        const [status, data] = accept(delivery, token);
+        return send(status, data);
+      }
+      const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
+      if (req.method === "GET" && match) return send(200, status(Number(match[1])));
+      if (req.method === "POST" && url.pathname === "/control/drain") {
+        const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+        if (!local) return send(403, {error: "Только с этой машины."});
+        send(202, {draining: true, runs: runs.size});
+        drain().then(() => process.emit("skeeks:drained"));
+        return;
+      }
+      send(404, {error: "Не найдено."});
+    })().catch(error => send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя."}));
+  }
+
+  return {accept, status, readiness, drain, handler, runs, get draining() { return draining; }};
+}
+
+/** Listens; SIGTERM/SIGINT (systemd stop) and POST /control/drain drain the runs and exit. */
+export async function serve({config, log}) {
+  const {loaded, problems} = await loadEngines(config, log);
+  const executor = createExecutor({config, log, engines: loaded, problems});
+  const server = http.createServer(executor.handler);
+  server.requestTimeout = 30000;
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
+  log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()],
+    unavailable: Object.keys(problems).length ? Object.keys(problems) : undefined});
+  let stopping = false;
+  const shutdown = async signal => {
+    if (stopping) return;
+    stopping = true;
+    log.info("executor.stopping", {signal});
+    await executor.drain();
+    server.close();
+    log.info("executor.stopped", {});
+    setTimeout(() => process.exit(0), 100).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("skeeks:drained", () => shutdown("control"));
+  return {server, executor};
+}

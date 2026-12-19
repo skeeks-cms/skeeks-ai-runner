@@ -1,0 +1,449 @@
+import {randomBytes, createHash} from "node:crypto";
+import {runEngineStep} from "../engine.mjs";
+import {capturePreview, previewTool} from "./browser-worker.mjs";
+import {extractFile} from "./attachment.mjs";
+import {Stop} from "./run.mjs";
+
+/**
+ * The work of one run: the JSON step loop of the engines (until З1в-4 gives them their own tools).
+ * Everything about the run goes through `run` (src/executor/run.mjs): bridge calls to the service,
+ * REST calls to the target with the employee's token, the contact guard, stop and deadline.
+ * Returns the fields of agentFinish, or throws Stop for a run that must not be finished here.
+ */
+const random = () => randomBytes(32).toString("base64url");
+
+function compact(data) {
+  const value = JSON.stringify(data, (k, v) => /password|secret|credential|access_token|refresh_token|check_token|api_key|private_key/i.test(k) ? "[скрыто]" : typeof v === "string" ? v.slice(0, 1200) : Array.isArray(v) ? v.slice(0, 12) : v);
+  return value.length > 7200 ? value.slice(0, 7200) + "…" : JSON.parse(value);
+}
+
+// Human step labels for the chat: what the agent looks at, not the operation name.
+const subjects = [["cms_ai_project_files", "файлы проекта"], ["cms_ai_current_user", "ваш профиль"], ["cms_content_element", "публикации"],
+  ["cms_crm_history", "историю клиента"], ["cms_crm_client", "обзор клиентов"], ["cms_comm_chat", "чаты"], ["cms_comm_draft", "черновики писем"],
+  ["cms_comm", "переписку"], ["cms_tree", "разделы сайта"], ["cms_task", "задачи"], ["cms_company", "компании"], ["cms_lead", "сделки"],
+  ["cms_deal", "услуги"], ["cms_project", "проекты"], ["cms_worker", "сотрудников"], ["cms_user", "пользователей"], ["cms_proposal", "предложения"],
+  ["cms_telephony", "звонки"], ["cms_sms", "SMS"], ["cms_storage", "файлы"], ["shop_bill", "счета"], ["shop_order", "заказы"],
+  ["shop_payment", "платежи"], ["shop_", "магазин"], ["site_template", "шаблоны страниц"]];
+function stepLabel(name) {
+  const subject = subjects.find(([prefix]) => name.startsWith(prefix))?.[1];
+  if (!subject) return "Обращаюсь к CRM: " + name;
+  if (/_stats$|_count$/.test(name)) return "Считаю " + subject;
+  if (/_resolve$|_search$|_duplicate_check$/.test(name)) return "Ищу " + subject;
+  return "Смотрю " + subject;
+}
+
+/** Rules and skills from the service (agentStart.knowledge): SkeekS ones and the project's. */
+function knowledge(source = {}) {
+  const skills = new Map();
+  for (const skill of Array.isArray(source.skills) ? source.skills : []) {
+    if (typeof skill?.name === "string" && typeof skill.body === "string") {
+      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body});
+    }
+  }
+  for (const match of String(source.projectSkills ?? "").matchAll(/^## (.+)\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)) {
+    skills.set("site/" + match[1].trim(), {description: match[1].trim(), body: match[2].trim()});
+  }
+  return {globalRules: String(source.globalRules ?? ""), projectRules: String(source.projectRules ?? ""), skills};
+}
+
+/**
+ * A stateless engine gets the whole context with every call: the request, the steps of this run and the
+ * recent conversation. Resuming a Codex thread re-adds its own prompt (~18k tokens) on every call,
+ * so each step of a run and each message of a chat grew more expensive.
+ */
+function statelessTurn(s, turn, request, steps) {
+  const conversation = (s.history || []).slice(-16).map(m => ({role: m.role, text: String(m.text).slice(0, 1500)}));
+  let kept = [], size = 0;
+  for (const step of [...steps].reverse()) {
+    const length = JSON.stringify(step).length;
+    if (size + length > 40000 && kept.length) break;
+    kept.unshift(step); size += length;
+  }
+  return {...request, conversation, stepsOfThisRequest: kept, omittedEarlierSteps: steps.length - kept.length,
+    ...(turn !== request ? {protocol: turn.protocol} : {})};
+}
+
+async function chatTurn(s, turn, image, request = turn, steps = []) {
+  const binding = createHash("sha256").update(s.run.target.rest + "|" + s.chatId).digest("hex");
+  const stateless = s.engine.stateless === true;
+  if (stateless) turn = statelessTurn(s, turn, request, steps);
+  const result = await s.run.step(signal => runEngineStep(s.engine, {
+    binding, sessionId: stateless ? null : s.engineSession, turn, image, history: s.history, request, steps,
+    model: s.model || undefined, effort: s.effort || undefined, signal,
+  }));
+  if (!stateless && s.engineSession === null && result.sessionId !== null) {
+    await s.run.bridge("bindEngine", {engine: s.engine.id, session: result.sessionId});
+    s.engineSession = result.sessionId;
+  }
+  // Token usage of the run: summed over model calls; cost only when the engine reports it for every call.
+  const u = result.usage, total = s.usage ??= {input: 0, cached: 0, output: 0, calls: 0, tools: 0, model: "", costUsd: 0, costKnown: true};
+  total.calls++;
+  if (u && typeof u === "object") {
+    s.lastCall = {input: Math.max(0, u.input | 0), cached: Math.max(0, u.cached | 0)};
+    s.run.event("call " + total.calls + ": in=" + (u.input | 0) + " cached=" + (u.cached | 0) + " out=" + (u.output | 0) + " sent=" + JSON.stringify(turn).length + " chars", "usage");
+    for (const k of ["input", "cached", "output"]) total[k] += Math.max(0, Number(u[k]) || 0);
+    if (typeof u.model === "string" && u.model) total.model = u.model.slice(0, 100);
+    if (typeof u.costUsd === "number") total.costUsd += u.costUsd; else total.costKnown = false;
+  } else total.costKnown = false;
+  return result.step;
+}
+
+const gatewayTreeTools = new Set(["cms_tree_get", "cms_tree_resolve", "cms_tree_list", "cms_tree_create", "cms_tree_update"]);
+const templatesTool = {name: "site_template_examples", required_scope: "cms.tree.read",
+  description: "Найти реально используемые шаблоны и ID опубликованных примеров для оформления новой страницы в стиле этого сайта.",
+  inputSchema: {type: "object", additionalProperties: false, properties: {parent_id: {type: "integer", minimum: 1}}}};
+async function templateExamples(s, parent) {
+  if (parent !== undefined && (!Number.isSafeInteger(parent) || parent < 1)) throw Error("Некорректный раздел.");
+  const groups = new Map();
+  let offset = 0, total;
+  do {
+    const filters = {cms_site_id: s.siteId, active: "Y", limit: 100, offset};
+    if (parent !== undefined) filters.pid = parent;
+    const {data} = await s.run.api("/tools/cms_tree_list", filters);
+    total = data.total;
+    for (const page of data.items) {
+      if (!page.view_file) continue;
+      const key = JSON.stringify([page.pid, page.view_file]);
+      const group = groups.get(key) || {parent_id: page.pid, view_file: page.view_file, uses: 0, examples: []};
+      group.uses++;
+      if (group.examples.length < 3) group.examples.push(page.id);
+      groups.set(key, group);
+    }
+    offset += data.items.length;
+    if (!data.items.length) break;
+  } while (offset < total && offset < 1000);
+  return {templates: [...groups.values()].sort((a, b) => b.uses - a.uses), scanned: offset, total};
+}
+const styleTool = {name: "page_css_update", required_scope: "cms.tree.write", description: "Изменить только CSS в HTML-описании раздела, сохранить весь текст и цену. Требует подтверждения.",
+  inputSchema: {type: "object", required: ["id", "css"], additionalProperties: false, properties: {id: {type: "integer", minimum: 1}, css: {type: "string", maxLength: 12000}}}};
+async function confirmedTool(s, p, headers) {
+  if (p.tool !== styleTool.name) return (await s.run.api("/tools/" + p.tool, p.args, headers)).data;
+  const {id, css} = p.args;
+  if (!Number.isSafeInteger(id) || !id || typeof css !== "string" || !css.trim() || css.length > 12000 || /[<>]|@import|url\s*\(/i.test(css)) throw Error("Проверьте CSS раздела.");
+  const page = (await s.run.api("/tools/cms_tree_get", {id})).data;
+  if (!page || typeof page.description_full !== "string" || page.description_full_type !== "html") throw Error("Для CSS требуется HTML-описание раздела.");
+  const body = page.description_full.replace(/<style data-skeeks-ai-page>[^<]*<\/style>\s*/g, "");
+  const description_full = "<style data-skeeks-ai-page>" + css + "</style>\n" + body;
+  return (await s.run.api("/tools/cms_tree_update", {id, attributes: {description_full}}, headers)).data;
+}
+function gatewayTreeResult(record) {
+  const structure = String(record.description_full ?? "").match(/<(?:section|h[1-4]|div|ul|p)\b/gi) || [];
+  const layoutClasses = Array.from(String(record.description_full ?? "").matchAll(/class=["']([a-zA-Z0-9_ -]{1,100})["']/g), m => m[1]);
+  return {id: record.id, parent_id: record.pid, cms_site_id: record.cms_site_id, tree_type_id: record.tree_type_id,
+    published: record.published, view_file: record.view_file, structure: structure.slice(0, 60), layoutClasses: [...new Set(layoutClasses)].slice(0, 40)};
+}
+// Render data on the site. The external SDK receives neither records nor this transcript.
+function localReadAnswer(result, display) {
+  const rows = Array.isArray(result?.items) ? result.items : Array.isArray(result) ? result : [result];
+  const total = result?.total;
+  const lines = [];
+  if (Number.isSafeInteger(total)) lines.push("Всего записей: " + total + ".");
+  if (display === "count" && lines.length) return lines[0];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const label = [row.id != null ? "№" + row.id : "", row.name || row.title, row.status_text].filter(Boolean).join(" · ");
+    if (label) lines.push(label);
+  }
+  if (Number.isSafeInteger(total) && rows.length < total) lines.push("В этой выборке: " + rows.length + ".");
+  return lines.join("\n") || (rows.length ? "CRM вернула данные без полей для краткого отображения." : "Записей в выборке нет.");
+}
+// Two-level catalog: sections of operations first, the operations of a section on request.
+const siteDesignTools = new Set(["site_template_examples", "browser_preview", "page_css_update"]);
+function groupKeyOf(name, depth = 2) {
+  if (siteDesignTools.has(name)) return "site_design";
+  return name.split("_").slice(0, depth).join("_");
+}
+function catalogGroups(catalog) {
+  const groups = new Map();
+  for (const t of catalog) { const k = groupKeyOf(t.name); (groups.get(k) ?? groups.set(k, []).get(k)).push(t); }
+  // Large sections are split one level deeper so a section stays readable.
+  for (const [k, tools] of [...groups]) {
+    if (tools.length <= 20 || k === "site_design") continue;
+    groups.delete(k);
+    for (const t of tools) { const k3 = groupKeyOf(t.name, 3); (groups.get(k3) ?? groups.set(k3, []).get(k3)).push(t); }
+  }
+  return groups;
+}
+function groupTitle(key) {
+  if (key === "site_design") return "оформление и предпросмотр страниц сайта";
+  return subjects.find(([prefix]) => key.startsWith(prefix) || prefix.startsWith(key))?.[1] || key;
+}
+
+/** The checkpoint of a run released at a step boundary: steps so far, capped, and the usage. */
+function checkpoint(s, history, step) {
+  let steps = history.slice(), size = JSON.stringify(steps).length;
+  while (steps.length > 1 && size > 60000) { steps.shift(); size = JSON.stringify(steps).length; }
+  return {version: 1, step, history: steps, usage: s.usage ?? null};
+}
+
+async function loop(s, message, {messageId, outcome = null, resumed = null, interrupted = false}) {
+  const run = s.run;
+  run.event("Обдумываю поручение", "thinking");
+  const gateway = s.engine.id === "claude-vclaude";
+  let catalog = (await run.api("/tools/index")).tools;
+  if (s.options.browser && catalog.some(t => t.name === "cms_tree_get")) catalog.push(previewTool);
+  if (catalog.includes(previewTool) && catalog.some(t => t.name === "cms_tree_update")) catalog.push(styleTool);
+  if (catalog.some(t => t.name === "cms_tree_list")) catalog.unshift(templatesTool);
+  if (gateway) catalog = catalog.filter(t => t.required_scope?.endsWith(".read") || gatewayTreeTools.has(t.name) || t === styleTool);
+  const names = new Map(catalog.map(t => [t.name, t]));
+  const currentUser = !gateway && names.has("cms_ai_current_user_get")
+    ? (await run.api("/tools/cms_ai_current_user_get", {})).data : null;
+  const groups = catalogGroups(catalog);
+  const descriptionLength = Math.max(0, Math.min(120, Math.floor(55000 / catalog.length) - 40));
+  const directory = catalog.map(t => [t.name, (t.description || "").slice(0, descriptionLength)]);
+  // One copy per engine session: a resumed session that already saw this list gets a short note instead.
+  const catalogRev = createHash("sha256").update(JSON.stringify(directory)).digest("hex").slice(0, 32);
+  const catalogKnown = s.engine.stateless !== true && s.engineSession !== null && s.catalogRevs?.[s.engine.id] === catalogRev;
+  const site = gateway ? {skills: new Map(), globalRules: "", projectRules: ""} : knowledge(s.knowledge);
+  const skills = Array.from(site.skills, ([name, item]) => ({name, description: item.description}));
+  const history = resumed?.history ? resumed.history.slice() : [];
+  if (resumed?.usage && typeof resumed.usage === "object") s.usage = resumed.usage;
+  let image;
+  const schemas = new Map();
+  const resumePolicy = resumed ? " Поручение продолжается после перезапуска исполнителя: выполненные шаги сохранены, не повторяй их."
+    : interrupted ? " Поручение было прервано перезапуском исполнителя: часть шагов уже выполнялась, их результаты потеряны. Записи без подтверждения сотрудника невозможны." : "";
+  // Unchanging parts first and the request last: a common start of the message lets the prompt cache cover it.
+  const request = {...(catalogKnown ? {catalogNote: "Каталог операций прежний, он есть выше в этой сессии."} : {catalog: directory}), globalRules: site.globalRules, projectRules: site.projectRules, skills,
+    executionPolicy: "Поручение выполняется в фоне, сотрудник видит ход работы. outcome содержит уже выполненное действие, не повторяй его. Короткий запрос выполни сразу. Когда цель достигнута, верни answer с результатом." + resumePolicy,
+    protocol: (gateway ? "Результат чтения записей показывает сама CMS. Для запроса количества добавь display=count к шагу execute, для списка display=list. Когда схема использует по умолчанию текущего сотрудника или дату, оставь эти аргументы пустыми. " : "") + "Учитывай назначение сущностей: оформление, страница или черновик в контексте сайта относятся к опубликованным материалам и разделам CMS; оказание услуги конкретному клиенту относится к CRM. Для оформления в стиле сайта самостоятельно найди похожие опубликованные страницы, даже если ссылок в переписке нет. Сравни несколько соседних страниц: структуру их контента, повторно используемые шаблоны и фактический вид в браузере. Выбирай шаблон по увиденному, учитывая, пригоден ли он для нового содержимого. Проверь созданный результат в браузере на телефоне и компьютере, приложи снимки. Перед выводом о содержимом страницы проверь ключевые фразы и цену из поручения через expected_text. Если textFound=false, исправь страницу и повтори проверку. Используй уже указанные в переписке страницы как примеры. Когда ответ можно установить осмотром примера, сначала осмотри его доступными инструментами, включая browser_preview для оформления и эффектов. Затем выполни поручение. Вопрос пользователю нужен, только если после проверки остаётся существенный выбор. Если объект запроса вообще не указан и в переписке его нет, уточни объект. Заново запроси схему перед первым вызовом каждого инструмента в этом поручении.",
+    today: new Intl.DateTimeFormat("sv-SE", {timeZone: "Europe/Moscow"}).format(new Date()), currentUser, companyId: s.company, attachments: gateway ? [] : s.files,
+    worker: true, outcome: gateway && outcome ? {tool: outcome.tool, result: gatewayTreeResult(outcome.result || {})} : outcome, message};
+  // Composition of what the executor itself puts into the context, in characters (an estimate for the panel).
+  const size = v => JSON.stringify(v ?? "").length;
+  s.contextParts = {rules: size(site.globalRules) + size(site.projectRules) + size(request.protocol) + size(request.executionPolicy),
+    catalog: catalogKnown ? 0 : size(directory), skills: size(skills), attachments: size(request.attachments),
+    conversation: size(message) + size(s.history), tools: 0};
+  s.contextHistory = history;
+  s.checkpoint = i => checkpoint(s, history, i);
+  const maxSteps = s.options.maxSteps;
+  const start = resumed ? Math.min(Number(resumed.step) || 0, maxSteps) : 0;
+  for (let i = start; i < maxSteps; i++) {
+    s.stepsDone = i;
+    await run.boundary(i);
+    // Messages the employee sent during the run join the work before the next step.
+    const notes = run.takeNotes();
+    if (notes.length) history.push({employeeAddedDuringWork: notes, instruction: "Учти эти сообщения сотрудника в текущем поручении."});
+    const first = i === 0 && !resumed;
+    // A resumed run sends the whole request when the engine has nothing to continue from (no steps, no session).
+    const full = first || (resumed && i === start && (history.length === 0 || (s.engine.stateless !== true && s.engineSession === null)));
+    const turn = full ? request
+      : {latestStep: history.at(-1) ?? null, protocol: resumed && i === start ? "Поручение продолжается после перезапуска исполнителя. Продолжи с учётом результата." : "Продолжи текущее поручение с учётом результата."};
+    const step = await chatTurn(s, turn, image, request, history);
+    image = undefined;
+    if (first && !catalogKnown && s.engineSession !== null) {
+      run.bridge("catalogSeen", {engine: s.engine.id, rev: catalogRev}).catch(() => {});
+      (s.catalogRevs ??= {})[s.engine.id] = catalogRev;
+    }
+    run.log.debug("run.step", {step: i + 1, action: step.action});
+    s.labels.push(step.action);
+    if (step.action === "background") { history.push({status: "Фоновый режим уже включён. Продолжай выполнение."}); continue; }
+    if (step.action === "skill") {
+      const selected = site.skills.get(step.tool);
+      if (selected) run.event("Применяю навык «" + step.tool.replace(/^(skeeks|site)\//, "") + "»", "tool");
+      history.push(selected ? {skill: step.tool, instructions: selected.body} : {error: "Навык недоступен."});
+      continue;
+    }
+    if (step.action === "attachment") {
+      if (gateway) { history.push({error: "Вложения не подключены к профилю VClaude."}); continue; }
+      const selected = s.files.find(f => String(f.id) === step.tool);
+      if (!selected) { history.push({error: "Файл отсутствует в выбранном чате."}); continue; }
+      run.event("Читаю файл «" + selected.name + "»", "tool");
+      const parsed = await extractFile(await run.bridge("file", {fileId: selected.id}), s.options.python);
+      image = parsed.image;
+      history.push({attachment: selected.name, ...(image ? {imageProvided: true} : parsed)});
+      continue;
+    }
+    if (step.action === "answer") return String(step.answer).slice(0, 6000);
+    if (step.action === "schema" && typeof step.tool === "string" && step.tool.startsWith("group:")) {
+      const key = step.tool.slice(6), tools = groups.get(key);
+      if (!tools) { history.push({error: "Такого раздела нет.", catalogGroups: [...groups].map(([group, list]) => ({group, title: groupTitle(group), operations: list.map(t => t.name)}))}); continue; }
+      run.event("Смотрю раздел «" + groupTitle(key) + "»", "thinking");
+      // A small section comes with full schemas, so the next step can execute directly.
+      const withSchemas = tools.length <= 6;
+      const operations = [];
+      for (const t of tools) {
+        if (withSchemas) {
+          const schema = [previewTool, styleTool, templatesTool].includes(t) ? t : (await run.api("/tools/" + t.name)).tool;
+          schemas.set(t.name, schema); operations.push({schema});
+        } else operations.push({name: t.name, description: (t.description || "").slice(0, 300)});
+      }
+      history.push({group: key, title: groupTitle(key), operations, ...(withSchemas ? {} : {next: "Запроси schema нужной операции."})});
+      continue;
+    }
+    const tool = names.get(step.tool);
+    if (!tool) {
+      history.push({error: "Такой операции нет в каталоге этой сессии. Выбери точное имя из catalog.", catalog: directory,
+        siteTools: [templatesTool, previewTool, styleTool].filter(t => names.has(t.name)).map(t => t.name),
+        treeTools: [...names.keys()].filter(name => name.startsWith("cms_tree_"))});
+      continue;
+    }
+    if (step.action === "schema") {
+      const schema = [previewTool, styleTool, templatesTool].includes(tool) ? tool : (await run.api("/tools/" + tool.name)).tool;
+      schemas.set(tool.name, schema);
+      history.push({schema}); continue;
+    }
+    if (step.action !== "execute") throw new Error("Неизвестный тип шага.");
+    // Execute may come without a separate schema step: the executor loads the schema itself;
+    // a rejected call returns the schema with the error so the next step can fix the arguments.
+    if (!schemas.has(tool.name)) {
+      schemas.set(tool.name, [previewTool, styleTool, templatesTool].includes(tool) ? tool : (await run.api("/tools/" + tool.name)).tool);
+    }
+    const args = JSON.parse(step.arguments_json);
+    if (!args || Array.isArray(args) || typeof args !== "object") throw new Error("Некорректные параметры.");
+    if (tool === templatesTool) {
+      run.event("Сравниваю шаблоны опубликованных страниц", "tool");
+      history.push({tool: tool.name, result: await templateExamples(s, args.parent_id)});
+      continue;
+    }
+    if (gateway && tool.name === "cms_tree_list") {
+      const {data: page} = await run.api("/tools/" + tool.name, {...args, cms_site_id: s.siteId, active: "Y"});
+      const items = page.items.map(({id, pid, view_file, tree_type_id}) => ({id, parent_id: pid, view_file, tree_type_id}));
+      history.push({tool: tool.name, args, result: {items, total: page.total, offset: page.offset}});
+      continue;
+    }
+    const localRead = gateway && !gatewayTreeTools.has(tool.name) && tool !== previewTool && tool.required_scope?.endsWith(".read");
+    if (gateway && !gatewayTreeTools.has(tool.name) && !localRead && tool !== previewTool && tool !== styleTool) {
+      return "Эта операция пока недоступна через VClaude на этом стенде.";
+    }
+    if (tool === previewTool) {
+      if (!Number.isSafeInteger(args.tree_id) || args.tree_id < 1) throw Error("Некорректный номер раздела.");
+      const {path, ticket} = await run.bridge("previewTree", {treeId: args.tree_id});
+      const previewURL = new URL(path, run.target.origin);
+      if (previewURL.origin !== run.target.origin) throw Error("Недопустимый адрес предпросмотра.");
+      run.ensureContact();
+      const response = await fetch(previewURL, {headers: ticket ? {"X-Skeeks-Preview": ticket} : {}, redirect: "error", signal: AbortSignal.timeout(30000)});
+      if (!response.ok) throw Error("Предпросмотр недоступен (HTTP " + response.status + ").");
+      run.event("Открываю раздел №" + args.tree_id + " в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
+      const shot = await capturePreview(args, await response.text(), run.target.origin, ticket ? undefined : previewURL.href, s.options.browser);
+      if (gateway && !shot.base64) { history.push({tool: tool.name, error: "Не удалось снять выбранное состояние."}); continue; }
+      if (!shot.base64) { history.push({tool: tool.name, args, result: shot.evidence}); continue; }
+      s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64});
+      if (s.screenshots.size > 4) throw Error("Слишком много снимков для одного ответа.");
+      if (gateway) {
+        const {layout, width, documentWidth, found} = shot.evidence;
+        history.push({tool: tool.name, args, result: {attachment: shot.name, layout, textFound: shot.evidence.textFound, motion: shot.evidence.motion, width, documentWidth, found}});
+        continue;
+      }
+      image = shot.base64;
+      history.push({tool: tool.name, args, result: {attachment: shot.name, ...shot.evidence, imageProvided: true}});
+      continue;
+    }
+    if (tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
+    if (!tool.required_scope?.endsWith(".read")) {
+      // A write never runs inside this run: it waits for the employee's confirmation (a new run).
+      s.pending = {id: random(), tool: tool.name, args, messageId};
+      return "Подтвердите действие в CRM.";
+    }
+    run.event(stepLabel(tool.name), "tool");
+    if (s.usage) s.usage.tools++;
+    let result;
+    try {
+      result = (await run.api("/tools/" + tool.name, args)).data;
+    } catch (error) {
+      if (![400, 404, 422].includes(error.status)) throw error;
+      history.push({tool: tool.name, args, error: error.treeMissing ? "Раздел не найден." : error.message, schema: schemas.get(tool.name)});
+      continue;
+    }
+    if (localRead) {
+      if (["count", "list"].includes(step.display)) return localReadAnswer(result, step.display);
+      history.push({tool: tool.name, result: {status: "Данные получены только для показа пользователю. Промежуточное чтение не завершает поручение. Для показа результата используй display=list или count при execute."}});
+      continue;
+    }
+    if (gateway) { history.push({tool: tool.name, args, result: gatewayTreeResult(result)}); continue; }
+    if (tool.name === "cms_ai_project_files_read" && result.kind === "project_image") {
+      const parsed = await extractFile(result, s.options.python);
+      image = parsed.image;
+      history.push({tool: tool.name, args, result: image ? {imageProvided: true} : parsed});
+    } else {
+      history.push({tool: tool.name, args, result: compact(result)});
+    }
+  }
+  await run.boundary(maxSteps);
+  run.event("Подвожу итог", "thinking");
+  const notes = run.takeNotes();
+  if (notes.length) history.push({employeeAddedDuringWork: notes, instruction: "Учти эти сообщения сотрудника в ответе."});
+  const final = await chatTurn(s, {
+    latestStep: history.at(-1),
+    protocol: "Поиск в этом сообщении завершён. Верни только answer. Ответь по подтверждённым результатам. Если сведений мало, обозначь границы поиска и задай конкретный вопрос, который поможет продолжить. Не утверждай, что записи нет, если просмотрена только часть данных."
+  }, image, request, history);
+  if (final.action === "answer" && typeof final.answer === "string" && final.answer.trim()) {
+    return final.answer.trim().slice(0, 6000);
+  }
+  return "Я остановился на лимите шагов поиска. Продолжить поиск в этом чате?";
+}
+
+/** Human summary of a run cut short: what kind of steps were done. */
+function doneSummary(s) {
+  const n = s.labels.length;
+  return n ? " Сделано шагов: " + n + ", их ход сохранён в чате." : "";
+}
+
+/**
+ * One run, from agentStart to agentFinish (or agentRelease). `engines` resolves the chat's engine profile.
+ */
+export async function work(run, {engines, options}) {
+  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null};
+  const job = await run.bridge("agentStart", {});
+  if (job.done) return {done: true};
+  run.markStarted();
+  s.model = typeof job.model === "string" ? job.model : null;
+  s.effort = typeof job.effort === "string" ? job.effort : null;
+  s.knowledge = job.knowledge ?? {};
+  if (job.cancel) return run.finish({text: "Поручение остановлено.", canceled: true});
+  const chat = await run.bridge("get", {});
+  s.siteId = Number(chat.site_id);
+  if (s.siteId !== run.project.id) {
+    return run.finish({text: "Чат относится к другому проекту, поручение не выполнено.", failed: true});
+  }
+  s.engine = engines(chat.engine, chat.owner_id);
+  s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
+  s.history = chat.history; s.files = chat.files; s.company = Number(chat.company_id) || null;
+  if (!s.engine) return run.finish({text: "Профиль движка этого чата сейчас недоступен.", failed: true});
+  const state = job.state && typeof job.state === "object" ? job.state : {};
+  let outcome = state.outcome ?? null;
+  if (job.confirmed && !outcome) {
+    const p = job.confirmed;
+    const claim = await run.bridge("agentClaimWrite", {});
+    if (claim.cancel) return run.finish({text: "Поручение остановлено до изменения.", canceled: true});
+    if (!claim.claimed) return run.finish({text: "Работа прервалась во время изменения. Проверьте результат в CMS перед повтором.", failed: true});
+    run.event("Выполняю подтверждённое действие", "tool");
+    try {
+      const headers = {"x-skeeks-ai-chat": String(run.chat), "x-skeeks-ai-request": p.id};
+      if (p.tool === "cms_ai_site_drafts_create") headers["x-skeeks-ai-bridge"] = run.bridgeKey;
+      const done = await confirmedTool(s, p, headers);
+      outcome = {tool: p.tool, result: compact(done)};
+      const recordId = Number(done?.id ?? done?.task_id);
+      if (Number.isSafeInteger(recordId) && recordId > 0) outcome.record = {tool: p.tool, id: recordId};
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      return run.finish({text: "Не удалось подтвердить результат действия " + p.tool + ". " + error.message, failed: true});
+    }
+    await run.bridge("agentWriteResult", {outcome});
+  }
+  s.record = outcome?.record;
+  let text, result = {};
+  try {
+    text = await loop(s, job.message, {messageId: job.messageId, outcome,
+      resumed: state.checkpoint && typeof state.checkpoint === "object" ? state.checkpoint : null,
+      interrupted: job.redelivered === true && !state.checkpoint});
+  } catch (error) {
+    const reason = error instanceof Stop ? error.reason : null;
+    if (reason === "drain") return run.release(s.checkpoint ? s.checkpoint(s.stepsDone ?? 0) : null);
+    if (reason === "cancel") { text = "Поручение остановлено." + doneSummary(s); result = {canceled: true}; }
+    else if (reason === "expired") {
+      text = "Срок поручения (" + Math.round(run.timeLimitSeconds / 60) + " мин) истёк, работа остановлена." + doneSummary(s) +
+        " Чтобы продолжить, напишите в этот чат, что делать дальше.";
+      result = {failed: true, expired: true};
+    } else if (reason === "step-timeout") {
+      text = "Движок не ответил за " + options.stepTimeoutSeconds + " с, поручение остановлено." + doneSummary(s); result = {failed: true};
+    } else if (reason) throw error; // fenced or lost: the service closes or redelivers the run, nothing more is written here
+    else if (error?.engineFailure === true) { text = error.message; result = {failed: true}; }
+    else { run.log.warn("run.error", {run: run.id, error}); text = "Не удалось выполнить поручение: " + String(error?.message || "ошибка исполнителя").slice(0, 300); result = {failed: true}; }
+  }
+  if (s.usage && s.lastCall) {
+    if (s.contextParts && s.contextHistory) s.contextParts.tools = JSON.stringify(s.contextHistory).length;
+    s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}};
+  }
+  return run.finish({...result, text, pending: result.canceled || result.failed ? null : s.pending, record: s.record,
+    usage: s.usage ?? null, screenshots: [...s.screenshots.values()]});
+}
