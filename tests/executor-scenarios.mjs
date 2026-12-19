@@ -155,6 +155,10 @@ try {
   writeFileSync(badFile, JSON.stringify({engines: {test: {enabled: true}}, runs: {maxConcurrent: 0}}));
   const bad = spawnSync(process.execPath, [BIN, "check", "--config", badFile], {encoding: "utf8"});
   ok(bad.status === 78 && /service\.url/.test(bad.stderr) && /bridgeKeyFile/.test(bad.stderr) && /maxConcurrent/.test(bad.stderr), "check: incomplete settings — exit 78 and every missing field named");
+  const openFile = join(dir, "open.json");
+  writeFileSync(openFile, JSON.stringify({...config, listen: {host: "0.0.0.0", port: PORT}}));
+  const open = spawnSync(process.execPath, [BIN, "check", "--config", openFile], {encoding: "utf8"});
+  ok(open.status === 78 && /listen\.allowFrom/.test(open.stderr), "check: a public address without listen.allowFrom is refused");
   const missing = spawnSync(process.execPath, [BIN, "serve", "--config", join(dir, "none.json")], {encoding: "utf8"});
   ok(missing.status === 78 && /нет файла настроек/.test(missing.stderr), "serve: no settings file — exit 78 with a clear message");
   const good = spawnSync(process.execPath, [BIN, "check", "--config", configFile], {encoding: "utf8"});

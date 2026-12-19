@@ -8,12 +8,15 @@ const sdkSource = await readFile(new URL("./catalog-turn.mjs", import.meta.url),
  * Codex SDK on the engine server over SSH (pilot scheme until З1в-4 runs engines on the executor machine).
  * options.ssh: {host, identityFile, hostKeyAlias}; options.stepTimeoutSeconds (default 95).
  */
-export function createCodexEngine({ssh = {}, stepTimeoutSeconds = 95} = {}) {
+export function createCodexEngine({ssh = {}, remote = {}, stepTimeoutSeconds = 95} = {}) {
   const {host, identityFile, hostKeyAlias} = ssh;
   if (!host || !identityFile || !hostKeyAlias) throw new Error("Для Codex не заданы ssh.host, ssh.identityFile и ssh.hostKeyAlias.");
+  // Where the Codex SDK lives on the engine server and as whom it runs: settings, not assumptions.
+  const {dir = "/opt/skeeks-ai", user = "codex", node = "/usr/local/bin/node"} = remote;
+  for (const value of [dir, user, node]) if (!/^[A-Za-z0-9_./-]+$/.test(value)) throw new Error("Некорректный параметр remote движка Codex.");
 
   function decide(input, signal) {
-    const cmd = 'cd /opt/skeeks-ai && runuser -u codex -- /usr/local/bin/node --input-type=module -e "$(printf %s ' + sdkSource + ' | base64 -d)"';
+    const cmd = 'cd ' + dir + ' && runuser -u ' + user + ' -- ' + node + ' --input-type=module -e "$(printf %s ' + sdkSource + ' | base64 -d)"';
     return new Promise((resolve, reject) => {
       const child = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=7", "-o", "HostKeyAlias=" + hostKeyAlias, "-i", identityFile, host, cmd], {windowsHide: true, stdio: ["pipe", "pipe", "ignore"]});
       let output = "";

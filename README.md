@@ -26,17 +26,18 @@
 | Параметр | По умолчанию | Что это |
 | --- | --- | --- |
 | `listen.host`, `listen.port` | `127.0.0.1`, `18764` | Где служба принимает запросы сервиса |
+| `listen.allowFrom` | `[]` | Адреса, которым разрешено обращаться к службе (кроме самой машины). Не локальный `listen.host` без списка — ошибка настроек |
 | `service.url` | — (обязателен) | Адрес CRM: мост `…/ai-chat-store/index` и цель REST по умолчанию |
 | `service.bridgeKeyFile` | — (обязателен) | Файл ключа связи (тот же, что `bridgeKeyFile` / `SKEEKS_AI_BRIDGE_KEY` у сервиса) |
 | `service.allowedTargets` | `[]` | Другие адреса, к которым поручение может обращаться по REST (кроме `service.url`) |
-| `runs.maxConcurrent` | 6 | Одновременных поручений; сверх — ответ 429 |
+| `runs.maxConcurrent` | 2 | Одновременных поручений; сверх — ответ 429 «Исполнитель занят…», сервис ждёт до 10 минут и сообщает сотруднику. На машине с 2 ядрами и ~4 ГБ — 1–2 |
 | `runs.heartbeatSeconds` | 20 | Связь с сервисом не реже этого; с ней приходит остановка из чата |
 | `runs.contactTimeoutSeconds` | 120 | Без связи столько секунд — поручение останавливается и больше ничего не меняет |
 | `runs.maxSteps` | 24 | Предел шагов пошагового режима (защита от зацикливания; время ограничивает срок поручения) |
 | `runs.stepTimeoutSeconds` | 600 | Один шаг движка дольше — поручение останавливается с понятным сообщением |
 | `runs.drainSeconds` | 90 | При остановке службы — сколько ждать окончания текущих шагов |
-| `engines.codex` | выключен | `enabled`, `ssh.host`, `ssh.identityFile`, `ssh.hostKeyAlias`, `stepTimeoutSeconds` (95) |
-| `engines.claude` | выключен | То же и `profile` (`vclaude`/`personal`), `ownerUserIds` — кому доступен (пусто — всем с правом) |
+| `engines.codex` | выключен | `enabled`, `ssh.host`, `ssh.identityFile`, `ssh.hostKeyAlias`, `remote.dir` (`/opt/skeeks-ai`), `remote.user` (`codex`), `remote.node`, `stepTimeoutSeconds` (95) |
+| `engines.claude` | выключен | `ssh.*`, `profile` (`vclaude`/`personal`), `remote.user` (`skeeks-claude`/`skeeks-claude-personal`), `remote.node`, `remote.script`, `ownerUserIds` — кому доступен (пусто — всем с правом) |
 | `engines.opencode` | выключен | `enabled`, `bin` (программа), `home` (свои папки, `~/.skeeks-ai/opencode`), `defaultModel`, `stepTimeoutSeconds` (110) |
 | `engines.test` | выключен | Тестовый движок: только стенд и проверки, никогда на рабочей установке |
 | `browser.enabled`, `browser.playwright`, `browser.channel` | вкл., `playwright`, — | Предпросмотр страниц в Playwright Chromium |
@@ -55,7 +56,21 @@ node bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai/executor.json
 
 ## Служба
 
-`ops/systemd/skeeks-ai-executor.service` — образец для машины исполнения: пользователь `skai-exec`, `Restart=always` (кроме кода 78 — неполные настройки), `TimeoutStopSec` больше `drainSeconds`. Установка машины — шаг З1б.
+`ops/systemd/skeeks-ai-executor.service` — образец для Ubuntu 24.04 (systemd 255). Он рассчитан на машину, где работают и другие службы: свой пользователь, свои каталоги, пределы памяти и процессора самой службы (`MemoryMax`, `CPUQuota`, `TasksMax`), `Restart=always` (кроме кода 78 — неполные настройки), `TimeoutStopSec` больше `drainSeconds`.
+
+### Установка на машину исполнения
+
+Делается отдельным шагом (З1б) по согласию владельца; машина не считается целиком нашей — ничего общего не меняется.
+
+1. Node.js 22 или новее (проверено на 22 и 24; код использует встроенные `fetch`, `AbortSignal.timeout`, модули ES). Для разбора вложений — `python3` с `python3-pil` и PyMuPDF; браузер — по желанию (`npm install playwright` в папке программы и `npx playwright install chromium`).
+2. Системный пользователь без входа: `useradd --system --home-dir /var/lib/skeeks-ai-executor --shell /usr/sbin/nologin skai-exec`.
+3. Программа — `/opt/skeeks-ai-executor` (владелец root, только чтение для службы): `git clone` этого репозитория нужной ветки или тега, `npm install --omit=dev`.
+4. Настройки — `/etc/skeeks-ai-executor/executor.json` по образцу `config/executor.example.json`, ключ связи — `/etc/skeeks-ai-executor/bridge.key`; обоим `root:skai-exec 0640`, каталогу `0750`. Адреса CRM и сервера движков вписываются только сюда, не в репозиторий.
+5. `listen.host` — `127.0.0.1`, если CRM ходит к службе через туннель или посредника; иначе адрес машины, `listen.allowFrom` с адресом CRM и правило межсетевого экрана только для него. `IPAddressDeny`/`IPAddressAllow` в юните не использовать: они режут и исходящие вызовы службы.
+6. `runs.maxConcurrent` — 1–2 при 2 ядрах и ~4 ГБ памяти; пределы памяти в юните подобрать под машину.
+7. Проверка: `sudo -u skai-exec node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai-executor/executor.json`, затем юнит в `/etc/systemd/system/`, `systemctl daemon-reload && systemctl enable --now skeeks-ai-executor`, `curl -s 127.0.0.1:18764/health/ready`.
+
+Пока движки Codex и Claude работают по SSH (до З1в-4): служба от `skai-exec` вызывает `runuser` на сервере движков, поэтому ключ SSH (`ssh.identityFile`) должен вести к пользователю, которому `runuser` разрешён, — даже если сервер движков та же машина. Пользователи и пути на нём — `engines.*.remote`.
 
 - Остановка (SIGTERM, SIGINT или `POST /control/drain` с ключом и только с этой машины): служба перестаёт брать поручения, каждое идущее поручение доделывает текущий шаг движка и отдаётся сервису с сохранёнными шагами (`agentRelease`). Если шаг не закончился за `drainSeconds`, он прерывается и отдаётся без него. Сервис передаёт поручение заново, и новый запуск продолжает с сохранённого места.
 - `GET /health/live` — процесс жив. `GET /health/ready` — 200, если служба принимает поручения; 503 при остановке, занятости или без движков. В ответе — состояние движков, число поручений. Ключ не нужен, секретов в ответе нет.
@@ -127,6 +142,10 @@ python ops/stand/restart.py [--config <файл>] [--log <файл>]
 6. Исполнитель без связи с сервисом не вызывает ни REST, ни мост: изменения «вслепую» невозможны.
 7. После падения или перезапуска исполнителя сервис спрашивает `GET /runs/{run}` и передаёт поручение заново (с новой арендой, не больше трёх передач) или закрывает его с причиной.
 
+### Направление связи
+
+Сообщения договора не зависят от того, кто открывает соединение. Сейчас сервис сам открывает два входящих к исполнителю запроса — передачу (`POST /runs`) и вопрос о поручении (`GET /runs/{run}`); всё остальное (старт, ход работы, связь, запись, отдача, итог) — исходящие запросы исполнителя к мосту. Для исполнителя за NAT (например, на компьютере клиента) достаточно перевернуть эти два: исполнитель сам спрашивает мост «есть ли для меня поручения» (новая операция с тем же телом передачи в ответе) и сам сообщает, какие поручения у него идут (в той же связи). Мост, аренда, связь, отдача и итог остаются как есть; на стороне сервиса передача становится записью «ждёт исполнителя», а наблюдатель вместо `GET /runs/{run}` читает время связи. Рабочую папку сервис не адресует путём: он передаёт проект и чат (`workspace`), а где лежит папка, решает исполнитель. Ключи моделей и проверка прав остаются в сервисе.
+
 ### Что оставлено следующим шагам
 
 - Рабочие папки и Git (З1в-2): `workspace` пока только сверяется; папки чата нет, `mode: personal` отклоняется (`src/executor/executor.mjs`, `validateDelivery`).
@@ -164,8 +183,8 @@ node tests/executor-scenarios.mjs > out.txt
 Версия — поле `version` в `package.json` и тег `vX.Y.Z`; изменения — [CHANGELOG.md](CHANGELOG.md). Договор с сервисом (версия `1` выше) и договор шага (`src/engine.mjs`) меняются согласованно с `skeeks/cms-ai-service`.
 
 ```
-git clone https://github.com/skeeks-cms/skeeks-ai-runner.git /opt/skeeks-ai/runner
-cd /opt/skeeks-ai/runner && npm install --omit=dev
+git clone https://github.com/skeeks-cms/skeeks-ai-runner.git /opt/skeeks-ai-executor
+cd /opt/skeeks-ai-executor && npm install --omit=dev
 ```
 
 Зависимости закреплены точными версиями в `package.json`. Профиль Claude (`profiles/claude`) ставится на сервере движков: `npm install --omit=dev` в его папке.

@@ -1,12 +1,14 @@
-# SkeekS AI executor — sample unit for the execution machine (step З1б installs it).
-#   install:  cp ops/systemd/skeeks-ai-executor.service /etc/systemd/system/
-#             systemctl daemon-reload && systemctl enable --now skeeks-ai-executor
-#   check:    sudo -u skai-exec node /opt/skeeks-ai/runner/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai/executor.json
+# SkeekS AI executor — sample unit for Ubuntu 24.04 (systemd 255) on a machine shared with other services.
+# Installation (step З1б) — README, «Установка на машину исполнения». Own user and own folders only:
+#   program   /opt/skeeks-ai-executor        (root:root, read-only for the service)
+#   settings  /etc/skeeks-ai-executor/       (executor.json 0640 root:skai-exec, bridge.key 0640 root:skai-exec)
+#   data      /var/lib/skeeks-ai-executor/   (StateDirectory, 0700 skai-exec)
+#   check:    sudo -u skai-exec node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai-executor/executor.json
 #   journal:  journalctl -u skeeks-ai-executor -f   (JSON lines: level, event, run, chat; no texts, no keys)
 #
-# Stop: systemd sends SIGTERM; the executor stops taking runs, lets each running run finish its
-# engine step (up to runs.drainSeconds), hands it back to the service with a checkpoint and exits.
-# The service redelivers released runs to the restarted executor. TimeoutStopSec must exceed drainSeconds.
+# Stop: SIGTERM; the executor stops taking runs, lets each running run finish its engine step (up to
+# runs.drainSeconds), hands it back to the service with a checkpoint and exits; the service redelivers it.
+# TimeoutStopSec must exceed runs.drainSeconds.
 
 [Unit]
 Description=SkeekS AI executor
@@ -18,21 +20,37 @@ Wants=network-online.target
 Type=simple
 User=skai-exec
 Group=skai-exec
-WorkingDirectory=/opt/skeeks-ai/runner
-ExecStart=/usr/bin/node /opt/skeeks-ai/runner/bin/skeeks-ai-executor.mjs serve --config /etc/skeeks-ai/executor.json
+WorkingDirectory=/opt/skeeks-ai-executor
+ExecStart=/usr/bin/node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs serve --config /etc/skeeks-ai-executor/executor.json
 Restart=always
 RestartSec=5
 # Exit code 78: the settings are incomplete — restarting will not help.
 RestartPreventExitStatus=78
 KillSignal=SIGTERM
 TimeoutStopSec=150
-# Hardening of the executor itself; isolation of the engines' environment is step З1в-3.
+
+# Limits of the service itself (the machine is shared): the executor, the engine processes it starts
+# and the browser together. With 2 cores and ~4 GB of memory: runs.maxConcurrent 1–2.
+MemoryHigh=1200M
+MemoryMax=1500M
+CPUQuota=150%
+TasksMax=256
+
+# Who may reach the port: listen.host 127.0.0.1 (default), or a public address together with
+# listen.allowFrom (checked by the executor) and a host firewall rule for the CRM address only.
+# Do not use IPAddressDeny/IPAddressAllow here: they also cut the executor's own outgoing calls
+# (CRM bridge, model providers).
+
+# Hardening of the executor; isolation of the engines' environment is step З1в-3.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/skeeks-ai
-StateDirectory=skeeks-ai
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+StateDirectory=skeeks-ai-executor
+StateDirectoryMode=0700
 UMask=0077
 
 [Install]

@@ -7,15 +7,18 @@ const profiles = {vclaude: "skeeks-claude", personal: "skeeks-claude-personal"};
  * Claude Agent SDK on the engine server over SSH (profiles/claude is installed there).
  * options: {profile: "vclaude"|"personal", ssh: {host, identityFile, hostKeyAlias}, stepTimeoutSeconds}.
  */
-export function createClaudeEngine({profile, ssh = {}, stepTimeoutSeconds = 105} = {}) {
+export function createClaudeEngine({profile, ssh = {}, remote = {}, stepTimeoutSeconds = 105} = {}) {
   if (!Object.hasOwn(profiles, profile)) throw Error("Не выбран профиль Claude (vclaude или personal).");
   const {host, identityFile, hostKeyAlias} = ssh;
   if (!host || !identityFile || !hostKeyAlias) throw Error("Для Claude не заданы ssh.host, ssh.identityFile и ssh.hostKeyAlias.");
+  // The profile's system user and the turn script on the engine server: settings with the pilot defaults.
+  const {user = profiles[profile], node = "/usr/local/bin/node", script = "/opt/skeeks-ai/claude/claude-turn.mjs"} = remote;
+  for (const value of [user, node, script]) if (!/^[A-Za-z0-9_./-]+$/.test(value)) throw Error("Некорректный параметр remote движка Claude.");
   return {
     id: "claude-" + profile,
     capabilities: {tools: "steps", images: true, sessions: true, effort: true, usage: true, cost: true},
     async runStep({binding, sessionId, turn, image, model, effort, signal}) {
-      const command = "runuser -u " + profiles[profile] + " -- /usr/local/bin/node /opt/skeeks-ai/claude/claude-turn.mjs " + profile;
+      const command = "runuser -u " + user + " -- " + node + " " + script + " " + profile;
       return new Promise((resolve, reject) => {
         const child = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-o", "HostKeyAlias=" + hostKeyAlias, "-i", identityFile, host, command], {windowsHide: true, stdio: ["pipe", "pipe", "ignore"]});
         let output = "";

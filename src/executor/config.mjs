@@ -74,10 +74,12 @@ export function normalize(raw, base = process.cwd()) {
     listen: {
       host: typeof listen.host === "string" && listen.host ? listen.host : "127.0.0.1",
       port: int(listen.port, 18764, 1, 65535, "listen.port", problems),
+      // Addresses allowed to call the service; empty — any that reach the listening address (keep it local then).
+      allowFrom: Array.isArray(listen.allowFrom) ? listen.allowFrom.filter(a => typeof a === "string" && a.trim()).map(a => a.trim()) : [],
     },
     service: {url: "", origin: "", bridgeKeyFile: expand(service.bridgeKeyFile, base), allowedTargets: []},
     runs: {
-      maxConcurrent: int(runs.maxConcurrent, 6, 1, 64, "runs.maxConcurrent", problems),
+      maxConcurrent: int(runs.maxConcurrent, 2, 1, 64, "runs.maxConcurrent", problems),
       heartbeatSeconds: int(runs.heartbeatSeconds, 20, 1, 300, "runs.heartbeatSeconds", problems),
       contactTimeoutSeconds: int(runs.contactTimeoutSeconds, 120, 3, 1800, "runs.contactTimeoutSeconds", problems),
       maxSteps: int(runs.maxSteps, 24, 1, 200, "runs.maxSteps", problems),
@@ -90,6 +92,10 @@ export function normalize(raw, base = process.cwd()) {
     attachments: {python: typeof raw.attachments?.python === "string" && raw.attachments.python ? raw.attachments.python : (process.platform === "win32" ? "python" : "python3")},
     log: {level: ["debug", "info", "warn", "error"].includes(raw.log?.level) ? raw.log.level : "info"},
   };
+  if (listen.allowFrom !== undefined && !Array.isArray(listen.allowFrom)) problems.push("listen.allowFrom — список адресов, которым разрешено обращаться к службе");
+  if (!["127.0.0.1", "::1", "localhost"].includes(config.listen.host) && !config.listen.allowFrom.length) {
+    problems.push("listen.host " + config.listen.host + " не локальный: задайте listen.allowFrom — адреса CRM, которым разрешено обращаться к службе");
+  }
   if (config.runs.heartbeatSeconds * 2 > config.runs.contactTimeoutSeconds) {
     problems.push("runs.contactTimeoutSeconds должен быть не меньше двух runs.heartbeatSeconds");
   }

@@ -107,7 +107,10 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
     const current = runs.get(delivery.run);
     if (current && current.lease === delivery.lease) return [200, {accepted: true, already: true, run: delivery.run}];
     if (!current && recent.get(delivery.run)?.lease === delivery.lease) return [200, {accepted: true, already: true, finished: true, run: delivery.run}];
-    if (!current && runs.size >= config.runs.maxConcurrent) return [429, {error: "Исполнитель занят другими поручениями.", reason: "busy"}];
+        if (!current && runs.size >= config.runs.maxConcurrent) {
+      log.info("run.busy", {run: delivery.run, chat: delivery.chat, runs: runs.size});
+      return [429, {error: "Исполнитель занят: одновременно выполняется не больше " + config.runs.maxConcurrent + " поручений.", reason: "busy"}];
+    }
     if (current) {
       // A new lease means the service gave the run to this new delivery: the old one is fenced anyway.
       current.stop("fenced");
@@ -160,6 +163,10 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
       res.end(JSON.stringify(data));
     };
     const url = new URL(req.url, "http://executor");
+    const from = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
+    if (config.listen.allowFrom.length && !config.listen.allowFrom.includes(from) && !["127.0.0.1", "::1"].includes(from)) {
+      return send(403, {error: "Адрес не допущен."});
+    }
     if (req.method === "GET" && url.pathname === "/health/live") return send(200, {status: "ok"});
     if (req.method === "GET" && url.pathname === "/health/ready") { const r = readiness(); return send(r.status === "ready" ? 200 : 503, r); }
     if (!sameKey(req.headers["x-skeeks-ai-bridge"], config.service.bridgeKey)) return send(403, {error: "Нет доступа."});
