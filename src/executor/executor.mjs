@@ -3,6 +3,7 @@ import {createHash, timingSafeEqual} from "node:crypto";
 import {loadEngine} from "../engine.mjs";
 import {Run, Stop} from "./run.mjs";
 import {work} from "./agent.mjs";
+import {startSandbox} from "./sandbox/index.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -59,7 +60,7 @@ export function validateDelivery(d, config) {
     workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
 }
 
-export function createExecutor({config, log, engines: loaded, problems = {}}) {
+export function createExecutor({config, log, engines: loaded, problems = {}, sandbox = null}) {
   const runs = new Map();
   const recent = new Map();
   let draining = false, drained = null;
@@ -76,6 +77,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
   const options = {
     maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
     browser: config.browser.enabled ? {playwright: config.browser.playwright, channel: config.browser.channel} : null,
+    // The launch environment for engine commands (sandbox/index.mjs); engines start through it from step З1в-4.
+    sandbox,
   };
 
   function remember(run, state) {
@@ -137,7 +140,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
     for (const id of Object.keys(config.engines)) engines[id] = problems[id] ? "недоступен: " + problems[id] : "готов";
     for (const [id] of loaded) engines[id] ??= "готов";
     const ready = !draining && loaded.size > 0 && runs.size < config.runs.maxConcurrent;
-    return {status: draining ? "draining" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines};
+    return {status: draining ? "draining" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines,
+      sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined};
   }
 
   /** Stops taking runs; running ones finish their step and are released (or stopped after drainSeconds). */
@@ -197,7 +201,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}}) {
 /** Listens; SIGTERM/SIGINT (systemd stop) and POST /control/drain drain the runs and exit. */
 export async function serve({config, log}) {
   const {loaded, problems} = await loadEngines(config, log);
-  const executor = createExecutor({config, log, engines: loaded, problems});
+  const sandbox = await startSandbox(config.sandbox, {log});
+  const executor = createExecutor({config, log, engines: loaded, problems, sandbox});
   const server = http.createServer(executor.handler);
   server.requestTimeout = 30000;
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
