@@ -12,6 +12,7 @@ import {WorkspaceError} from "./paths.mjs";
  *   <root>/archive/<project>/<chat>/draft.bundle   the draft's git (all its refs), `git bundle`
  *   <root>/archive/<project>/<chat>/engine/        the chat's engine folder (sessions), moved as it is
  *   <root>/archive/<project>/<chat>/state.json     written last: only with it the archive is the chat's draft
+ *                                                 (`dropped` — files Git does not keep, not packed: node_modules, dist…)
  *   <root>/store/<project>/.sweep.json             objects the CRM did not list, since when (two-pass cleanup)
  *
  * Every step here is safe to interrupt: an archive becomes the draft only when its state.json exists (and stays
@@ -20,6 +21,8 @@ import {WorkspaceError} from "./paths.mjs";
  */
 const KB = 1024, MB = 1024 * KB, GB = 1024 * MB, HOUR = 3600000, DAY = 24 * HOUR;
 const SHA = /^[0-9a-f]{64}$/;
+/** The folder of the chat's attachments inside a draft (store.mjs ATTACHMENTS): put back before every run. */
+const ATTACHMENTS_DIR = ".attachments";
 
 /** «2 ГБ», «512 МБ», «3,1 МБ», «120 КБ». */
 export function human(bytes) {
@@ -60,6 +63,10 @@ export function normalizeStorage(raw, problems) {
       gcDays: num(r, "gcDays", 7, 1, 365, "retention.gcDays"),
       // Temporary files a crash left behind (uploads, temporary indexes, unfinished store writes).
       tmpHours: num(r, "tmpHours", 6, 1, 720, "retention.tmpHours"),
+      // A project deleted (or of a removed site) stays in the trash this long and can be brought back (lifecycle.mjs).
+      trashDays: num(r, "trashDays", 30, 1, 3650, "retention.trashDays"),
+      // A deleted chat's draft and archive are kept on the disk this long (not in the project's place), then removed.
+      deletedChatDays: num(r, "deletedChatDays", 7, 1, 3650, "retention.deletedChatDays"),
     },
     housekeeping: {
       // The executor's own cleanup timer (no external cron); 0 — off (then only POST /control/housekeeping).
@@ -277,6 +284,9 @@ export class Storage {
         const usedAt = await this.lastUsed(p);
         await ws.recoverDraft(p);
         await ws.commitAll(p.d, {subject: "Изменения вне поручения", chat});
+        // Files Git does not keep (the project's .gitignore: node_modules, dist, .cache, logs) are not packed: they are
+        // rebuilt after the return. What is dropped is written down and told to the next run of the chat.
+        const dropped = await this.ignored(p);
         const dir = this.archiveDir(project, chat);
         await fs.rm(dir, {recursive: true, force: true});
         await fs.mkdir(dir, {recursive: true, mode: 0o700});
@@ -284,7 +294,8 @@ export class Storage {
         await ws.git(p.d, ["bundle", "create", temp, "--all"]);
         await ws.git(p.d, ["bundle", "verify", temp]);
         await fs.rename(temp, join(dir, "draft.bundle"));
-        await writeAtomic(join(dir, "state.json"), JSON.stringify({project, chat, head: await ws.rev(p.d, "HEAD"), archivedAt: Date.now(), usedAt}));
+        await writeAtomic(join(dir, "state.json"), JSON.stringify({project, chat, head: await ws.rev(p.d, "HEAD"), archivedAt: Date.now(), usedAt,
+          ...(dropped.entries.length ? {dropped} : {})}));
         if (existsSync(p.engine)) await fs.rename(p.engine, join(dir, "engine"));
         // Links an agent left are removed first: the removal of the draft never walks through one.
         await ws.removeLinks(p.draft);
@@ -298,12 +309,31 @@ export class Storage {
     }
   }
 
+  /** Top-level entries of the draft that Git ignores (the attachments folder aside), with their size. */
+  async ignored(p) {
+    const r = await this.ws.git(p.d, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], {ok: [0, 128]});
+    if (r.code !== 0) return {entries: [], bytes: 0};
+    const entries = r.text.split("\0").filter(Boolean).map(e => e.replace(/\/$/, "")).filter(e => e !== ATTACHMENTS_DIR && !e.startsWith(ATTACHMENTS_DIR + "/"));
+    return {entries: entries.slice(0, 20), count: entries.length, bytes: await folderBytes(entries.map(e => join(p.draft, ...e.split("/"))))};
+  }
+
+  /** The note a return from the archive left for the next run: {archivedAt, dropped} once, or null. */
+  async takeRestoredNote(p) {
+    const file = join(p.draftGit, "skeeks-ai-restored.json");
+    let note = null;
+    try { note = JSON.parse(await fs.readFile(file, "utf8")); } catch { return null; }
+    await fs.rm(file, {force: true});
+    return note;
+  }
+
   /** Puts an archived draft back (any use of the chat's draft does this first); false when it is not archived. */
   async restore(project, chat) {
     if (!this.isArchived(project, chat)) return false;
     const ws = this.ws, p = ws.paths(project, chat), dir = this.archiveDir(project, chat);
     return ws.lock("c" + chat, async () => {
       if (!this.isArchived(project, chat)) return false;
+      let packed = null;
+      try { packed = JSON.parse(await fs.readFile(join(dir, "state.json"), "utf8")); } catch {}
       await fs.rm(p.draft, {recursive: true, force: true});
       await fs.rm(p.draftGit, {recursive: true, force: true});
       await fs.mkdir(p.chatDir, {recursive: true, mode: 0o700});
@@ -319,6 +349,7 @@ export class Storage {
       }
       await fs.mkdir(p.engine, {recursive: true, mode: 0o700});
       await ws.ensureExclude(p);
+      if (packed?.dropped?.entries?.length) await writeAtomic(join(p.draftGit, "skeeks-ai-restored.json"), JSON.stringify({archivedAt: packed.archivedAt ?? null, dropped: packed.dropped}));
       await this.stamp(p);
       // state.json goes first: from here on the restored draft is the chat's draft.
       await fs.rm(join(dir, "state.json"), {force: true});
@@ -382,6 +413,9 @@ export class Storage {
         this.log?.warn("housekeeping.failed", {project, error});
       }
     }
+    // Deleted chats and trashed projects past their term, unfinished trash folders (lifecycle.mjs).
+    try { Object.assign(summary, await ws.lifecycle.housekeeping(started)); }
+    catch (error) { summary.errors++; this.log?.warn("housekeeping.trash.failed", {error}); }
     await this.checkDisk();
     summary.disk = this.disk;
     summary.seconds = Math.round((Date.now() - started) / 100) / 10;

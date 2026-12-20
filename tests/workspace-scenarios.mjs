@@ -482,11 +482,147 @@ try {
   ok(status === 507 && ready.status === "disk-full" && ready.disk.limit === 0 && journal.some(l => l.includes('"disk.full"')), "disk above quota.diskFullPercent: new runs refused (507), readiness «disk-full», journal «disk.full»");
   await restart({quota: {diskFullPercent: 100}});
 
+  // --- 13. life cycle (З1в-7): files Git does not keep and the archive, deleted chats, the project trash and its term ---
+  const DAY = 86400000;
+  const draft7 = chat => join(ROOT, "projects", "7", "chats", String(chat), "work");
+  const r70 = await runOnce(70, "#fwrite=site/a.txt:A #fwrite=node_modules/pkg/x.js:X #fwrite=dist/b.js:B", {site: 7});
+  ok(r70.status === "succeeded" && existsSync(join(draft7(70), "node_modules", "pkg", "x.js")), "project 7: a draft with files Git does not keep (node_modules, dist)");
+  writeFileSync(join(ROOT, "projects", "7", "chats", "70", "used"), "0");
+  utimesSync(join(ROOT, "projects", "7", "chats", "70", "used"), long, long);
+  await api("POST", "/control/housekeeping");
+  const packed70 = JSON.parse(readFileSync(join(ROOT, "archive", "7", "70", "state.json"), "utf8"));
+  ok(packed70.dropped?.entries.includes("node_modules") && packed70.dropped.entries.includes("dist") && !packed70.dropped.entries.some(e => e.startsWith(".attachments")) && packed70.dropped.bytes > 0,
+    "archive: files Git does not keep are not packed, their top folders and size are written down");
+  const r70b = await runOnce(70, "#fread=site/a.txt", {site: 7});
+  ok(r70b.status === "succeeded" && /site\/a.txt=A/.test(r70b.finish.text) && !existsSync(join(draft7(70), "node_modules")) &&
+    r70b.events.some(e => /возвращён из архива.*node_modules/.test(e)), "return from the archive: kept files are back, the run is told that node_modules/dist were not kept");
+  const r70c = await runOnce(70, "#fread=site/a.txt", {site: 7});
+  ok(!r70c.events.some(e => /возвращён из архива/.test(e)), "the note about dropped files is told once");
+
+  // A deleted chat: refused while it runs; then its draft, archive and branch leave, the chat gets a new folder never.
+  await runOnce(71, "#fwrite=site/c71.txt:C", {site: 7});
+  await api("POST", "/workspaces/7/chats/71/transfer", {body: {user: 5, files: ["site/c71.txt"]}});
+  ok(git(join(ROOT, "projects", "7", "repo.git"), "branch", "--list", "chat/71").trim() !== "", "chat 71 has its branch in the project's repository after a transfer");
+  const busy71 = record(71, "#sleep=2", {site: 7});
+  await deliver(busy71);
+  await waitFor(() => busy71.status === "running", 5000, "run of chat 71 started");
+  await sleep(300);
+  const delBusy = await api("DELETE", "/workspaces/7/chats/71");
+  ok(delBusy.status === 409 && /выполняется поручение/.test(delBusy.data.error) && existsSync(draft7(71)), "delete chat: refused (409) while its run holds the draft, nothing removed");
+  await finished(busy71);
+  mkdirSync(join(ROOT, "archive", "7", "71"), {recursive: true});
+  writeFileSync(join(ROOT, "archive", "7", "71", "leftover.txt"), "x");
+  const del71 = await api("DELETE", "/workspaces/7/chats/71");
+  const trashed71 = readdirSync(join(ROOT, "trash", "chats")).find(n => n.startsWith("7-71-"));
+  ok(del71.status === 200 && del71.data.deleted && !existsSync(join(ROOT, "projects", "7", "chats", "71")) && !existsSync(join(ROOT, "archive", "7", "71"))
+    && !existsSync(join(ROOT, "chats", "71.json")) && trashed71 && existsSync(join(ROOT, "trash", "chats", trashed71, "draft", "work", "site", "c71.txt")),
+    "delete chat: draft, engine folder and archive leave the project (to the chat trash), its mapping is removed");
+  ok(git(join(ROOT, "projects", "7", "repo.git"), "branch", "--list", "chat/71").trim() === "" && readFileSync(join(ROOT, "projects", "7", "current", "site", "c71.txt"), "utf8") === "C",
+    "delete chat: its branch leaves repo.git, what was transferred stays in the project");
+  ok((await api("GET", "/workspaces/7/chats/71/index")).status === 404 && (await api("DELETE", "/workspaces/7/chats/71")).status === 200, "a deleted chat has no draft; a repeated delete is harmless");
+  const u7 = await api("GET", "/workspaces/7/usage?fresh=1");
+  ok(!u7.data.chats.some(c => c.chat === 71), "a deleted chat no longer counts in the project's place");
+  const hkKeep = await api("POST", "/control/housekeeping");
+  ok(hkKeep.data.purgedChats === 0 && existsSync(join(ROOT, "trash", "chats", trashed71)), "the chat trash is kept until deletedChatDays (one request never removes it for good)");
+  const chatState = join(ROOT, "trash", "chats", trashed71, "state.json");
+  writeFileSync(chatState, JSON.stringify({...JSON.parse(readFileSync(chatState, "utf8")), purgeAt: Date.now() - 1000}));
+  const hkChat = await api("POST", "/control/housekeeping");
+  ok(hkChat.data.purgedChats === 1 && !existsSync(join(ROOT, "trash", "chats", trashed71)), "housekeeping removes a deleted chat's folders after their term");
+
+  // The project trash.
+  const stored7 = await api("PUT", "/store/7", {body: Buffer.from("вложение проекта 7")});
+  const busy72 = record(72, "#fwrite=site/c72.txt:D #sleep=2", {site: 7});
+  await deliver(busy72);
+  await waitFor(() => busy72.status === "running", 5000, "run of chat 72 started");
+  await sleep(300);
+  const trashBusy = await api("POST", "/workspaces/7/trash", {body: {user: 5}});
+  ok(trashBusy.status === 409 && /выполняются поручения/.test(trashBusy.data.error) && trashBusy.data.chats.includes(72) && existsSync(join(ROOT, "projects", "7")),
+    "trash: refused (409, which chats) while a run of the project holds a draft; nothing moved");
+  const other6 = record(3, "#fwrite=site/other.txt:O #sleep=1");
+  await deliver(other6);
+  await finished(busy72);
+  const t7 = await api("POST", "/workspaces/7/trash", {body: {user: 5, reason: "deleted"}});
+  const id7 = t7.data.trash?.id;
+  ok(t7.status === 200 && t7.data.state === "trashed" && /^7-[0-9]{13}$/.test(id7) && !existsSync(join(ROOT, "projects", "7")) && !existsSync(join(ROOT, "store", "7")) && !existsSync(join(ROOT, "archive", "7"))
+    && existsSync(join(ROOT, "trash", "projects", id7, "project", "repo.git", "HEAD")) && t7.data.trash.chats.includes(70) && t7.data.trash.chats.includes(72),
+    "trash: folder, archive and store of the project move to the trash; the answer lists its chats");
+  ok(t7.data.trash.purgeAt - t7.data.trash.trashedAt === 30 * DAY && t7.data.trash.bytes > 0 && !JSON.stringify(t7.data).includes(dir.replace(/\\/g, "\\\\")), "trash: kept 30 days by default; numbers only, no folder of this machine");
+  await finished(other6);
+  ok(other6.status === "succeeded", "a run of another project was not disturbed by the trash");
+  const list7 = await api("GET", "/trash?project=7");
+  ok(list7.status === 200 && list7.data.items.length === 1 && list7.data.items[0].id === id7 && list7.data.items[0].reason === "deleted", "trash list: the entry, its reason and dates");
+  const gone72 = await runOnce(72, "#fread=site/c72.txt", {site: 7});
+  ok(gone72.status === "failed" && /^Файлы этого чата удалены вместе с проектом/.test(gone72.finish.text), "a run of a chat of the trashed project: the files are gone — said as it is");
+  const idx72 = await api("GET", "/workspaces/7/chats/72/index");
+  ok(idx72.status === 410 && idx72.data.reason === "removed", "file operations of such a chat: 410 «removed»");
+  ok((await api("GET", "/store/7/" + stored7.data.sha256)).status === 404, "attachments of the trashed project are not served");
+  const fresh7 = await api("GET", "/workspaces/7/index");
+  ok(fresh7.status === 200 && fresh7.data.files.every(f => f.path === ".gitignore"), "the project's number is free: a listing opens a new, empty project");
+  const back7 = await api("POST", "/trash/" + id7 + "/restore");
+  ok(back7.status === 200 && back7.data.state === "restored" && readFileSync(join(ROOT, "projects", "7", "current", "site", "c71.txt"), "utf8") === "C"
+    && existsSync(join(draft7(72), "site", "c72.txt")) && (await api("GET", "/trash?project=7")).data.items.length === 0,
+    "restore: an empty project opened meanwhile gives its place back; files, drafts and the store return");
+  ok((await api("GET", "/store/7/" + stored7.data.sha256, {raw: true})).data.toString("utf8") === "вложение проекта 7" && (await runOnce(72, "#fread=site/c72.txt", {site: 7})).status === "succeeded",
+    "after the restore attachments read again and the chats work with their drafts");
+  ok((await api("POST", "/trash/" + id7 + "/restore")).status === 404 && (await api("POST", "/trash/x/restore")).status === 404, "restore of an entry no longer in the trash: 404");
+  // A new project with files after the trash blocks the restore (nothing is overwritten).
+  const t7b = await api("POST", "/workspaces/7/trash", {body: {user: 5}});
+  await api("PUT", fileUrl(null, "new.txt", 7), {body: Buffer.from("новый"), headers: {"x-skeeks-ai-user": "5"}});
+  const blocked = await api("POST", "/trash/" + t7b.data.trash.id + "/restore");
+  ok(blocked.status === 409 && /появились новые файлы/.test(blocked.data.error) && readFileSync(join(ROOT, "projects", "7", "current", "new.txt"), "utf8") === "новый",
+    "restore refused (409, what to do) when the project got new files after the trash; the new files are untouched");
+  const hkTrash = await api("POST", "/control/housekeeping");
+  ok(hkTrash.data.purgedProjects === 0 && existsSync(join(ROOT, "trash", "projects", t7b.data.trash.id)), "the trash is kept until its term: no request removes it for good");
+  const st7b = join(ROOT, "trash", "projects", t7b.data.trash.id, "state.json");
+  writeFileSync(st7b, JSON.stringify({...JSON.parse(readFileSync(st7b, "utf8")), purgeAt: Date.now() - 1000}));
+  const hkPurge = await api("POST", "/control/housekeeping");
+  ok(hkPurge.data.purgedProjects === 1 && !existsSync(join(ROOT, "trash", "projects", t7b.data.trash.id)) && readdirSync(join(ROOT, "trash")).every(n => !n.startsWith(".purge-")),
+    "housekeeping removes a trashed project for good after its term");
+  ok((await api("GET", "/workspaces/7/chats/72/index")).status === 410, "chats of a project removed by its term keep answering «files removed»");
+
+  // A crash in the middle of a trash and of a restore: finished forward when the executor starts — never half a project.
+  await runOnce(80, "#fwrite=site/p8.txt:P", {site: 8});
+  await api("PUT", "/store/8", {body: Buffer.from("вложение проекта 8")});
+  const crashId = "8-" + Date.now();
+  mkdirSync(join(ROOT, "trash", "projects", crashId), {recursive: true});
+  writeFileSync(join(ROOT, "trash", "projects", crashId, "state.json"), JSON.stringify({state: "trashing", project: 8, id: crashId, trashedAt: Date.now(), purgeAt: Date.now() + 30 * DAY, reason: "site_deleted", chats: [80]}));
+  const {renameSync} = await import("node:fs");
+  renameSync(join(ROOT, "projects", "8"), join(ROOT, "trash", "projects", crashId, "project"));
+  mkdirSync(join(ROOT, "trash", "projects", "8-1000000000000"), {recursive: true});
+  await restart({});
+  ok(!existsSync(join(ROOT, "store", "8")) && existsSync(join(ROOT, "trash", "projects", crashId, "store")) && JSON.parse(readFileSync(join(ROOT, "trash", "projects", crashId, "state.json"), "utf8")).state === "trashed"
+    && JSON.parse(readFileSync(join(ROOT, "chats", "80.json"), "utf8")).removed === crashId, "crash during a trash (folder moved, store not): finished at start — store moved, chat marked, state «trashed»");
+  const st8 = join(ROOT, "trash", "projects", crashId, "state.json");
+  writeFileSync(st8, JSON.stringify({...JSON.parse(readFileSync(st8, "utf8")), state: "restoring"}));
+  renameSync(join(ROOT, "trash", "projects", crashId, "project"), join(ROOT, "projects", "8"));
+  await restart({});
+  ok(existsSync(join(ROOT, "projects", "8", "repo.git", "HEAD")) && existsSync(join(ROOT, "store", "8")) && !existsSync(join(ROOT, "trash", "projects", crashId))
+    && !JSON.parse(readFileSync(join(ROOT, "chats", "80.json"), "utf8")).removed, "crash during a restore (folder back, store not): finished at start — store back, chat unmarked, entry gone");
+  ok((await runOnce(80, "#fread=site/p8.txt", {site: 8})).status === "succeeded", "after both crashes the project works with its draft");
+  await api("POST", "/control/housekeeping");
+  const junk = join(ROOT, "trash", "projects", "8-1000000000000");
+  ok(existsSync(junk), "a trash folder without a journal younger than an hour is left (it may be one being written)");
+  utimesSync(junk, old, old);
+  const hkJunk = await api("POST", "/control/housekeeping");
+  ok(!existsSync(junk) && hkJunk.data.unfinished === 1, "an older trash folder without a journal holds nothing and is removed");
+
+  // Files from the old CRM database: one commit, existing files kept, repeating changes nothing.
+  await api("PUT", fileUrl(null, "design/x.css", 9), {body: Buffer.from("у сотрудника"), headers: {"x-skeeks-ai-user": "5"}});
+  const b64 = t => Buffer.from(t).toString("base64");
+  const imp = await api("POST", "/workspaces/9/import", {body: {user: 5, files: [{path: "design/x.css", base64: b64("из базы")}, {path: "design/y.html", base64: b64("<p>y</p>")}]}});
+  const repo9 = join(ROOT, "projects", "9", "repo.git"), cur9 = n => readFileSync(join(ROOT, "projects", "9", "current", ...n.split("/")), "utf8");
+  ok(imp.status === 200 && imp.data.state === "imported" && imp.data.added.includes("design/y.html") && imp.data.conflicts[0]?.savedAs === "from-database/design/x.css"
+    && cur9("design/x.css") === "у сотрудника" && cur9("from-database/design/x.css") === "из базы" && subjects(repo9, "main")[0] === "Перенос из базы CRM",
+    "import: one commit «Перенос из базы CRM»; a file already in the project is kept, the database's version goes to from-database/");
+  const imp2 = await api("POST", "/workspaces/9/import", {body: {user: 5, files: [{path: "design/x.css", base64: b64("из базы")}, {path: "design/y.html", base64: b64("<p>y</p>")}]}});
+  ok(imp2.status === 200 && imp2.data.state === "nothing" && imp2.data.same.length === 2 && subjects(repo9, "main")[0] === "Перенос из базы CRM", "import repeated: nothing changes");
+  ok((await api("POST", "/workspaces/9/import", {body: {files: [{path: "../x", base64: b64("x")}]}})).status === 400, "import: paths are checked like any other");
+
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("Привет") || l.includes("#fwrite"));
   ok(leaks.length === 0, "journal: no keys, tokens, file contents or message texts");
 
   executor.kill("SIGKILL");
-  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, the store of attachments, attachments in the draft, selective transfer, per-file resolutions, crash and graceful restart in the middle of a run, one project per chat, storage (usage, two-pass store cleanup, draft archive and return, housekeeping, quotas, disk), journal.");
+  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, the store of attachments, attachments in the draft, selective transfer, per-file resolutions, crash and graceful restart in the middle of a run, one project per chat, storage (usage, two-pass store cleanup, draft archive and return, housekeeping, quotas, disk), life cycle (dropped ignored files told after the archive, deleted chats, project trash, restore, term, crash in the middle, import from the database), journal.");
 } catch (error) {
   console.log(error.message);
   console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));

@@ -450,10 +450,16 @@ export async function work(run, {engines, options, workspaces = null}) {
       run.log.warn("workspace.failed", {run: run.id, chat: run.chat, error, reason: error?.reason});
       // A full quota is told as it is: what is full and what to do (the text of storage.mjs).
       if (error?.status === 507) return run.finish({text: String(error.message).slice(0, 600), failed: true});
+      // The chat's project is in the trash or removed by its term: told as it is (lifecycle.mjs).
+      if (error?.status === 410) return run.finish({text: String(error.message).slice(0, 600), failed: true});
       return run.finish({text: "Рабочая папка чата недоступна: " + String(error?.message || error).slice(0, 300), failed: true});
     }
     s.workspace = folder.descriptor;
     run.workspace = folder.descriptor;
+    if (folder.restored?.dropped?.entries?.length) {
+      const names = folder.restored.dropped.entries.slice(0, 5).join(", ");
+      run.event("Черновик чата возвращён из архива. Файлы, которые Git не хранит (" + names + "), не сохранялись — при необходимости соберите их заново.", "step");
+    }
     try { await placeAttachments(s, folder); }
     catch (error) { if (error instanceof Stop) { folder.release(); throw error; } run.log.warn("attachments.failed", {run: run.id, error}); }
   }

@@ -5,6 +5,7 @@ import {createGit, zsplit} from "./git.mjs";
 import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, findLinks} from "./paths.mjs";
 import {Blobs} from "./blobs.mjs";
 import {Storage, normalizeStorage} from "./storage.mjs";
+import {Lifecycle} from "./lifecycle.mjs";
 
 /**
  * Working folders of projects and chats (технический проект ai-workspaces.md, раздел 2).
@@ -18,6 +19,7 @@ import {Storage, normalizeStorage} from "./storage.mjs";
  *   <root>/chats/<chat>.json                      which project the chat belongs to
  *   <root>/store/<project>/…                      attachments and screenshots by content (blobs.mjs)
  *   <root>/archive/<project>/<chat>/              drafts not used for a long time, packed (storage.mjs)
+ *   <root>/trash/                                 deleted chats and projects until their term (lifecycle.mjs)
  *
  * Attachments of the chat's messages are put into the draft as `.attachments/<id>-<name>` before a run; that
  * folder is never committed, listed, archived or transferred.
@@ -83,6 +85,8 @@ export class Workspaces {
     this.locks = new Map();
     this.gates = new Map();
     this.storage = new Storage(this);
+    // Deleted chats, the project trash and its term, files moved in from the CRM database (step З1в-7).
+    this.lifecycle = new Lifecycle(this);
     // The store counts towards the project's quota; a put and the store's cleanup share the lock "s<project>".
     this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB, {
       lock: (key, fn) => this.lock(key, fn),
@@ -101,6 +105,8 @@ export class Workspaces {
     this.g = createGit({bin: this.config.git, home});
     const version = await this.g.git(null, ["--version"]).catch(error => { throw new WorkspaceError(503, "Git недоступен для рабочих папок: " + error.message); });
     this.gitVersion = version.text.trim();
+    // A trash or a restore interrupted by a crash is finished before anything is served.
+    await this.lifecycle.init();
     return this;
   }
 
@@ -308,12 +314,15 @@ export class Workspaces {
   // ---------- project and chat folders ----------
 
   async chatProject(chat) {
-    try { return JSON.parse(await fs.readFile(join(this.root, "chats", chat + ".json"), "utf8")).project ?? null; } catch { return null; }
+    return (await this.lifecycle.chatInfo(chat))?.project ?? null;
   }
 
   /** The chat's draft must exist under this project; otherwise 404 (a chat of another project is not shown). */
   async knownChat(project, chat) {
-    if (await this.chatProject(chat) !== project) throw new WorkspaceError(404, "Черновика этого чата нет в проекте.");
+    const info = await this.lifecycle.chatInfo(chat);
+    if (info?.project !== project) throw new WorkspaceError(404, "Черновика этого чата нет в проекте.");
+    // The project the draft belonged to is in the trash (or was removed by its term): the files are gone.
+    if (info.removed) throw this.lifecycle.removedError(info);
     // A draft packed into the archive (not used for a long time) comes back on its first use.
     await this.storage.restore(project, chat);
     const p = this.paths(project, chat);
@@ -346,8 +355,9 @@ export class Workspaces {
 
   /** Creates the chat's draft (a clone of repo.git, branch chat/<chat>) on first use. Call under lock p. */
   async ensureChat(project, chat) {
-    const owner = await this.chatProject(chat);
+    const info = await this.lifecycle.chatInfo(chat), owner = info?.project ?? null;
     if (owner && owner !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.");
+    if (info?.removed) throw this.lifecycle.removedError(info);
     const p = this.paths(project, chat);
     if (owner) await this.storage.restore(project, chat);
     if (!existsSync(join(p.draftGit, "HEAD")) || !(await this.rev(p.d, "HEAD"))) {
@@ -418,9 +428,11 @@ export class Workspaces {
       // The project must have room; the draft gets its limit for this run (the launch environment watches it).
       const room = await this.storage.runRoom(project, chat);
       await this.storage.stamp(p);
-      let refreshed = false, interrupted = null;
+      let refreshed = false, interrupted = null, restored = null;
       await this.lock("c" + chat, async () => {
         await this.recoverDraft(p);
+        // Back from the archive: what Git did not keep (node_modules, dist…) is told to the run once.
+        restored = await this.storage.takeRestoredNote(p);
         let marker = null;
         try { marker = JSON.parse(await fs.readFile(p.marker, "utf8")); } catch {}
         if (marker && marker.run !== run) {
@@ -445,7 +457,7 @@ export class Workspaces {
       return {
         descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit,
           limits: room.limits, quota: room.quota},
-        refreshed, interrupted,
+        refreshed, interrupted, restored,
         /** Commits the run's changes («Поручение №N — …», «прервано» for a stopped run); returns the summary for the service. */
         finish: async ({message: text, stopped: halted = false} = {}) => {
           if (closed) return null;

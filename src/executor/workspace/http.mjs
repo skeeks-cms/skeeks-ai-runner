@@ -19,10 +19,16 @@ import {WorkspaceError} from "./paths.mjs";
  *   PUT    /store/{project}                              store an attachment (bytes) → {key, sha256, size}
  *   GET    /store/{project}/{sha256}                     the bytes of a stored attachment
  *   POST   /store/{project}/sweep                        cleanup by the CRM's list of live objects {keep: [sha256…]}
+ *   DELETE /workspaces/{project}/chats/{chat}            the chat is deleted: its draft and archive to the chat trash (lifecycle.mjs)
+ *   POST   /workspaces/{project}/trash                   the project to the trash {reason?: deleted|site_deleted|site_disabled, user?}
+ *   POST   /workspaces/{project}/import                  files from the CRM database {files: [{path, base64}], user?, subject?}
+ *   GET    /trash[?project=…]                            projects in the trash (id, when, until when, chats, size)
+ *   POST   /trash/{id}/restore                           a project back from the trash
  *
  * A full quota answers 507 {error, reason: "quota", scope: project|draft, used, quota}.
  */
-const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|usage|files|archive|diff|transfer|refresh))?$/;
+const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|usage|files|archive|diff|transfer|refresh|trash|import))?$/;
+const TRASH = /^\/trash(?:\/([0-9]{1,12}-[0-9]{13})\/(restore))?$/;
 const STORE = /^\/store\/([0-9]{1,12})(?:\/([0-9a-f]{64}|sweep))?$/;
 
 async function readBody(req, limit) {
@@ -80,7 +86,29 @@ export async function storeRoute(workspaces, req, res, url, send) {
 
 /** The JSON of a refusal: the text and, for a full quota, what is full. */
 const failure = error => ({error: error.message, ...(error.reason ? {reason: error.reason, scope: error.scope, used: error.used, quota: error.quota} : {}),
-  ...(error.files ? {files: error.files} : {}), ...(error.sha !== undefined ? {sha: error.sha} : {})});
+  ...(error.files ? {files: error.files} : {}), ...(error.sha !== undefined ? {sha: error.sha} : {}),
+  ...(error.chats ? {chats: error.chats} : {}), ...(error.trash ? {trash: error.trash} : {})});
+
+/** The project trash (lifecycle.mjs): true when the request was its route. */
+export async function trashRoute(workspaces, req, res, url, send) {
+  if (url.pathname !== "/trash" && !url.pathname.startsWith("/trash/")) return false;
+  const match = TRASH.exec(url.pathname);
+  if (!match) { send(404, {error: "Не найдено."}); return true; }
+  if (!workspaces) { send(503, {error: "Рабочие папки не настроены на этом исполнителе (раздел workspaces).", reason: "no-workspaces"}); return true; }
+  try {
+    if (!match[1] && req.method === "GET") {
+      const project = url.searchParams.get("project");
+      if (project !== null && !/^[0-9]{1,12}$/.test(project)) return send(400, {error: "Некорректный номер проекта."}), true;
+      return send(200, {items: await workspaces.lifecycle.trash(project === null ? null : Number(project))}), true;
+    }
+    if (match[2] === "restore" && req.method === "POST") return send(200, await workspaces.lifecycle.restoreProject(match[1])), true;
+    send(404, {error: "Не найдено."});
+  } catch (error) {
+    if (error instanceof WorkspaceError) send(error.status, failure(error));
+    else throw error;
+  }
+  return true;
+}
 
 /** Returns true when the request was a workspace route (answered here), false otherwise. */
 export async function workspaceRoute(workspaces, req, res, url, send) {
@@ -92,6 +120,16 @@ export async function workspaceRoute(workspaces, req, res, url, send) {
   const path = url.searchParams.get("path") ?? "";
   try {
     if (!op && !chat && req.method === "POST") return send(200, await workspaces.ensure(project)), true;
+    if (!op && chat && req.method === "DELETE") return send(200, await workspaces.lifecycle.deleteChat(project, chat)), true;
+    if (op === "trash" && !chat && req.method === "POST") {
+      const body = await readJson(req);
+      return send(200, await workspaces.lifecycle.trashProject(project, {reason: body.reason, user: userOf(body.user) ?? null})), true;
+    }
+    if (op === "import" && !chat && req.method === "POST") {
+      const body = await readJson(req, Math.ceil(workspaces.config.maxArchiveBytes * 1.4) + 65536);
+      const files = Array.isArray(body.files) ? body.files.map(f => ({path: f?.path, content: typeof f?.base64 === "string" ? Buffer.from(f.base64, "base64") : null})) : null;
+      return send(200, await workspaces.lifecycle.importFiles(project, {files, user: userOf(body.user), subject: typeof body.subject === "string" ? body.subject.slice(0, 200) : undefined})), true;
+    }
     if (op === "index" && req.method === "GET") return send(200, await workspaces.index(project, chat)), true;
     if (op === "usage" && !chat && req.method === "GET") {
       const usage = await workspaces.storage.usage(project, {fresh: url.searchParams.get("fresh") === "1"});
