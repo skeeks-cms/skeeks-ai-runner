@@ -4,6 +4,7 @@ import {isAbsolute, resolve, dirname} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
 import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
 import {normalizeBackup} from "./backup.mjs";
+import {normalizeImages} from "./images.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -213,6 +214,8 @@ export function normalize(raw, base = process.cwd()) {
     if (engine.stepTimeoutSeconds !== undefined) engine.stepTimeoutSeconds = int(engine.stepTimeoutSeconds, undefined, 1, 3600, "engines." + id + ".stepTimeoutSeconds", problems);
     config.engines[id] = engine;
   }
+  // The shared picture generator of every engine (images.mjs, the image_generate tool); null — the tool refuses.
+  config.images = normalizeImages(raw.images, config.engines, value => expand(value, base), problems);
   if (!Object.keys(config.engines).length) problems.push("engines — не включён ни один движок (enabled: true)");
   const ids = Object.entries(config.engines).map(([id, engine]) => engine.id ?? (engine.kind === "claude" ? "claude-" + engine.profile : id));
   for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) problems.push("engines — два движка с одним именем профиля «" + id + "»");

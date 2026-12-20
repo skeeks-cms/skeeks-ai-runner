@@ -4,6 +4,12 @@ import {capturePreview, probeBrowser} from "./browser-worker.mjs";
 import {extractFile} from "./attachment.mjs";
 import {attachmentFile} from "./agent.mjs";
 import {cleanPath, resolveInside, openFile} from "./workspace/paths.mjs";
+import {mkdir, writeFile} from "node:fs/promises";
+import {dirname} from "node:path";
+import {human} from "./workspace/storage.mjs";
+import {ImageFailure} from "./images.mjs";
+import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
+import {brief} from "../folder/index.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
 /**
@@ -18,9 +24,12 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, st
  * project_transfer_propose only records a proposal: the employee sees it in the chat and confirms it with the
  * transfer button, the service checks the right and asks the executor to transfer — the engine never moves
  * anything into the project by itself.
+ * image_generate makes a picture with the executor's shared generator (images.mjs) into the draft: every engine gets the
+ * same means instead of installing drawing programs or sending prompts to public sites.
  * site_publish rests on a step not done yet (the short site key, З6–З7) and answers with a clear refusal.
  */
 const MAX_FILES = 4;
+const MAX_REFERENCES = 4;
 const TEXT_LIMIT = 30000;
 const SECRET = /password|secret|credential|access_token|refresh_token|check_token|api_key|private_key/i;
 
@@ -155,6 +164,55 @@ export function runTools(s) {
       },
     },
     {
+      name: "image_generate",
+      description: "Создать картинку (иллюстрацию, фон, интерьер, баннер) общим генератором исполнителя и положить её файлом в рабочую папку. prompt — подробное описание; references — до " + MAX_REFERENCES + " образцов: пути картинок в рабочей папке или id вложений сообщения; aspect — пропорции; path — имя файла результата (по умолчанию images/…). Картинки делай только этим инструментом. Готовый файл покажи сотруднику через attach_to_answer.",
+      inputSchema: object({prompt: {type: "string", minLength: 3, maxLength: 4000}, references: {type: "array", items: {type: "string"}, maxItems: MAX_REFERENCES},
+        aspect: {enum: Object.keys(ASPECTS)}, path: {type: "string"}}, ["prompt"]),
+      async call({prompt, references = [], aspect, path}) {
+        const images = s.options.images;
+        if (!images) return refuse("Создание картинок на исполнителе не настроено. Не ставь программы для рисования и не отправляй описание на сторонние сайты: скажи сотруднику, что картинку сейчас создать нельзя, и опиши, какой она должна быть.");
+        const unavailable = images.unavailable();
+        if (unavailable) return refuse("Создание картинок сейчас недоступно (" + unavailable + "). Не ищи обходных путей: скажи сотруднику, что картинку создать не удалось.");
+        if (!s.workspace) return refuse("У поручения нет рабочей папки: картинку некуда положить.");
+        const text = String(prompt ?? "").trim();
+        if (text.length < 3) return refuse("Опиши картинку в prompt.");
+        if (aspect !== undefined && !ASPECTS[aspect]) return refuse("aspect — одно из: " + Object.keys(ASPECTS).join(", "));
+        if (!Array.isArray(references) || references.length > MAX_REFERENCES) return refuse("references — до " + MAX_REFERENCES + " образцов.");
+        const samples = [];
+        for (const ref of references) {
+          const sample = await referenceOf(s, String(ref), images.config.maxMb);
+          if (typeof sample === "string") return refuse(sample);
+          samples.push(sample);
+        }
+        let target = cleanPath(typeof path === "string" && path.trim() ? path : "images/image-" + new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-") + ".png");
+        if (target.startsWith(".attachments/")) return refuse("В папку .attachments картинку не положить: выбери другое имя.");
+        note("Создаю картинку: " + brief(text, 120));
+        const started = Date.now();
+        let made;
+        try {
+          made = await images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
+            onQueue: ahead => run.event("Жду очереди на создание картинки (впереди " + ahead + ")", "thinking")});
+        } catch (error) {
+          if (!(error instanceof ImageFailure)) throw error;
+          const seconds = error.seconds ?? Math.round((Date.now() - started) / 1000);
+          run.event("Картинка не создана за " + seconds + " с: " + brief(error.message, 300), "tool");
+          return refuse(error.message + " Не ищи обходных путей (программы для рисования, сторонние сайты): скажи сотруднику, что картинка не создана и почему.");
+        }
+        // The file's name follows its real format; an existing file is never overwritten.
+        target = target.replace(/(\.[A-Za-z0-9]{1,5})?$/, "." + EXTENSIONS[made.format]);
+        const free = await freeName(s.workspace.draftDir, target);
+        const {abs} = await resolveInside(s.workspace.draftDir, free);
+        await mkdir(dirname(abs), {recursive: true});
+        await resolveInside(s.workspace.draftDir, free);
+        await writeFile(abs, made.content, {flag: "wx"});
+        const tokens = made.usage ? "; токены генератора: " + made.usage.input + " вх. / " + made.usage.output + " вых." : "";
+        run.event("Картинка готова за " + made.seconds + " с: " + free + " · " + made.width + "×" + made.height + " · " + human(made.bytes) + tokens, "tool");
+        if (s.usage) s.usage.tools++;
+        return shrink({path: free, format: made.format, width: made.width, height: made.height, bytes: made.bytes, seconds: made.seconds,
+          next: "Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path."});
+      },
+    },
+    {
       name: "attach_to_answer",
       description: "Приложить файл из рабочей папки (путь относительно неё) к ответу: сотрудник скачает его из чата. До " + MAX_FILES + " файлов на ответ.",
       inputSchema: object({path: {type: "string"}}, ["path"]),
@@ -199,6 +257,42 @@ export function runTools(s) {
     },
   ];
   return tools;
+}
+
+/**
+ * A reference of image_generate: an attachment of the chat by its id, or an image file of the draft. A text for the
+ * engine when it does not fit (not found, not a PNG/JPEG/WebP, too large).
+ */
+async function referenceOf(s, ref, maxMb) {
+  const attached = (s.files ?? []).find(f => String(f.id) === ref);
+  let content, name = ref;
+  if (attached) {
+    name = attached.name;
+    const file = await attachmentFile(s, attached.id);
+    content = Buffer.from(file.base64 ?? "", "base64");
+  } else {
+    let rel;
+    try { rel = cleanPath(ref); } catch { return "Образец «" + brief(ref, 80) + "» — не путь в рабочей папке и не id вложения."; }
+    const {abs, stat} = await resolveInside(s.workspace.draftDir, rel).catch(() => ({}));
+    if (!stat?.isFile()) return "Образец «" + rel + "» не найден в рабочей папке.";
+    if (stat.size > maxMb * 1048576) return "Образец «" + rel + "» больше " + maxMb + " МБ.";
+    const {handle} = await openFile(abs);
+    try { content = await handle.readFile(); } finally { await handle.close(); }
+  }
+  if (content.length > maxMb * 1048576) return "Образец «" + name + "» больше " + maxMb + " МБ.";
+  if (!imageInfo(content)) return "Образец «" + name + "» — не картинка PNG, JPEG или WebP.";
+  return {name, content};
+}
+
+/** `rel`, or `name-2.ext`, `name-3.ext`… when a file of that name is already in the draft. */
+async function freeName(root, rel) {
+  const dot = rel.lastIndexOf(".");
+  for (let n = 1; n < 1000; n++) {
+    const candidate = n === 1 ? rel : rel.slice(0, dot) + "-" + n + rel.slice(dot);
+    const {stat} = await resolveInside(root, candidate);
+    if (!stat) return candidate;
+  }
+  throw new Error("Не найдено свободное имя файла для картинки.");
 }
 
 /**

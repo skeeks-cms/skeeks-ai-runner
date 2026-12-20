@@ -195,7 +195,7 @@ try {
 
   await startExecutor();
   const ready = await (await fetch(EXEC + "/health/ready")).json();
-  ok(ready.status === "ready" && ready.engines.test === "готов" && ready.browser === "выключен", "health/ready lists the engines and the browser's state");
+  ok(ready.status === "ready" && ready.engines.test === "готов" && ready.browser === "выключен" && ready.images === "выключено", "health/ready lists the engines, the browser's and the image generator's state");
   ok((await fetch(EXEC + "/runs/1")).status === 403, "run status needs the bridge key");
 
   // --- accepted at once, result by events ---

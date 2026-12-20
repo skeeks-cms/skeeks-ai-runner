@@ -14,6 +14,7 @@
  *   #envdump=PATH       write the names and values of the whole environment to PATH of the draft
  *   #sleep=S            wait S seconds                                   #hang     wait forever
  *   #steps=N            N tool events one after another
+ *   #prompthas=TEXT     show «промт:TEXT=да|нет»: whether the executor's prompt holds TEXT
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
  *
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
@@ -115,6 +116,7 @@ for (let index = start; index < directives.length; index++) {
       shown.push("mcp:" + head + "=" + text);
       break;
     }
+    case "prompthas": shown.push("промт:" + arg + "=" + (String(input.prompt ?? "").includes(arg) ? "да" : "нет")); break;
     case "mcplist": {
       if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
       shown.push("инструменты=" + (await mcp("tools/list", {})).tools.map(tool => tool.name).join(","));

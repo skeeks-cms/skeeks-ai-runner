@@ -19,6 +19,7 @@ import {loadEngines, serve} from "../src/executor/executor.mjs";
 import {createSandbox} from "../src/executor/sandbox/index.mjs";
 import {backupProbe, checkBackup, makeBackup} from "../src/executor/backup.mjs";
 import {probeBrowser} from "../src/executor/browser-worker.mjs";
+import {createImages} from "../src/executor/images.mjs";
 import {human} from "../src/executor/workspace/storage.mjs";
 
 const command = process.argv[2];
@@ -95,6 +96,13 @@ async function check() {
     out("Браузер: " + (browser.ok ? "готов (Chromium " + browser.version + ", пробный запуск с песочницей прошёл)"
       : "не работает — " + browser.problem + "; служба запустится, browser_check будет отказывать с этой причиной"));
   } else out("Браузер: выключен");
+  if (config.images) {
+    const images = await createImages(config.images, {});
+    const state = images.check(), c = config.images;
+    out("Картинки (image_generate): " + (state.ok ? "готово — " + images.provider.title + " " + state.version + ", вход из " + images.provider.auth.dir
+      : "не работает — " + state.problem + "; служба запустится, image_generate будет отказывать с этой причиной") +
+      "; по одной, срок " + c.timeoutSeconds + " с, память " + c.memoryMb + " МБ, очередь " + c.queue + (images.provider.network.allow.length ? "" : "; узлы поставщика не заданы (network.allow) — в закрытой среде генерация не дойдёт до него"));
+  } else out("Картинки (image_generate): выключено — нет раздела images и движка Codex в режиме folder со входом по подписке");
   if (config.workspaces) {
     const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
     out("Рабочие папки: " + config.workspaces.root + "; " + (git.error || git.status !== 0 ? "недоступны — не запускается " + config.workspaces.git : String(git.stdout).trim()));

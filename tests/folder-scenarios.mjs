@@ -12,7 +12,7 @@
  */
 import http from "node:http";
 import {spawn, spawnSync} from "node:child_process";
-import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync, mkdirSync} from "node:fs";
+import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync, mkdirSync, readdirSync} from "node:fs";
 import {tmpdir, homedir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -148,6 +148,12 @@ const keyFile = join(dir, "bridge.key"), modelKeyFile = join(dir, "model.key");
 writeFileSync(keyFile, KEY + "\n");
 writeFileSync(modelKeyFile, MODEL_KEY + "\n");
 try { chmodSync(keyFile, 0o600); chmodSync(modelKeyFile, 0o600); } catch {}
+const imageLogin = join(dir, "image-login");
+mkdirSync(imageLogin, {recursive: true});
+writeFileSync(join(imageLogin, "auth.json"), "{}", {mode: 0o600});
+const FAKE_CODEX = process.platform === "win32" ? process.execPath : join(PACKAGE, "tests", "fake-codex");
+const FAKE_CODEX_ARGS = process.platform === "win32" ? [join(PACKAGE, "tests", "fake-codex.mjs")] : [];
+if (process.platform !== "win32") chmodSync(FAKE_CODEX, 0o755);
 const config = {
   listen: {host: "127.0.0.1", port: PORT},
   service: {url: SERVICE, bridgeKeyFile: keyFile},
@@ -160,6 +166,8 @@ const config = {
   },
   // A browser whose sandbox is refused (a test double of playwright): browser_check refuses with the reason.
   browser: {enabled: true, playwright: fileURLToPath(new URL("./fake-playwright", import.meta.url))},
+  // Pictures by a test double of Codex (tests/fake-codex.mjs) signed in from its own sign-in folder.
+  images: {codex: {bin: FAKE_CODEX, binArgs: FAKE_CODEX_ARGS, auth: {dir: imageLogin}}},
   workspaces: {root: ROOT, quota: {diskFullPercent: 100}},
   sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, gateway: {providers: {fake: {baseUrl: "http://127.0.0.1:" + providerServer.address().port + "/v1", keyFile: modelKeyFile}}},
     linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}},
@@ -256,7 +264,7 @@ try {
   ok(r1.index?.scope === "draft" && r1.index.changes.some(c => c.path === "site/index.html" && c.op === "add"), "the service got the changed paths (workspaceIndex), no machine path");
   ok(r1.events.includes("tool: Правлю файл site/index.html") && r1.events[0] === "thinking: Обдумываю поручение", "the engine's work is shown as progress events");
   ok(/проект:\.gitignore=\S/.test(r1.finish.text), "the project folder is readable from the engine");
-  ok(["crm_catalog", "crm_schema", "crm_call", "skill_read", "attachment_read", "browser_check", "attach_to_answer", "site_publish", "project_transfer_propose"].every(name => r1.finish.text.includes(name)),
+  ok(["crm_catalog", "crm_schema", "crm_call", "skill_read", "attachment_read", "browser_check", "image_generate", "attach_to_answer", "site_publish", "project_transfer_propose"].every(name => r1.finish.text.includes(name)),
     "the engine sees the tools of the executor's MCP server");
   ok(typeof r1.bound === "string" && r1.bound.length === 36 && r1.finish.usage.calls === 1 && r1.finish.usage.model === "test", "the engine session is bound to the chat; usage reported");
   ok(!existsSync(join(draft(3001), ".git")), "no .git is left in the draft after the run");
@@ -298,6 +306,22 @@ try {
   ok(/site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не запускается \(песочница Chromium отказала: .*skeeks-ai-chromium/.test(r5.finish.text),
     "site_publish and browser_check with a browser that does not start — clear refusals with the reason");
   ok(/attach_to_answer=ошибка:Путь не может выходить за пределы папки/.test(r5.finish.text), "a path outside the folder is refused by a tool");
+
+  // --- pictures: the executor's shared generator (a test double of Codex), the file in the draft, attached to the answer ---
+  const r50 = await go(50, '#fwrite=ref.txt:x #prompthas=Blender #prompthas=image_generate #mcp=image_generate:{"prompt":"Светлая_гостиная_FAKE:ok","aspect":"16:9","path":"pics/room.webp"} '
+    + '#mcp=attach_to_answer:{"path":"pics/room.png"} #mcp=image_generate:{"prompt":"FAKE:limit"} #mcp=image_generate:{"prompt":"Кот","references":["ref.txt"]} '
+    + '#mcp=image_generate:{"prompt":"Кот_FAKE:ok","path":"pics/room.png"}', {chat: 3050});
+  const room = join(draft(3050), "pics", "room.png");
+  ok(/mcp:image_generate=\{"path":"pics\/room\.png","format":"png","width":1,"height":9/.test(r50.finish.text) && existsSync(room) && readFileSync(room).subarray(1, 4).toString() === "PNG"
+    && committed(3050).includes("pics/room.png"), "image_generate: the picture is a file of the draft (named by its real format), committed with the run");
+  ok(r50.finish.attachments?.some(a => a.name === "room.png" && a.kind === "file") && r50.events.some(e => /^tool: Картинка готова за \d+ с: pics\/room\.png · 1×9 · .*токены генератора: 1200 вх\. \/ 50 вых\./.test(e))
+    && r50.events.includes("tool: Создаю картинку: Светлая_гостиная_FAKE:ok"), "image_generate: progress events with seconds, size and the generator's tokens; attach_to_answer sends it to the chat");
+  ok(/image_generate=ошибка:Картинка не создана: исчерпан лимит подписки ChatGPT.*Не ищи обходных путей/.test(r50.finish.text) && r50.events.some(e => /^tool: Картинка не создана за \d+ с: /.test(e)),
+    "image_generate: a spent limit is a clear refusal with «no workarounds», and an event of the run");
+  ok(/image_generate=ошибка:Образец «ref\.txt» — не картинка PNG, JPEG или WebP/.test(r50.finish.text) && /pics\/room-2\.png/.test(r50.finish.text) && existsSync(join(draft(3050), "pics", "room-2.png")),
+    "image_generate: a reference that is not a picture is refused; an existing file is never overwritten");
+  ok(/промт:Blender=да/.test(r50.finish.text) && /промт:image_generate=да/.test(r50.finish.text), "the engine's rules say: pictures only by image_generate, no Blender, no outside generators");
+  ok(!readdirSync(join(ROOT, "projects", "6", "tmp")).some(name => name.startsWith("image-")), "no temporary folder of the generator is left in the project");
 
   // --- a write waits for the confirmation and runs once ---
   const r6 = await go(6, 'Создай задачу #mcp=crm_call:{"name":"cms_task_create","arguments":{"name":"Проверка"}} #mcp=crm_call:{"name":"cms_task_create","arguments":{"name":"Вторая"}}', {chat: 3006});

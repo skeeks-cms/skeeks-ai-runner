@@ -38,7 +38,9 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         files: {"skeeks-mcp.json": JSON.stringify(mcpConfig, null, 2) + "\n"},
         env: {...homeEnv(ctx, home), CLAUDE_CONFIG_DIR: home, SKEEKS_AI_MCP_TOKEN: mcp.token,
           // The executor's tools are few: they are listed to the model directly, which every compatible provider understands.
-          ENABLE_TOOL_SEARCH: "false", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+          ENABLE_TOOL_SEARCH: "false", DISABLE_AUTOUPDATER: "1",
+          // image_generate may wait in line and then generate for minutes (images.mjs).
+          MCP_TOOL_TIMEOUT: "900000", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
           ...(gateway ? {ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token} : {}), ...extra},
       };
     },

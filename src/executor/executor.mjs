@@ -7,6 +7,7 @@ import {createWorkspaces} from "./workspace/store.mjs";
 import {storeRoute, trashRoute, workspaceRoute} from "./workspace/http.mjs";
 import {startSandbox} from "./sandbox/index.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
+import {createImages} from "./images.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -63,7 +64,7 @@ export function validateDelivery(d, config) {
     workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
 }
 
-export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null, sandbox = null, browserState = null}) {
+export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null, sandbox = null, browserState = null, images = null}) {
   const runs = new Map();
   const recent = new Map();
   let draining = false, drained = null;
@@ -83,6 +84,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     browser: config.browser.enabled ? browserState ?? {playwright: config.browser.playwright, channel: config.browser.channel, state: null} : null,
     // The launch environment for engine commands (sandbox/index.mjs): engines in the folder mode start through it.
     sandbox,
+    // The shared picture generator (images.mjs): one generation at a time for every run of the machine.
+    images,
   };
 
   function remember(run, state) {
@@ -148,7 +151,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     return {status: draining ? "draining" : diskFull ? "disk-full" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines,
       disk: workspaces?.storage.disk ? {percent: workspaces.storage.disk.percent, limit: workspaces.storage.disk.limit} : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
-      browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem};
+      browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
+      images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem};
   }
 
   /** Stops taking runs; running ones finish their step and are released (or stopped after drainSeconds). */
@@ -232,7 +236,15 @@ export async function serve({config, log}) {
     if (browserState.state.ok) log.info("browser.ready", {version: browserState.state.version});
     else log.error("browser.unavailable", {problem: browserState.state.problem});
   }
-  const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox, browserState});
+  // Pictures for every engine: an unavailable generator does not stop the service, the tool refuses with the reason.
+  let images = null;
+  if (config.images) {
+    images = await createImages(config.images, {sandbox, log});
+    images.unavailable();
+    if (images.state.ok) log.info("images.ready", {provider: images.provider.id, version: images.state.version});
+    else log.error("images.unavailable", {provider: images.provider.id, problem: images.state.problem});
+  }
+  const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox, browserState, images});
   // Storage: the disk check and the executor's own cleanup timer (no external cron).
   await workspaces?.storage.start();
   const server = http.createServer(executor.handler);

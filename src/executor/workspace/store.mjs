@@ -455,7 +455,7 @@ export class Workspaces {
       let closed = false;
       const close = () => { if (!closed) { closed = true; this.leave(chat, gate); } };
       return {
-        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit,
+        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit, tmpDir: p.tmp,
           limits: room.limits, quota: room.quota},
         refreshed, interrupted, restored,
         /** Commits the run's changes («Поручение №N — …», «прервано» for a stopped run); returns the summary for the service. */

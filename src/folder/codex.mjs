@@ -32,9 +32,10 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
       // cache/codex_apps_tools — about 45 MB) in CODEX_HOME, that is in every chat's engine folder.
       config.push("", "[features]", ...DISABLED_FEATURES.map(name => name + " = false"));
-      config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 300",
+      config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 900",
         // The executor's tools are never held for Codex's own approval: what they may do is decided by the service
         // (a write becomes a confirmation of the employee). The turn waits for the server instead of starting without it.
+        // 900 s: image_generate may wait in the machine's line and then generate (images.mjs: queueWaitSeconds + timeoutSeconds).
         'default_tools_approval_mode = "approve"', "required = true");
       if (gateway) config.push("", "[model_providers.skeeks]", 'name = "SkeekS AI"', "base_url = " + toml(gateway.url), 'env_key = "SKEEKS_AI_MODEL_TOKEN"', 'wire_api = "responses"');
       if (mode === "workspace-write") config.push("", "[sandbox_workspace_write]", "network_access = true");

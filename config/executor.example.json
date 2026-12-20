@@ -38,6 +38,7 @@
     "test": {"enabled": false}
   },
   "browser": {"enabled": false, "playwright": "/opt/skeeks-ai-executor/node_modules/playwright", "channel": ""},
+  "images": {"timeoutSeconds": 300, "memoryMb": 700, "queue": 3, "queueWaitSeconds": 300, "maxMb": 20},
   "attachments": {"python": "python3"},
   "workspaces": {"root": "/var/lib/skeeks-ai-executor/workspaces", "git": "git", "maxFileMb": 50, "maxArchiveMb": 200,
     "quota": {"projectMb": 2048, "draftMb": 500, "diskFullPercent": 85},
