@@ -1,0 +1,99 @@
+import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
+
+/**
+ * OpenCode CLI in the folder mode: `opencode run --format json` in the chat's draft with its own tools allowed
+ * inside the draft; its configuration, database and sessions live in the chat's engine folder.
+ *
+ * settings: bin, defaultModel ("provider/model" or a model of OpenCode Zen), agent, config (an object merged
+ * into the written opencode.json: providers and options of this installation; the strings "{gateway.url}" and
+ * "{gateway.token}" are replaced with the key gateway of the launch),
+ * auth: {type: "none"} — free models of OpenCode Zen need no sign-in;
+ *       {type: "subscription", dir} — auth.json of `opencode auth` is copied into the chat's engine folder.
+ */
+const ALLOW = ["read", "edit", "glob", "grep", "shell", "skill", "subagent", "question", "skeeks_*"];
+const DENY = ["external_directory", "webfetch", "websearch", "generate_image"];
+
+export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "deepseek-v4.1-flash-free", agent = null, config: own = {}, env: extra = {}} = {}) {
+  return {
+    loginFiles: ["data/opencode/auth.json"],
+    capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: true},
+    defaultModel,
+    versionCommand: [bin, ...binArgs, "--version"],
+    launch({ctx, home, prompt, session, model, mcp, gateway}) {
+      const chosen = typeof model === "string" && /^[a-z0-9][a-z0-9./#-]{0,119}$/i.test(model) ? model : defaultModel;
+      const fill = value => typeof value === "string" ? value.replaceAll("{gateway.url}", gateway?.url ?? "").replaceAll("{gateway.token}", gateway?.token ?? "")
+        : Array.isArray(value) ? value.map(fill) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v)])) : value;
+      const config = {
+        $schema: "https://opencode.ai/config.json", autoupdate: false, share: "disabled",
+        ...fill(own),
+        // The last matching rule wins: everything is denied, the tools of the draft and of the executor are allowed.
+        permissions: [{action: "*", resource: "*", effect: "deny"}, ...ALLOW.map(action => ({action, resource: "*", effect: "allow"})),
+          ...DENY.map(action => ({action, resource: "*", effect: "deny"}))],
+        mcp: {servers: {skeeks: {type: "remote", url: mcp.url, headers: {Authorization: "Bearer " + mcp.token}}}},
+      };
+      const args = [...binArgs, "run", "--standalone", "--model", chosen.includes("/") ? chosen : "opencode/" + chosen, "--format", "json",
+        "--title", "SkeekS AI", "--archived", "--auto"];
+      if (agent) args.push("--agent", agent);
+      if (session) args.push("--session", session);
+      const p = pathsOf(ctx);
+      return {
+        command: bin, args, stdin: prompt,
+        files: {"config/opencode/opencode.json": JSON.stringify(config, null, 2) + "\n"},
+        env: {...homeEnv(ctx, home), TEMP: p.join(home, "tmp"), TMP: p.join(home, "tmp"),
+          OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", ...extra},
+        dirs: ["tmp"],
+      };
+    },
+    reader() {
+      const texts = new Map();
+      let session = null, lastText = "";
+      return jsonLines(event => {
+        const out = [];
+        const part = event.part ?? {};
+        const id = event.sessionID ?? part.sessionID;
+        if (typeof id === "string" && id && id !== session) { session = id; out.push({type: "session", id}); }
+        if (event.type === "error") { out.push({type: "error", message: failureText(event.error ?? {})}); return out; }
+        if (event.type === "text" && typeof part.text === "string" && part.text.trim()) {
+          texts.set(part.id ?? texts.size, part.text);
+          lastText = part.text;
+          out.push({type: "message", text: part.text});
+        }
+        if (event.type === "tool_use" || part.type === "tool") {
+          const label = toolLabel(String(part.tool ?? event.tool ?? ""), part.state?.input ?? {});
+          if (label && (part.state?.status === undefined || ["completed", "running", "error"].includes(part.state.status))) out.push({type: "tool", label});
+        }
+        const tokens = part.tokens;
+        if (tokens && typeof tokens === "object") {
+          const read = Number(tokens.cache?.read) || 0, written = Number(tokens.cache?.write) || 0;
+          out.push({type: "usage", input: (Number(tokens.input) || 0) + read + written, cached: read,
+            output: (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0), costUsd: typeof part.cost === "number" ? part.cost : undefined});
+        }
+        return out;
+      }, () => lastText ? [{type: "result", text: lastText}] : []);
+    },
+  };
+}
+
+function toolLabel(tool, input) {
+  const file = String(input.filePath ?? input.path ?? input.file ?? "").split(/[\\/]/).slice(-2).join("/");
+  if (!tool || tool.startsWith("skeeks_")) return null;
+  if (["bash", "shell"].includes(tool)) return "Выполняю команду: " + brief(input.command);
+  if (tool === "read") return "Читаю файл " + brief(file, 100);
+  if (["edit", "write", "patch", "apply_patch"].includes(tool)) return "Правлю файл " + brief(file, 100);
+  if (["glob", "grep"].includes(tool)) return "Ищу в файлах: " + brief(input.pattern, 100);
+  if (tool === "todowrite" || tool === "todoread") return null;
+  return "Использую инструмент " + brief(tool, 60);
+}
+
+function failureText(error) {
+  const status = Number(error.status ?? error.data?.statusCode) || 0;
+  const text = JSON.stringify(error);
+  if (error.type === "provider.free-limit" || status === 429 || /free.limit|rate.limit/i.test(text)) {
+    const hours = Math.ceil((Number(error.retryAfterMs) || 0) / 3600000);
+    return "Бесплатный лимит модели в OpenCode исчерпан" + (hours ? ", повторить можно примерно через " + hours + " ч" : "") +
+      ". Другой движок не подключается сам: выберите его в новом чате, если ответ нужен сейчас.";
+  }
+  if (status === 401 || status === 403) return "OpenCode отказал в доступе к модели (" + status + ").";
+  if (status >= 500) return "Модель OpenCode сейчас недоступна. Повторите позже.";
+  return "OpenCode завершил запрос с ошибкой" + (status ? " (" + status + ")" : "") + ": " + brief(error.message ?? error.data?.message ?? error.name ?? "", 200);
+}

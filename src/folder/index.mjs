@@ -1,0 +1,87 @@
+import {spawnSync} from "node:child_process";
+import path from "node:path";
+
+/**
+ * Engines in the folder mode (`engines.<id>.mode: "folder"`): the engine's own program runs on the executor
+ * machine inside the launch environment (src/executor/sandbox), in the chat's draft, and does the work with
+ * its native tools. An adapter only knows its program: how to start it, where it keeps its files and how
+ * its output reads. Everything else — the prompt, the MCP server, stop and deadline, the commit — is the
+ * executor's (src/executor/folder.mjs).
+ *
+ * An adapter:
+ *   id, kind, folder: true
+ *   home                 its folder inside the chat's engine folder (sessions, settings): engineDir/<home>
+ *   loginFiles           files of a subscription sign-in, relative to home (copied from auth.dir, see folder.mjs)
+ *   auth, network, limits, idleSeconds, defaultModel     from the settings
+ *   async launch({ctx, home, homeReal, prompt, message, session, model, effort, mcp, gateway, resumed})
+ *                        → {command, args, env, stdin, files?: {[relative to home]: content}}
+ *                        `home` is the path inside the environment, `homeReal` on the machine; `files` are
+ *                        written by the executor before the start (settings with the addresses of this launch)
+ *   reader()             → {push(line) → events, end() → events}: the program's output as common events
+ *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
+ *                        | {type: "usage", input, cached, output, model?, costUsd?} | {type: "result", text}
+ *                        | {type: "error", message}
+ *   failure(stderr, code) → a text for the employee or null
+ *   version()            → the program's version line or null (check)
+ *
+ * Paths and addresses come from `ctx` only (README, «Среда запуска»): /work in the closed environment, the real
+ * folder without isolation. The model key is never in `env` when the engine goes through the key gateway.
+ */
+export const FOLDER_KINDS = ["codex", "claude", "opencode", "test"];
+
+export async function createFolderEngine(kind, options = {}) {
+  let adapter;
+  switch (kind) {
+    case "codex": adapter = (await import("./codex.mjs")).codexFolder(options); break;
+    case "claude": adapter = (await import("./claude.mjs")).claudeFolder(options); break;
+    case "opencode": adapter = (await import("./opencode.mjs")).opencodeFolder(options); break;
+    case "test": adapter = (await import("./test.mjs")).testFolder(options); break;
+    default: throw new Error("Неизвестный движок SkeekS AI: " + kind);
+  }
+  const auth = options.auth ?? {type: "none"};
+  return {
+    kind, folder: true, stateless: false, home: kind,
+    loginFiles: [], failure: () => null,
+    capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: false},
+    ...adapter,
+    id: options.id ?? adapter.id ?? kind,
+    auth, network: options.network === false ? false : {allow: options.network?.allow ?? []},
+    limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
+    version() {
+      if (!adapter.versionCommand) return "встроенная программа";
+      const [command, ...args] = adapter.versionCommand;
+      const probe = spawnSync(command, args, {encoding: "utf8", timeout: 20000, windowsHide: true});
+      return probe.error || probe.status !== 0 ? null : String(probe.stdout || probe.stderr).trim().split("\n")[0].slice(0, 60);
+    },
+  };
+}
+
+/** Path helpers of the launch environment: POSIX inside the closed one, the machine's own without isolation. */
+export const pathsOf = ctx => ctx.isolated ? path.posix : path;
+
+/** The environment every engine program gets: its own home and configuration folders, nothing of the machine's user. */
+export function homeEnv(ctx, home) {
+  const p = pathsOf(ctx);
+  return {
+    HOME: home, USERPROFILE: home, APPDATA: p.join(home, "appdata"), LOCALAPPDATA: p.join(home, "appdata"),
+    XDG_CONFIG_HOME: p.join(home, "config"), XDG_DATA_HOME: p.join(home, "data"), XDG_STATE_HOME: p.join(home, "state"), XDG_CACHE_HOME: p.join(home, "cache"),
+    LANG: "C.UTF-8", NO_COLOR: "1", TERM: "dumb", CI: "1",
+  };
+}
+
+/** JSONL reader: calls `parse(event)` for every JSON line, ignores anything else. */
+export function jsonLines(parse, end = () => []) {
+  return {
+    push(line) {
+      let event;
+      try { event = JSON.parse(line); } catch { return []; }
+      return event && typeof event === "object" ? parse(event) ?? [] : [];
+    },
+    end,
+  };
+}
+
+export const brief = (value, length = 160) => {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text.length > length ? text.slice(0, length) + "…" : text;
+};

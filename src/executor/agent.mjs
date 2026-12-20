@@ -3,16 +3,21 @@ import {runEngineStep} from "../engine.mjs";
 import {capturePreview, previewTool} from "./browser-worker.mjs";
 import {extractFile} from "./attachment.mjs";
 import {Stop} from "./run.mjs";
+import {folderLoop} from "./folder.mjs";
 
 /**
- * The work of one run: the JSON step loop of the engines (until З1в-4 gives them their own tools).
+ * The work of one run. Two ways to do it, chosen by the engine's setting `mode`:
+ * - «steps» (the fallback): the JSON step loop below — the model names one operation per call, the executor runs it;
+ * - «folder» (src/executor/folder.mjs): the engine's own program works in the chat's draft inside the launch
+ *   environment with its native tools, CRM operations reach it as tools of the executor's MCP server.
+ * The start, the confirmed write, the commit of the draft and the finish are the same for both.
  * Everything about the run goes through `run` (src/executor/run.mjs): bridge calls to the service,
  * REST calls to the target with the employee's token, the contact guard, stop and deadline.
  * Returns the fields of agentFinish, or throws Stop for a run that must not be finished here.
  */
-const random = () => randomBytes(32).toString("base64url");
+export const random = () => randomBytes(32).toString("base64url");
 
-function compact(data) {
+export function compact(data) {
   const value = JSON.stringify(data, (k, v) => /password|secret|credential|access_token|refresh_token|check_token|api_key|private_key/i.test(k) ? "[скрыто]" : typeof v === "string" ? v.slice(0, 1200) : Array.isArray(v) ? v.slice(0, 12) : v);
   return value.length > 7200 ? value.slice(0, 7200) + "…" : JSON.parse(value);
 }
@@ -24,7 +29,7 @@ const subjects = [["cms_ai_project_files", "файлы проекта"], ["cms_a
   ["cms_deal", "услуги"], ["cms_project", "проекты"], ["cms_worker", "сотрудников"], ["cms_user", "пользователей"], ["cms_proposal", "предложения"],
   ["cms_telephony", "звонки"], ["cms_sms", "SMS"], ["cms_storage", "файлы"], ["shop_bill", "счета"], ["shop_order", "заказы"],
   ["shop_payment", "платежи"], ["shop_", "магазин"], ["site_template", "шаблоны страниц"]];
-function stepLabel(name) {
+export function stepLabel(name) {
   const subject = subjects.find(([prefix]) => name.startsWith(prefix))?.[1];
   if (!subject) return "Обращаюсь к CRM: " + name;
   if (/_stats$|_count$/.test(name)) return "Считаю " + subject;
@@ -33,7 +38,7 @@ function stepLabel(name) {
 }
 
 /** Rules and skills from the service (agentStart.knowledge): SkeekS ones and the project's. */
-function knowledge(source = {}) {
+export function knowledge(source = {}) {
   const skills = new Map();
   for (const skill of Array.isArray(source.skills) ? source.skills : []) {
     if (typeof skill?.name === "string" && typeof skill.body === "string") {
@@ -89,10 +94,10 @@ async function chatTurn(s, turn, image, request = turn, steps = []) {
 }
 
 const gatewayTreeTools = new Set(["cms_tree_get", "cms_tree_resolve", "cms_tree_list", "cms_tree_create", "cms_tree_update"]);
-const templatesTool = {name: "site_template_examples", required_scope: "cms.tree.read",
+export const templatesTool = {name: "site_template_examples", required_scope: "cms.tree.read",
   description: "Найти реально используемые шаблоны и ID опубликованных примеров для оформления новой страницы в стиле этого сайта.",
   inputSchema: {type: "object", additionalProperties: false, properties: {parent_id: {type: "integer", minimum: 1}}}};
-async function templateExamples(s, parent) {
+export async function templateExamples(s, parent) {
   if (parent !== undefined && (!Number.isSafeInteger(parent) || parent < 1)) throw Error("Некорректный раздел.");
   const groups = new Map();
   let offset = 0, total;
@@ -114,7 +119,7 @@ async function templateExamples(s, parent) {
   } while (offset < total && offset < 1000);
   return {templates: [...groups.values()].sort((a, b) => b.uses - a.uses), scanned: offset, total};
 }
-const styleTool = {name: "page_css_update", required_scope: "cms.tree.write", description: "Изменить только CSS в HTML-описании раздела, сохранить весь текст и цену. Требует подтверждения.",
+export const styleTool = {name: "page_css_update", required_scope: "cms.tree.write", description: "Изменить только CSS в HTML-описании раздела, сохранить весь текст и цену. Требует подтверждения.",
   inputSchema: {type: "object", required: ["id", "css"], additionalProperties: false, properties: {id: {type: "integer", minimum: 1}, css: {type: "string", maxLength: 12000}}}};
 async function confirmedTool(s, p, headers) {
   if (p.tool !== styleTool.name) return (await s.run.api("/tools/" + p.tool, p.args, headers)).data;
@@ -131,6 +136,19 @@ function gatewayTreeResult(record) {
   const layoutClasses = Array.from(String(record.description_full ?? "").matchAll(/class=["']([a-zA-Z0-9_ -]{1,100})["']/g), m => m[1]);
   return {id: record.id, parent_id: record.pid, cms_site_id: record.cms_site_id, tree_type_id: record.tree_type_id,
     published: record.published, view_file: record.view_file, structure: structure.slice(0, 60), layoutClasses: [...new Set(layoutClasses)].slice(0, 40)};
+}
+/** Opens a section of the target site (published or a draft by a preview ticket of the service) in the executor's browser. */
+export async function previewTree(s, args) {
+  const run = s.run;
+  if (!Number.isSafeInteger(args.tree_id) || args.tree_id < 1) throw Error("Некорректный номер раздела.");
+  const {path, ticket} = await run.bridge("previewTree", {treeId: args.tree_id});
+  const previewURL = new URL(path, run.target.origin);
+  if (previewURL.origin !== run.target.origin) throw Error("Недопустимый адрес предпросмотра.");
+  run.ensureContact();
+  const response = await fetch(previewURL, {headers: ticket ? {"X-Skeeks-Preview": ticket} : {}, redirect: "error", signal: AbortSignal.timeout(30000)});
+  if (!response.ok) throw Error("Предпросмотр недоступен (HTTP " + response.status + ").");
+  run.event("Открываю раздел №" + args.tree_id + " в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
+  return capturePreview(args, await response.text(), run.target.origin, ticket ? undefined : previewURL.href, s.options.browser);
 }
 // Render data on the site. The external SDK receives neither records nor this transcript.
 function localReadAnswer(result, display) {
@@ -153,7 +171,7 @@ function groupKeyOf(name, depth = 2) {
   if (siteDesignTools.has(name)) return "site_design";
   return name.split("_").slice(0, depth).join("_");
 }
-function catalogGroups(catalog) {
+export function catalogGroups(catalog) {
   const groups = new Map();
   for (const t of catalog) { const k = groupKeyOf(t.name); (groups.get(k) ?? groups.set(k, []).get(k)).push(t); }
   // Large sections are split one level deeper so a section stays readable.
@@ -164,7 +182,7 @@ function catalogGroups(catalog) {
   }
   return groups;
 }
-function groupTitle(key) {
+export function groupTitle(key) {
   if (key === "site_design") return "оформление и предпросмотр страниц сайта";
   return subjects.find(([prefix]) => key.startsWith(prefix) || prefix.startsWith(key))?.[1] || key;
 }
@@ -306,15 +324,7 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
       return "Эта операция пока недоступна через VClaude на этом стенде.";
     }
     if (tool === previewTool) {
-      if (!Number.isSafeInteger(args.tree_id) || args.tree_id < 1) throw Error("Некорректный номер раздела.");
-      const {path, ticket} = await run.bridge("previewTree", {treeId: args.tree_id});
-      const previewURL = new URL(path, run.target.origin);
-      if (previewURL.origin !== run.target.origin) throw Error("Недопустимый адрес предпросмотра.");
-      run.ensureContact();
-      const response = await fetch(previewURL, {headers: ticket ? {"X-Skeeks-Preview": ticket} : {}, redirect: "error", signal: AbortSignal.timeout(30000)});
-      if (!response.ok) throw Error("Предпросмотр недоступен (HTTP " + response.status + ").");
-      run.event("Открываю раздел №" + args.tree_id + " в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
-      const shot = await capturePreview(args, await response.text(), run.target.origin, ticket ? undefined : previewURL.href, s.options.browser);
+      const shot = await previewTree(s, args);
       if (gateway && !shot.base64) { history.push({tool: tool.name, error: "Не удалось снять выбранное состояние."}); continue; }
       if (!shot.base64) { history.push({tool: tool.name, args, result: shot.evidence}); continue; }
       s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64});
@@ -444,7 +454,10 @@ async function steps(s, run, job, options, folder) {
   s.record = outcome?.record;
   let text, result = {};
   try {
-    text = await loop(s, job.message, {messageId: job.messageId, outcome,
+    // An engine in the folder mode works by itself in the draft; without the folder it cannot start.
+    const doWork = s.engine.folder === true ? folderLoop : loop;
+    if (s.engine.folder === true && !(folder && options.sandbox)) throw new Error("Движок «" + s.engine.id + "» работает в папке, а рабочие папки или среда запуска на исполнителе не настроены.");
+    text = await doWork(s, job.message, {messageId: job.messageId, outcome,
       resumed: state.checkpoint && typeof state.checkpoint === "object" ? state.checkpoint : null,
       interrupted: job.redelivered === true && !state.checkpoint});
   } catch (error) {
@@ -456,7 +469,7 @@ async function steps(s, run, job, options, folder) {
         " Чтобы продолжить, напишите в этот чат, что делать дальше.";
       result = {failed: true, expired: true};
     } else if (reason === "step-timeout") {
-      text = "Движок не ответил за " + options.stepTimeoutSeconds + " с, поручение остановлено." + doneSummary(s); result = {failed: true};
+      text = "Движок не ответил за " + (s.idleSeconds ?? options.stepTimeoutSeconds) + " с, поручение остановлено." + doneSummary(s); result = {failed: true};
     } else if (reason) throw error; // fenced or lost: the service closes or redelivers the run, nothing more is written here
     else if (error?.engineFailure === true) { text = error.message; result = {failed: true}; }
     else { run.log.warn("run.error", {run: run.id, error}); text = "Не удалось выполнить поручение: " + String(error?.message || "ошибка исполнителя").slice(0, 300); result = {failed: true}; }

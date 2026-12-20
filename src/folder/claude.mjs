@@ -1,0 +1,96 @@
+import {brief, homeEnv, jsonLines} from "./index.mjs";
+
+/**
+ * Claude Code CLI (the program of the Claude Agent SDK) in the folder mode: `claude -p --output-format stream-json`
+ * in the chat's draft; sessions and settings in the chat's engine folder (CLAUDE_CONFIG_DIR).
+ *
+ * A profile is one more engine of this kind (`engines["claude-<profile>"]`): another sign-in, or a provider with
+ * an Anthropic-compatible API reached through the key gateway (Kimi: sandbox.gateway.providers.<name> holds the
+ * address and the key file, the engine names the provider in auth and the model in defaultModel / env).
+ *
+ * settings: bin, binArgs, tools (the built-in tools allowed), defaultModel, env (extra variables without secrets),
+ * auth: {type: "subscription", dir} — .credentials.json of the sign-in is copied into the chat's engine folder;
+ *       {type: "gateway", provider} — ANTHROPIC_BASE_URL is the gateway, the token is the launch token.
+ */
+const TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "NotebookEdit", "TodoWrite"];
+
+export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defaultModel = null, env: extra = {}} = {}) {
+  return {
+    loginFiles: [".credentials.json"],
+    capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: true},
+    defaultModel,
+    versionCommand: [bin, ...binArgs, "--version"],
+    launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+      const mcpConfig = {mcpServers: {skeeks: {type: "http", url: mcp.url, headers: {Authorization: "Bearer ${SKEEKS_AI_MCP_TOKEN}"}}}};
+      const args = [...binArgs, "-p", "--output-format", "stream-json", "--verbose", "--input-format", "text",
+        "--mcp-config", pathIn(ctx, home, "skeeks-mcp.json"), "--strict-mcp-config",
+        // Settings of the draft itself (project, local) are not loaded: a hook in a project file must not run by itself.
+        "--setting-sources", "user",
+        "--permission-mode", "dontAsk", "--allowedTools", ...tools, "mcp__skeeks",
+        // The network of the environment is the executor's mediator; the built-in web tools would bypass the run's rules.
+        "--disallowedTools", "WebFetch", "WebSearch"];
+      if (model) args.push("--model", model);
+      if (effort) args.push("--effort", effort);
+      if (session) args.push("--resume", session);
+      return {
+        command: bin, args, stdin: prompt,
+        files: {"skeeks-mcp.json": JSON.stringify(mcpConfig, null, 2) + "\n"},
+        env: {...homeEnv(ctx, home), CLAUDE_CONFIG_DIR: home, SKEEKS_AI_MCP_TOKEN: mcp.token,
+          DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+          ...(gateway ? {ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token} : {}), ...extra},
+      };
+    },
+    reader() {
+      return jsonLines(event => {
+        if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{type: "session", id: event.session_id}];
+        if (event.type === "assistant") {
+          const out = [];
+          for (const block of event.message?.content ?? []) {
+            if (block.type === "text" && typeof block.text === "string" && block.text.trim()) out.push({type: "message", text: block.text});
+            else if (block.type === "tool_use") { const label = toolLabel(block.name, block.input ?? {}); if (label) out.push({type: "tool", label}); }
+          }
+          return out;
+        }
+        if (event.type === "result") {
+          const out = [];
+          if (typeof event.session_id === "string") out.push({type: "session", id: event.session_id});
+          const u = event.usage ?? {};
+          out.push({type: "usage", input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+            cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, model: Object.keys(event.modelUsage ?? {})[0] || undefined,
+            costUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined, calls: Number(event.num_turns) || 1});
+          if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});
+          else if (typeof event.result === "string") out.push({type: "result", text: event.result});
+          return out;
+        }
+        return [];
+      });
+    },
+    failure(stderr) {
+      if (/not logged in|\/login|invalid api key|authentication/i.test(stderr)) return "Claude не вошёл в аккаунт на машине исполнения: нужен вход в папке входа движка или ключ через шлюз.";
+      return null;
+    },
+  };
+}
+
+const pathIn = (ctx, home, name) => home + (ctx.isolated || !home.includes("\\") ? "/" : "\\") + name;
+
+function toolLabel(name, input) {
+  const file = String(input.file_path ?? input.path ?? input.notebook_path ?? "").split(/[\\/]/).slice(-2).join("/");
+  switch (name) {
+    case "Bash": return "Выполняю команду: " + brief(input.command);
+    case "Read": return "Читаю файл " + brief(file, 100);
+    case "Edit": case "Write": case "MultiEdit": case "NotebookEdit": return "Правлю файл " + brief(file, 100);
+    case "Glob": case "Grep": return "Ищу в файлах: " + brief(input.pattern, 100);
+    case "TodoWrite": return null;
+    default: return String(name).startsWith("mcp__skeeks__") ? null : "Использую инструмент " + brief(name, 60);
+  }
+}
+
+function refusal(reason) {
+  if (/quota|balance|credit|лимит|баланс|insufficient funds|402|usage limit/i.test(reason)) return "Поставщик сообщил об ограничении тарифа или баланса.";
+  if (/rate.limit|429|overloaded/i.test(reason)) return "Поставщик ограничил частоту запросов.";
+  if (/context.length|prompt is too long/i.test(reason)) return "Превышен размер контекста модели.";
+  if (/401|authentication|api key|login/i.test(reason)) return "Claude не вошёл в аккаунт или ключ не принят поставщиком.";
+  if (/max_turns/i.test(reason)) return "Claude остановился на пределе числа ходов.";
+  return "Claude завершил работу с ошибкой движка или поставщика.";
+}

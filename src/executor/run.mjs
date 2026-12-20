@@ -139,12 +139,16 @@ export class Run {
     this.checkStop();
   }
 
-  /** One engine step under its own abort signal: stop, deadline, drain and the step timeout end it. */
-  async step(call) {
+  /**
+   * One engine step under its own abort signal: stop, deadline, drain and the step timeout end it.
+   * `timeoutSeconds` 0 — no step timeout (an engine working in its folder is one long step that watches
+   * its own silence; the run's deadline still ends it).
+   */
+  async step(call, timeoutSeconds = this.config.runs.stepTimeoutSeconds) {
     this.checkStop();
     const controller = new AbortController();
     this.stepAbort = controller;
-    const timer = setTimeout(() => controller.abort(new Stop("step-timeout")), this.config.runs.stepTimeoutSeconds * 1000);
+    const timer = timeoutSeconds > 0 ? setTimeout(() => controller.abort(new Stop("step-timeout")), timeoutSeconds * 1000) : null;
     try {
       return await call(controller.signal);
     } catch (error) {

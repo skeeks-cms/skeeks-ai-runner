@@ -11,6 +11,7 @@
 import {spawnSync} from "node:child_process";
 import {createRequire} from "node:module";
 import {existsSync} from "node:fs";
+import {join} from "node:path";
 import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
 import {createLog} from "../src/executor/log.mjs";
 import {loadEngines, serve} from "../src/executor/executor.mjs";
@@ -40,15 +41,26 @@ async function check() {
   for (const id of Object.keys(config.engines)) {
     if (problems[id]) { out("Движок " + id + ": недоступен — " + problems[id]); continue; }
     const options = config.engines[id];
-    if (id === "opencode") {
+    if (options.mode === "folder") {
+      const engine = [...loaded.values()].find(entry => entry.options === options)?.engine;
+      const version = engine?.version();
+      if (!version) { out("Движок " + id + " (в папке): недоступен — программа " + (options.bin || options.kind) + " не запускается"); continue; }
+      const login = options.auth.type === "subscription" ? "вход по подписке из " + options.auth.dir + (engine.loginFiles.some(name => existsSync(join(options.auth.dir, ...name.split("/")))) ? "" : " — файла входа там нет")
+        : options.auth.type === "gateway" ? "ключ через шлюз, поставщик " + options.auth.provider : "без входа";
+      out("Движок " + id + " (в папке): готов (" + version + "; " + login + ")" + (options.kind === "test" ? " — тестовый, не для рабочей установки" : ""));
+      available++;
+      continue;
+    }
+    const kind = options.kind ?? id;
+    if (kind === "opencode") {
       const probe = spawnSync(options.bin || "opencode", ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
       if (probe.error || probe.status !== 0) { out("Движок opencode: недоступен — программа " + (options.bin || "opencode") + " не запускается"); continue; }
       out("Движок opencode: готов (" + String(probe.stdout).trim().slice(0, 40) + ")");
-    } else if (id === "codex" || id === "claude") {
+    } else if (kind === "codex" || kind === "claude") {
       if (!existsSync(options.ssh.identityFile)) { out("Движок " + id + ": недоступен — нет файла ключа SSH " + options.ssh.identityFile); continue; }
       out("Движок " + id + ": готов к запуску по SSH на " + options.ssh.host + " (соединение не проверялось)");
     } else {
-      out("Движок " + id + ": готов" + (id === "test" ? " (тестовый, не для рабочей установки)" : ""));
+      out("Движок " + id + ": готов" + (kind === "test" ? " (тестовый, не для рабочей установки)" : ""));
     }
     available++;
   }

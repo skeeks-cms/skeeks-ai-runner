@@ -2,7 +2,7 @@ import {spawn, spawnSync} from "node:child_process";
 import {existsSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {createGateway} from "./gateway.mjs";
-import {launchLimits, supervise, validateSpec, SandboxError} from "./launch.mjs";
+import {closeServices, launchLimits, supervise, validateSpec, SandboxError} from "./launch.mjs";
 
 /**
  * No isolation: the command runs in the draft folder as the executor's own user and sees everything that
@@ -36,19 +36,32 @@ export function createNoneSandbox(config, {log} = {}) {
     const providers = config.gateway.providers;
     const gateway = Object.keys(providers).length ? createGateway({providers, log, run: spec.runId}) : null;
     const address = gateway ? await gateway.listen({host: "127.0.0.1", port: 0}) : null;
+    const services = {}, started = [];
+    const release = async () => { await gateway?.close(); await closeServices(started); };
+    try {
+      for (const service of spec.services ?? []) {
+        const at = await service.listen({host: "127.0.0.1", port: 0});
+        started.push(service);
+        services[service.name] = {url: "http://127.0.0.1:" + at.port};
+      }
+    } catch (error) { await release(); throw error; }
     const ctx = {
       mode: "none", isolated: false,
       workDir: spec.draftDir, projectDir: spec.projectDir ?? null, engineDir: spec.engineDir ?? null, tmpDir: tmpdir(),
       node: process.execPath, proxyUrl: null,
       gateway: gateway ? {url: "http://127.0.0.1:" + address.port, token: gateway.token} : null,
+      services,
+      // Without isolation there is no read-only mount: the draft's git stays outside the command's reach.
+      git: false,
     };
+    try { await spec.setup?.(ctx); } catch (error) { await release(); throw error; }
     const args = typeof spec.args === "function" ? spec.args(ctx) : spec.args ?? [];
     const env = {...baseEnv(), ...(typeof spec.env === "function" ? spec.env(ctx) : spec.env ?? {})};
     const child = spawn(typeof spec.command === "function" ? spec.command(ctx) : spec.command, args, {cwd: spec.draftDir, env, windowsHide: true, detached: !windows, stdio: ["pipe", "pipe", "pipe"]});
     return supervise({
       child, limits, signal: spec.signal,
       kill: () => killTree(child),
-      finish: async () => { await gateway?.close(); return {stats: gateway ? {gateway: gateway.stats} : {}}; },
+      finish: async () => { await release(); return {stats: gateway ? {gateway: gateway.stats} : {}}; },
       watchDirs: [spec.draftDir],
       handle: {ctx},
       result: {mode: "none", isolated: false},

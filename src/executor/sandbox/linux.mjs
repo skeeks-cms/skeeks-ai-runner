@@ -1,5 +1,5 @@
 import {spawn} from "node:child_process";
-import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync} from "node:fs";
+import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, watch, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -7,7 +7,7 @@ import {randomBytes} from "node:crypto";
 import {hostRule} from "./config.mjs";
 import {createEgress} from "./egress.mjs";
 import {createGateway} from "./gateway.mjs";
-import {launchLimits, supervise, validateSpec, SandboxError} from "./launch.mjs";
+import {closeServices, launchLimits, supervise, validateSpec, SandboxError} from "./launch.mjs";
 
 /**
  * The closed launch environment for Linux (technical project, section 1.4, variant A):
@@ -26,7 +26,7 @@ import {launchLimits, supervise, validateSpec, SandboxError} from "./launch.mjs"
  * under the project's own user (ops/sandbox/skeeks-ai-sandbox-helper.sh).
  */
 const BRIDGE = fileURLToPath(new URL("./netbridge.mjs", import.meta.url));
-const PROXY_PORT = 3128, GATEWAY_PORT = 3129;
+const PROXY_PORT = 3128, GATEWAY_PORT = 3129, SERVICE_PORT = 3130;
 const ETC = ["/etc/ssl", "/etc/ca-certificates", "/etc/ca-certificates.conf", "/etc/pki", "/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf",
   "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types", "/etc/protocols", "/etc/services"];
 const INSIDE_UID = 1000;
@@ -100,7 +100,10 @@ export function createLinuxSandbox(config, {log} = {}) {
     for (const name of ["passwd", "group", "hosts", "resolv.conf", "nsswitch.conf"]) args.push("--ro-bind", join(runtimeRoot, "etc", name), "/etc/" + name);
     for (const path of cfg.readOnlyPaths) args.push("--ro-bind", path, path);
     args.push("--bind", spec.draftDir, "/work");
-    if (cfg.protectGit && existsSync(join(spec.draftDir, ".git"))) args.push("--ro-bind", join(spec.draftDir, ".git"), "/work/.git");
+    // The draft's git kept outside the draft (spec.gitDir) is shown read-only as /work/.git: status, diff and
+    // log work inside, a commit does not — the executor commits outside. A `.git` of the draft itself is read-only too.
+    if (spec.gitDir) args.push("--ro-bind", spec.gitDir, "/work/.git");
+    else if (cfg.protectGit && existsSync(join(spec.draftDir, ".git"))) args.push("--ro-bind", join(spec.draftDir, ".git"), "/work/.git");
     if (spec.projectDir) args.push("--ro-bind", spec.projectDir, "/project");
     if (spec.engineDir) args.push("--bind", spec.engineDir, "/engine");
     // Node (the bridge needs it, engines too): the executor's own binary, mounted alone when it lives outside /usr.
@@ -147,7 +150,7 @@ export function createLinuxSandbox(config, {log} = {}) {
 
   async function run(spec) {
     validateSpec(spec);
-    for (const [label, dir] of [["папки поручения", spec.draftDir], ["папки проекта", spec.projectDir], ["служебной папки движка", spec.engineDir]]) {
+    for (const [label, dir] of [["папки поручения", spec.draftDir], ["папки проекта", spec.projectDir], ["служебной папки движка", spec.engineDir], ["Git черновика", spec.gitDir]]) {
       if (dir && !existsSync(dir)) throw new SandboxError("Нет " + label + ": " + dir);
     }
     const feat = await bwrapFeatures();
@@ -160,7 +163,7 @@ export function createLinuxSandbox(config, {log} = {}) {
 
     // Network of the launch: the configured lists plus the launch's own hosts (the target site).
     const network = spec.network === false ? null : spec.network ?? {};
-    const sockets = [];
+    const sockets = [], started = [];
     let egress = null, gateway = null;
     try {
       if (network) {
@@ -177,9 +180,14 @@ export function createLinuxSandbox(config, {log} = {}) {
         sockets.push({name: "gateway.sock", path: join(runDir, "gateway.sock"), port: GATEWAY_PORT});
         await gateway.listen(sockets.at(-1).path);
       }
+      for (const [index, service] of (spec.services ?? []).entries()) {
+        sockets.push({name: service.name + ".sock", path: join(runDir, service.name + ".sock"), port: SERVICE_PORT + index, service: service.name});
+        await service.listen(sockets.at(-1).path);
+        started.push(service);
+      }
       if (system) for (const socket of sockets) chmodSync(socket.path, 0o666);
     } catch (error) {
-      await egress?.close(); await gateway?.close();
+      await egress?.close(); await gateway?.close(); await closeServices(started);
       rmSync(runDir, {recursive: true, force: true});
       throw error;
     }
@@ -189,7 +197,17 @@ export function createLinuxSandbox(config, {log} = {}) {
       node: process.execPath.startsWith("/usr/") || cfg.readOnlyPaths.some(path => process.execPath.startsWith(path + "/")) ? process.execPath : "/run/skai/node",
       proxyUrl: egress ? "http://127.0.0.1:" + PROXY_PORT : null,
       gateway: gateway ? {url: "http://127.0.0.1:" + GATEWAY_PORT, token: gateway.token} : null,
+      services: Object.fromEntries(sockets.filter(socket => socket.service).map(socket => [socket.service, {url: "http://127.0.0.1:" + socket.port}])),
+      git: !!spec.gitDir || (cfg.protectGit && existsSync(join(spec.draftDir, ".git"))),
     };
+    // bwrap creates the mount point of /work/.git in the draft: an empty folder that is removed after the launch.
+    const gitPoint = spec.gitDir && !existsSync(join(spec.draftDir, ".git")) ? join(spec.draftDir, ".git") : null;
+    const release = async () => {
+      await egress?.close(); await gateway?.close(); await closeServices(started);
+      if (gitPoint) { try { rmdirSync(gitPoint); } catch {} }
+      rmSync(runDir, {recursive: true, force: true});
+    };
+    try { await spec.setup?.(ctx); } catch (error) { await release(); throw error; }
     const inner = bwrapArgs({spec, ctx, limits, sockets, feat});
     const optionsFile = join(runDir, "bwrap.args");
     writeFileSync(optionsFile, inner.options.join("\0") + "\0", {mode: system ? 0o644 : 0o600});
@@ -256,8 +274,7 @@ export function createLinuxSandbox(config, {log} = {}) {
             await systemctl(["reset-failed", unit]);
           }
         }
-        await egress?.close(); await gateway?.close();
-        rmSync(runDir, {recursive: true, force: true});
+        await release();
         return found;
       },
       watchDirs: [spec.draftDir, spec.engineDir],
@@ -271,6 +288,8 @@ export function createLinuxSandbox(config, {log} = {}) {
     if (system) { await systemctl(["cleanup"]); return; }
     await systemctl(["stop", "skai-run-*.service"]);
     await systemctl(["reset-failed", "skai-run-*.service"]);
+    // Sockets and option files of launches whose executor died (one executor per user: the units above were all its own).
+    try { for (const name of readdirSync(runtimeRoot)) if (name.startsWith("run-")) rmSync(join(runtimeRoot, name), {recursive: true, force: true}); } catch {}
   }
 
   /** Can this machine run the environment: programs, namespaces, limits. Starts a real launch of /usr/bin/true. */

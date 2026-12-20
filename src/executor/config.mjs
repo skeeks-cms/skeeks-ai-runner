@@ -2,7 +2,7 @@ import {readFileSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {isAbsolute, resolve, dirname} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
-import {normalizeSandbox} from "./sandbox/config.mjs";
+import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -66,6 +66,56 @@ const int = (value, fallback, min, max, label, problems) => {
   return value;
 };
 
+/** Settings of an engine that works in its folder (src/folder): the program, the sign-in, the network, the limits. */
+function folderEngine(id, raw, config, base, problems) {
+  const label = "engines." + id;
+  const engine = {enabled: true, kind: raw.kind, mode: "folder", id: raw.id ?? (raw.kind === "claude" ? (raw.profile ? "claude-" + raw.profile : null) : id)};
+  if (!config.workspaces) problems.push(label + ".mode «folder» требует раздел workspaces: движок работает в рабочей папке чата");
+  if (raw.kind === "claude" && !/^[a-z0-9]{1,24}$/.test(String(raw.profile ?? ""))) problems.push(label + ".profile — имя профиля Claude (строчные латинские буквы и цифры)");
+  if (raw.ssh !== undefined) problems.push(label + ".ssh не используется в режиме folder: программа движка запускается на машине исполнителя");
+  if (raw.bin !== undefined) {
+    if (typeof raw.bin !== "string" || !raw.bin) problems.push(label + ".bin — программа движка");
+    else engine.bin = /[\\/]/.test(raw.bin) ? expand(raw.bin, base) : raw.bin;
+  }
+  for (const name of ["binArgs", "tools"]) {
+    if (raw[name] === undefined) continue;
+    if (!Array.isArray(raw[name]) || raw[name].some(v => typeof v !== "string")) problems.push(label + "." + name + " — список строк");
+    else engine[name] = raw[name];
+  }
+  for (const name of ["defaultModel", "agent", "ownSandbox"]) if (typeof raw[name] === "string" && raw[name]) engine[name] = raw[name];
+  if (raw.ownSandbox !== undefined && !["off", "workspace-write", "read-only"].includes(raw.ownSandbox)) problems.push(label + ".ownSandbox — off, workspace-write или read-only");
+  if (raw.env !== undefined) {
+    if (!raw.env || typeof raw.env !== "object" || Array.isArray(raw.env) || Object.entries(raw.env).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string")) problems.push(label + ".env — объект «переменная → строка» (без ключей и токенов)");
+    else if (Object.keys(raw.env).some(k => /KEY|TOKEN|SECRET|PASSWORD/i.test(k))) problems.push(label + ".env: ключи и токены не задаются в настройках — вход по подписке (auth.dir) или шлюз ключей (auth.provider)");
+    else engine.env = raw.env;
+  }
+  if (raw.config !== undefined) {
+    if (!raw.config || typeof raw.config !== "object" || Array.isArray(raw.config)) problems.push(label + ".config — объект настроек программы движка");
+    else engine.config = raw.config;
+  }
+  const auth = raw.auth ?? {type: "none"};
+  if (!auth || typeof auth !== "object" || !["none", "subscription", "gateway"].includes(auth.type)) problems.push(label + ".auth.type — none, subscription (вход по подписке) или gateway (ключ через шлюз исполнителя)");
+  else if (auth.type === "subscription") {
+    if (typeof auth.dir !== "string" || !auth.dir) problems.push(label + ".auth.dir — папка входа движка на этой машине (в ней выполнен вход в аккаунт)");
+    engine.auth = {type: "subscription", dir: expand(auth.dir, base)};
+  } else if (auth.type === "gateway") {
+    if (typeof auth.provider !== "string" || !config.sandbox.gateway.providers[auth.provider]) problems.push(label + ".auth.provider — имя поставщика из sandbox.gateway.providers");
+    engine.auth = {type: "gateway", provider: auth.provider};
+  } else engine.auth = {type: "none"};
+  if (raw.network === false) engine.network = false;
+  else {
+    const allow = raw.network?.allow ?? [];
+    if (!Array.isArray(allow) || allow.some(host => typeof host !== "string" || !hostRule(host))) problems.push(label + ".network.allow — узлы поставщика модели с полным доступом, например api.example.com");
+    else engine.network = {allow};
+  }
+  engine.idleSeconds = int(raw.idleSeconds, 1200, 5, 7200, label + ".idleSeconds", problems);
+  if (raw.limits !== undefined) {
+    if (!raw.limits || typeof raw.limits !== "object" || Array.isArray(raw.limits)) problems.push(label + ".limits — пределы запуска (memoryMb, cpuPercent, tasks, diskMb, fileMb)");
+    else engine.limits = Object.fromEntries(Object.entries(raw.limits).filter(([k, v]) => ["memoryMb", "cpuPercent", "tasks", "diskMb", "fileMb", "tmpMb"].includes(k) && Number.isInteger(v) && v > 0));
+  }
+  return engine;
+}
+
 export function normalize(raw, base = process.cwd()) {
   const problems = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ConfigError(["файл настроек должен содержать объект JSON"]);
@@ -122,21 +172,31 @@ export function normalize(raw, base = process.cwd()) {
 
   const engines = raw.engines ?? {};
   for (const [id, value] of Object.entries(engines)) {
-    if (!["codex", "claude", "opencode", "test"].includes(id)) { problems.push("engines." + id + " — неизвестный движок (codex, claude, opencode, test)"); continue; }
+    // A key is a kind or «<kind>-<profile>»: a second engine of the kind (another sign-in, a compatible provider).
+    const key = /^(codex|claude|opencode|test)(?:-([a-z0-9]{1,24}))?$/.exec(id);
+    if (!key) { problems.push("engines." + id + " — неизвестный движок (codex, claude, opencode, test или «<движок>-<профиль>»)"); continue; }
     if (!value || typeof value !== "object" || value.enabled !== true) continue;
-    const engine = {...value};
+    const engine = {...value, kind: key[1]};
+    if (value.mode !== undefined && !["steps", "folder"].includes(value.mode)) problems.push("engines." + id + ".mode — steps (пошаговый) или folder (движок работает в папке)");
+    if (key[2]) { engine.id = id; if (key[1] === "claude" && engine.profile === undefined) engine.profile = key[2]; }
+    if (engine.mode === "folder") {
+      config.engines[id] = folderEngine(id, engine, config, base, problems);
+      continue;
+    }
     if (engine.ssh) engine.ssh = {...engine.ssh, identityFile: expand(engine.ssh.identityFile, base)};
-    if (id === "opencode") {
+    if (key[1] === "opencode") {
       engine.home = expand(engine.home, base) || undefined;
       if (typeof engine.bin === "string" && /[\\/]/.test(engine.bin)) engine.bin = expand(engine.bin, base);
     }
-    if (id === "claude") {
+    if (key[1] === "claude") {
       engine.ownerUserIds = Array.isArray(engine.ownerUserIds) ? engine.ownerUserIds.filter(Number.isSafeInteger) : [];
     }
     if (engine.stepTimeoutSeconds !== undefined) engine.stepTimeoutSeconds = int(engine.stepTimeoutSeconds, undefined, 1, 3600, "engines." + id + ".stepTimeoutSeconds", problems);
     config.engines[id] = engine;
   }
   if (!Object.keys(config.engines).length) problems.push("engines — не включён ни один движок (enabled: true)");
+  const ids = Object.entries(config.engines).map(([id, engine]) => engine.id ?? (engine.kind === "claude" ? "claude-" + engine.profile : id));
+  for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) problems.push("engines — два движка с одним именем профиля «" + id + "»");
   if (problems.length) throw new ConfigError(problems);
   return config;
 }

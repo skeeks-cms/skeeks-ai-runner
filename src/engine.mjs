@@ -17,7 +17,20 @@
  */
 export const ENGINES = ["codex", "claude", "opencode", "test"];
 
+/**
+ * `id` is the key of the engine in the settings: a kind (codex, claude, opencode, test) or «<kind>-<profile>».
+ * `options.mode: "folder"` — the engine's own program works in the chat's folder (src/folder/index.mjs);
+ * otherwise the step adapters below (the fallback, and the only way without working folders).
+ */
 export async function loadEngine(id, options = {}) {
+  const kind = options.kind ?? id;
+  if (options.mode === "folder") return (await import("./folder/index.mjs")).createFolderEngine(kind, options);
+  const engine = await loadStepEngine(kind, options);
+  // A second engine of a kind (a key with a profile) is addressed by its key; Claude names its profile itself.
+  return options.id && kind !== "claude" ? {...engine, id: options.id} : engine;
+}
+
+async function loadStepEngine(id, options) {
   switch (id) {
     case "claude":
       return (await import("./claude-engine.mjs")).createClaudeEngine(options);

@@ -1,0 +1,397 @@
+/**
+ * Scenarios of engines in the folder mode (step З1в-4) without real models and without a CRM: a fake service
+ * (bridge + REST) and a fake model provider in this process, the executor as a child process with working
+ * folders, the launch environment and the test «engine in a folder» (src/folder/test-agent.mjs) — a program
+ * that edits files, runs git and calls the tools of the executor's MCP server as the message tells it.
+ *
+ *   node tests/folder-scenarios.mjs [--mode=none|linux]
+ *
+ * The launch environment: `linux` (the closed one) on Linux, `none` elsewhere. In WSL run it from a copy in
+ * the Linux file system (not /mnt/c). Checks that need the closed environment (the project folder cannot be
+ * changed, git is visible read-only) run only there. Writes "OK: N checks" last; exit 1 on a failure.
+ */
+import http from "node:http";
+import {spawn, spawnSync} from "node:child_process";
+import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync, mkdirSync} from "node:fs";
+import {tmpdir, homedir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {randomBytes} from "node:crypto";
+import {createMcpServer} from "../src/executor/mcp.mjs";
+
+const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
+const BIN = join(PACKAGE, "bin", "skeeks-ai-executor.mjs");
+const MODE = process.argv.find(a => a.startsWith("--mode="))?.slice(7) ?? (process.platform === "linux" ? "linux" : "none");
+const closed = MODE === "linux";
+// The closed environment hides /tmp of the machine from nothing here, but folders must not lie on a tmpfs of another user.
+const dir = mkdtempSync(join(closed ? join(homedir(), "tmp") : tmpdir(), "skeeks-ai-folder-test-"));
+const ROOT = join(dir, "workspaces");
+const KEY = randomBytes(24).toString("hex");
+const TOKEN = randomBytes(24).toString("hex");
+const MODEL_KEY = "sk-real-" + randomBytes(18).toString("hex");
+let checks = 0;
+const ok = (condition, label) => {
+  if (!condition) throw new Error("FAILED: " + label);
+  checks++;
+  console.log("ok " + checks + " — " + label);
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(fn, ms, label) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { const v = await fn(); if (v) return v; await sleep(100); }
+  throw new Error("FAILED (timeout " + ms + " ms): " + label);
+}
+const lease = () => randomBytes(32).toString("base64url");
+
+// ---------- fake service ----------
+const service = {runs: new Map(), rest: [], writes: 0, bridgeDown: false, writeDelay: 0};
+function record(run, message, extra = {}) {
+  const r = {id: run, chat: 2000 + run, lease: null, status: "queued", cancel: false, state: {}, events: [], finish: null, release: null,
+    message, confirmed: null, starts: 0, redelivered: false, index: null, bound: null, notes: [], ...extra};
+  service.runs.set(run, r);
+  return r;
+}
+const fake = http.createServer(async (req, res) => {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  const send = (status, data) => { res.writeHead(status, {"content-type": "application/json"}); res.end(JSON.stringify(data)); };
+  const url = new URL(req.url, "http://fake");
+  if (req.headers.authorization !== "Bearer " + TOKEN) return send(401, {});
+  if (url.pathname === "/ai-chat-store/index") {
+    if (service.bridgeDown) return send(503, {});
+    if (req.headers["x-skeeks-ai-bridge"] !== KEY) return send(403, {});
+    const data = JSON.parse(text);
+    const r = service.runs.get(data.run);
+    if (!r || r.chat !== data.id) return send(404, {});
+    if (r.lease !== data.lease) return send(403, {});
+    if (!["queued", "running"].includes(r.status)) return send(200, {done: true});
+    switch (data.op) {
+      case "agentStart":
+        r.starts++;
+        r.status = "running";
+        return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: null, effort: null,
+          redelivered: r.redelivered, knowledge: {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}});
+      case "get":
+        return send(200, {id: r.chat, site_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
+      case "agentEvent":
+        r.events.push(data.type + ": " + data.text);
+        return send(200, {cancel: r.cancel, notes: r.notes.splice(0)});
+      case "agentHeartbeat":
+        return send(200, {cancel: r.cancel, notes: []});
+      case "agentClaimWrite":
+        if (r.cancel) return send(200, {claimed: false, cancel: true});
+        if (r.state.claimed) return send(200, {claimed: false});
+        r.state.claimed = true;
+        return send(200, {claimed: true});
+      case "agentWriteResult":
+        r.state.outcome = data.outcome;
+        return send(200, r.state);
+      case "agentRelease":
+        r.release = data.checkpoint;
+        r.state.checkpoint = data.checkpoint;
+        r.lease = null;
+        return send(200, {released: true});
+      case "agentFinish":
+        r.finish = data;
+        r.status = data.canceled ? "canceled" : data.failed ? "failed" : "succeeded";
+        return send(200, {done: true});
+      case "workspaceIndex":
+        r.index = data;
+        return send(200, {saved: true});
+      case "bindEngine":
+        r.bound = data.session;
+        return send(200, {ok: true});
+      default:
+        return send(400, {});
+    }
+  }
+  if (url.pathname.startsWith("/cms/rest-api/tools")) {
+    service.rest.push({path: url.pathname, method: req.method, at: Date.now()});
+    if (url.pathname === "/cms/rest-api/tools/index") {
+      return send(200, {success: true, tools: [
+        {name: "cms_task_list", required_scope: "cms.task.read", description: "Список задач"},
+        {name: "cms_task_create", required_scope: "cms.task.write", description: "Создать задачу"}]});
+    }
+    const name = url.pathname.slice("/cms/rest-api/tools/".length);
+    if (req.method === "GET") return send(200, {success: true, tool: {name, inputSchema: {type: "object", properties: {name: {type: "string"}}}}});
+    if (name === "cms_task_create") {
+      service.writes++;
+      if (service.writeDelay) await sleep(service.writeDelay);
+      return send(200, {success: true, data: {id: 77}});
+    }
+    if (name === "cms_ai_current_user_get") return send(200, {success: true, data: {id: 1, name: "Сотрудник"}});
+    return send(200, {success: true, data: {items: [], total: 0}});
+  }
+  send(404, {});
+});
+await new Promise(r => fake.listen(0, "127.0.0.1", r));
+const SERVICE = "http://127.0.0.1:" + fake.address().port;
+
+// ---------- fake model provider (behind the key gateway) ----------
+const provider = {calls: []};
+const providerServer = http.createServer((req, res) => {
+  provider.calls.push({url: req.url, authorization: req.headers.authorization ?? ""});
+  res.writeHead(200, {"content-type": "text/plain"});
+  res.end("pong");
+});
+await new Promise(r => providerServer.listen(0, "127.0.0.1", r));
+
+// ---------- executor process ----------
+const PORT = 19000 + Math.floor(Math.random() * 900);
+const EXEC = "http://127.0.0.1:" + PORT;
+const keyFile = join(dir, "bridge.key"), modelKeyFile = join(dir, "model.key");
+writeFileSync(keyFile, KEY + "\n");
+writeFileSync(modelKeyFile, MODEL_KEY + "\n");
+try { chmodSync(keyFile, 0o600); chmodSync(modelKeyFile, 0o600); } catch {}
+const config = {
+  listen: {host: "127.0.0.1", port: PORT},
+  service: {url: SERVICE, bridgeKeyFile: keyFile},
+  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3},
+  engines: {
+    test: {enabled: true, mode: "folder", network: false, idleSeconds: 60},
+    "test-idle": {enabled: true, mode: "folder", network: false, idleSeconds: 5},
+    "test-gw": {enabled: true, mode: "folder", network: false, auth: {type: "gateway", provider: "fake"}},
+    "test-steps": {enabled: true},
+  },
+  browser: {enabled: false},
+  workspaces: {root: ROOT},
+  sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, gateway: {providers: {fake: {baseUrl: "http://127.0.0.1:" + providerServer.address().port + "/v1", keyFile: modelKeyFile}}},
+    linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}},
+  log: {level: "debug"},
+};
+const configFile = join(dir, "executor.json");
+writeFileSync(configFile, JSON.stringify(config));
+const journal = [];
+let executor;
+async function startExecutor() {
+  executor = spawn(process.execPath, [BIN, "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
+  executor.stdout.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
+  executor.stderr.setEncoding("utf8").on("data", d => journal.push("STDERR " + d));
+  await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 15000, "executor listens");
+}
+const exited = p => new Promise(r => p.exitCode !== null || p.signalCode !== null ? r() : p.once("exit", r));
+async function deliver(r, extra = {}) {
+  r.lease = lease();
+  const response = await fetch(EXEC + "/runs", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + TOKEN, "x-skeeks-ai-bridge": KEY},
+    body: JSON.stringify({version: 1, run: r.id, chat: r.chat, lease: r.lease, project: {kind: "site", id: 6}, workspace: {project: 6, chat: r.chat, mode: "project"},
+      target: {kind: "crm", url: SERVICE}, timeLimitSeconds: 3600, ...extra})});
+  return {status: response.status, body: await response.json()};
+}
+const finished = (r, ms = 20000) => waitFor(() => r.finish, ms, "finish of run " + r.id);
+async function go(run, message, extra = {}, delivery = {}) {
+  const r = record(run, message, extra);
+  const answer = await deliver(r, delivery);
+  if (answer.status !== 202) throw new Error("FAILED: delivery of run " + run + " — " + answer.status + " " + JSON.stringify(answer.body));
+  await finished(r);
+  return r;
+}
+const draft = chat => join(ROOT, "projects", "6", "chats", String(chat), "work");
+const git = (chat, ...args) => spawnSync("git", ["--git-dir=" + join(ROOT, "projects", "6", "chats", String(chat), "git"), ...args], {encoding: "utf8"}).stdout;
+const subjects = chat => git(chat, "log", "--format=%s").trim().split("\n");
+const committed = (chat, rev = "HEAD") => git(chat, "show", "--name-only", "--format=", rev).trim().split("\n");
+
+try {
+  // --- the MCP server by itself: token, protocol ---
+  {
+    const mcp = createMcpServer({tools: [{name: "echo", description: "Эхо", inputSchema: {type: "object"}, call: async args => "эхо " + JSON.stringify(args)},
+      {name: "boom", description: "Ошибка", inputSchema: {type: "object"}, call: async () => { throw new Error("сломано"); }}]});
+    const at = await mcp.service.listen({host: "127.0.0.1", port: 0});
+    const call = (body, token = mcp.token) => fetch("http://127.0.0.1:" + at.port + "/mcp", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + token}, body: JSON.stringify(body)});
+    ok((await call({jsonrpc: "2.0", id: 1, method: "tools/list"}, "wrong")).status === 401, "MCP: without the launch token — 401");
+    const init = await (await call({jsonrpc: "2.0", id: 1, method: "initialize", params: {protocolVersion: "2025-03-26", capabilities: {}, clientInfo: {name: "t", version: "1"}}})).json();
+    ok(init.result.protocolVersion === "2025-03-26" && init.result.capabilities.tools && (await call({jsonrpc: "2.0", method: "notifications/initialized"})).status === 202, "MCP: initialize answers the client's protocol version, a notification gets 202");
+    const list = await (await call({jsonrpc: "2.0", id: 2, method: "tools/list"})).json();
+    const done = await (await call({jsonrpc: "2.0", id: 3, method: "tools/call", params: {name: "echo", arguments: {a: 1}}})).json();
+    const failed = await (await call({jsonrpc: "2.0", id: 4, method: "tools/call", params: {name: "boom", arguments: {}}})).json();
+    ok(list.result.tools.length === 2 && done.result.content[0].text === 'эхо {"a":1}' && failed.result.isError === true && failed.result.content[0].text === "сломано", "MCP: tools/list and tools/call; a tool failure is an error result, not a broken connection");
+    await mcp.service.close();
+  }
+
+  // --- settings ---
+  const check = overrides => {
+    const file = join(dir, "check-" + randomBytes(4).toString("hex") + ".json");
+    writeFileSync(file, JSON.stringify({...config, ...overrides}));
+    return spawnSync(process.execPath, [BIN, "check", "--config", file], {encoding: "utf8"});
+  };
+  const noFolders = check({workspaces: undefined});
+  ok(noFolders.status === 78 && /mode «folder» требует раздел workspaces/.test(noFolders.stderr), "settings: an engine in the folder mode without working folders — exit 78 with the reason");
+  const badAuth = check({engines: {test: {enabled: true, mode: "folder", auth: {type: "gateway", provider: "nobody"}, env: {API_KEY: "x"}}}});
+  ok(badAuth.status === 78 && /auth\.provider/.test(badAuth.stderr) && /ключи и токены не задаются/.test(badAuth.stderr), "settings: an unknown gateway provider and a key in env are refused");
+  const good = check({});
+  ok(good.status === 0 && /Движок test \(в папке\): готов/.test(good.stdout) && /Движок test-gw \(в папке\): готов \(.*ключ через шлюз, поставщик fake/.test(good.stdout)
+    && /Движок test-steps: готов/.test(good.stdout) && !good.stdout.includes(MODEL_KEY), "check: engines in the folder mode and the step fallback listed, keys not printed");
+
+  await startExecutor();
+
+  // --- the engine edits files in its folder; the run's commit has them ---
+  const r1 = await go(1, "Сделай страницу #fwrite=site/index.html:Привет #fread=site/index.html #fproject=.gitignore #mcplist", {chat: 3001});
+  ok(r1.status === "succeeded" && /сессия новая, ход 1/.test(r1.finish.text) && /site\/index\.html=Привет/.test(r1.finish.text), "the engine program ran in the draft and wrote a file by itself (" + MODE + ")");
+  ok(readFileSync(join(draft(3001), "site", "index.html"), "utf8") === "Привет", "the file is in the chat's draft on the machine");
+  ok(subjects(3001)[0].startsWith("Поручение №1 — Сделай страницу") && committed(3001).includes("site/index.html"), "the run's commit of the draft contains the file");
+  ok(r1.index?.scope === "draft" && r1.index.changes.some(c => c.path === "site/index.html" && c.op === "add"), "the service got the changed paths (workspaceIndex), no machine path");
+  ok(r1.events.includes("tool: Правлю файл site/index.html") && r1.events[0] === "thinking: Обдумываю поручение", "the engine's work is shown as progress events");
+  ok(/проект:\.gitignore=\S/.test(r1.finish.text), "the project folder is readable from the engine");
+  ok(["crm_catalog", "crm_schema", "crm_call", "skill_read", "attachment_read", "browser_check", "attach_to_answer", "site_publish", "project_transfer_propose"].every(name => r1.finish.text.includes(name)),
+    "the engine sees the tools of the executor's MCP server");
+  ok(typeof r1.bound === "string" && r1.bound.length === 36 && r1.finish.usage.calls === 1 && r1.finish.usage.model === "test", "the engine session is bound to the chat; usage reported");
+  ok(!existsSync(join(draft(3001), ".git")), "no .git is left in the draft after the run");
+
+  // --- the second run of the chat continues the engine session ---
+  const r2 = await go(2, "Дополни #fappend=site/index.html:! #fread=site/index.html", {chat: 3001});
+  ok(/сессия продолжена, ход 2/.test(r2.finish.text) && /site\/index\.html=Привет!/.test(r2.finish.text), "the second run of the chat continues the engine session from its folder and sees the first run's files");
+  ok(subjects(3001)[0].startsWith("Поручение №2") && subjects(3001)[1].startsWith("Поручение №1"), "one commit per run");
+
+  // --- the project cannot be changed, git is visible read-only (the closed environment) ---
+  if (closed) {
+    const r3 = await go(3, "#fwrite=a.txt:1 #git #fprojectwrite=hack.txt:1", {chat: 3001});
+    ok(/проект:отказ:EROFS/.test(r3.finish.text) && !existsSync(join(ROOT, "projects", "6", "current", "hack.txt")), "the project folder (/project) cannot be changed from the engine");
+    ok(/git:status="\?\? a\.txt";log=есть;commit=отказ/.test(r3.finish.text), "git of the draft is visible read-only: status and log work, a commit does not");
+    ok(spawnSync("git", ["--git-dir=" + join(ROOT, "projects", "6", "repo.git"), "log", "--format=%s", "main"], {encoding: "utf8"}).stdout.trim().split("\n").length === 1, "the project repository has no new commit");
+  } else {
+    const r3 = await go(3, "#fwrite=a.txt:1 #git", {chat: 3001});
+    ok(/commit=отказ/.test(r3.finish.text), "without isolation the draft's git is not given to the engine at all");
+  }
+
+  // --- CRM through the MCP server: reading ---
+  const restBefore = service.rest.length;
+  const r4 = await go(4, 'Задачи #mcp=crm_catalog #mcp=crm_schema:{"name":"cms_task_create"} #mcp=crm_call:{"name":"cms_task_list","arguments":{"limit":5}} #mcp=crm_call:{"name":"nope"} #mcp=skill_read:{"name":"site-content"}', {chat: 3004});
+  ok(/mcp:crm_call=\{"items":\[\],"total":0\}/.test(r4.finish.text) && service.rest.slice(restBefore).some(c => c.path.endsWith("/cms_task_list") && c.method === "POST"), "a CRM read through the MCP tool is a REST call with the employee's access");
+  ok(/mcp:crm_catalog=\{"sections"/.test(r4.finish.text) && /mcp:crm_schema=\{"schema":\{"name":"cms_task_create"/.test(r4.finish.text) && /mcp:crm_call=ошибка:Такой операции нет/.test(r4.finish.text)
+    && /mcp:skill_read=Текст навыка/.test(r4.finish.text), "catalog, schema, an unknown operation and a skill through MCP");
+  ok(r4.events.includes("tool: Смотрю задачи") && r4.finish.usage.tools >= 1, "a CRM call is shown in the progress and counted");
+
+  // --- places to connect later steps answer with a clear refusal ---
+  const r5 = await go(5, '#fwrite=doc.txt:1 #mcp=attach_to_answer:{"path":"doc.txt"} #mcp=site_publish:{"path":"doc.txt"} #mcp=project_transfer_propose:{"files":["doc.txt"]} #mcp=browser_check:{"viewport":"phone","path":"doc.txt"} #mcp=attach_to_answer:{"path":"../x"}', {chat: 3004});
+  ok(/attach_to_answer=ошибка:Приложить файл к ответу пока нельзя/.test(r5.finish.text) && /site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text)
+    && /project_transfer_propose=ошибка:Предложение переноса пока не подключено/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не настроен/.test(r5.finish.text),
+    "attach_to_answer, site_publish, project_transfer_propose and browser_check without a browser — clear refusals");
+  ok(/attach_to_answer=ошибка:Путь не может выходить за пределы папки/.test(r5.finish.text), "a path outside the folder is refused by a tool");
+
+  // --- a write waits for the confirmation and runs once ---
+  const r6 = await go(6, 'Создай задачу #mcp=crm_call:{"name":"cms_task_create","arguments":{"name":"Проверка"}} #mcp=crm_call:{"name":"cms_task_create","arguments":{"name":"Вторая"}}', {chat: 3006});
+  ok(r6.status === "succeeded" && r6.finish.pending?.tool === "cms_task_create" && r6.finish.pending.args.name === "Проверка" && service.writes === 0, "a write through MCP is not executed: it becomes the run's pending confirmation");
+  ok(/НЕ выполнено/.test(r6.finish.text) && /Подтверждения сотрудника уже ждёт/.test(r6.finish.text), "the engine is told to finish; a second write in the same run is refused");
+  const r7 = record(7, r6.message, {chat: 3006, confirmed: r6.finish.pending});
+  service.writeDelay = 2500;
+  await deliver(r7);
+  await waitFor(() => service.writes === 1, 8000, "write reached CRM");
+  executor.kill("SIGKILL");
+  await exited(executor);
+  service.writeDelay = 0;
+  await startExecutor();
+  r7.redelivered = true;
+  await deliver(r7);
+  await finished(r7);
+  ok(service.writes === 1 && r7.status === "failed" && /прервалась во время изменения/.test(r7.finish.text), "crash during a confirmed write: not repeated, the employee is asked to check");
+  const r8 = await go(8, r6.message.replace(/#mcp\S+/g, ""), {chat: 3006, confirmed: r6.finish.pending});
+  ok(service.writes === 2 && r8.status === "succeeded" && /Действие выполнено/.test(r8.finish.text) && /сессия продолжена/.test(r8.finish.text), "a confirmed write runs once (agentClaimWrite) and the engine continues its session with the outcome");
+
+  // --- stop during the engine's work ---
+  const r9 = record(9, "Долгая работа #fwrite=stop.txt:1 #sleep=4 #fwrite=late.txt:1", {chat: 3009});
+  await deliver(r9);
+  await waitFor(() => existsSync(join(draft(3009), "stop.txt")), 8000, "engine started");
+  r9.cancel = true;
+  const cancelAt = Date.now();
+  await finished(r9, 8000);
+  const stopMs = Date.now() - cancelAt;
+  await sleep(4500);
+  ok(r9.status === "canceled" && stopMs < 3500 && !existsSync(join(draft(3009), "late.txt")), "stop during the work: the engine process is killed (" + stopMs + " ms), nothing is written afterwards");
+  ok(subjects(3009)[0].startsWith("Поручение №9 прервано") && committed(3009).includes("stop.txt"), "what the stopped engine did stays in the draft and is committed as interrupted");
+
+  // --- deadline, a silent engine, a refusal, no answer ---
+  const r10 = await go(10, "#fwrite=d.txt:1 #sleep=30", {chat: 3010}, {timeLimitSeconds: 3});
+  ok(r10.status === "failed" && r10.finish.expired === true && /Срок поручения/.test(r10.finish.text) && committed(3010).includes("d.txt"), "deadline: the engine is stopped with a clear message, its files are committed");
+  const r11 = await go(11, "#hang", {chat: 3011, engine: "test-idle"});
+  ok(r11.status === "failed" && /не ответил за 5 с/.test(r11.finish.text), "an engine silent for idleSeconds is stopped with a clear message");
+  const r12 = await go(12, "#refuse", {chat: 3012});
+  const r13 = await go(13, "#silent", {chat: 3012});
+  ok(r12.status === "failed" && /поставщик отказал/.test(r12.finish.text) && r13.status === "failed" && /без ответа/.test(r13.finish.text), "a provider refusal and an engine that ended without an answer finish the run with the reason");
+
+  // --- graceful restart: released, continued with the engine session ---
+  const r14 = record(14, "Две части #fwrite=one.txt:1 #sleep=6 #fwrite=two.txt:2", {chat: 3014});
+  await deliver(r14);
+  await waitFor(() => existsSync(join(draft(3014), "one.txt")), 8000, "engine started");
+  const drain = await fetch(EXEC + "/control/drain", {method: "POST", headers: {"x-skeeks-ai-bridge": KEY}});
+  ok(drain.status === 202, "drain accepted while the engine works");
+  await exited(executor);
+  ok(r14.release?.mode === "folder" && typeof r14.release.session === "string" && !r14.finish && !existsSync(join(draft(3014), "two.txt")) && subjects(3014).length === 1,
+    "graceful restart: the engine is stopped, the run is released with its engine session, nothing is committed");
+  await startExecutor();
+  await deliver(r14);
+  await finished(r14);
+  ok(r14.status === "succeeded" && /сессия продолжена/.test(r14.finish.text) && /продолжено с указания 2/.test(r14.finish.text) && existsSync(join(draft(3014), "two.txt")),
+    "after the restart the run continues from the engine session in its folder, done work is not repeated");
+  ok(subjects(3014).filter(s => s.startsWith("Поручение №14")).length === 1 && committed(3014).includes("one.txt") && committed(3014).includes("two.txt"), "the continued run makes one commit with both parts");
+
+  // --- executor crash during the engine's work ---
+  const r15 = record(15, "После сбоя #fwrite=c1.txt:1 #sleep=3 #fwrite=c2.txt:2", {chat: 3015});
+  await deliver(r15);
+  await waitFor(() => existsSync(join(draft(3015), "c1.txt")), 8000, "engine started");
+  executor.kill("SIGKILL");
+  await exited(executor);
+  await startExecutor();
+  r15.redelivered = true;
+  await deliver(r15);
+  await finished(r15);
+  ok(r15.status === "succeeded" && r15.starts === 2 && existsSync(join(draft(3015), "c2.txt")) && subjects(3015).filter(s => s.startsWith("Поручение №15")).length === 1,
+    "crash during the work: the redelivered run finishes once, one commit");
+
+  // --- lost contact with the service ---
+  const r16 = record(16, 'Без связи #fwrite=l.txt:1 #mcp=crm_call:{"name":"cms_task_list"} #sleep=8 #mcp=crm_call:{"name":"cms_task_list"} #fwrite=after.txt:1', {chat: 3016});
+  await deliver(r16);
+  await waitFor(() => existsSync(join(draft(3016), "l.txt")), 8000, "engine started");
+  await sleep(700);
+  service.bridgeDown = true;
+  const downAt = Date.now();
+  await waitFor(async () => (await (await fetch(EXEC + "/runs/16", {headers: {"x-skeeks-ai-bridge": KEY}})).json()).state === "finished", 9000, "run 16 stops without contact");
+  const lostMs = Date.now() - downAt;
+  await sleep(5500);
+  service.bridgeDown = false;
+  ok(!r16.finish && lostMs < 6000 && service.rest.filter(c => c.at > downAt + 3500).length === 0 && service.writes === 2 && !existsSync(join(draft(3016), "after.txt")),
+    "lost contact: the engine is stopped in " + lostMs + " ms, no REST call and no write after the contact limit, nothing finished blindly");
+  ok(journal.some(l => l.includes('"run":16') && l.includes('"reason":"lost"')), "journal records the lost contact");
+
+  // --- a message sent during the work is the next turn of the same session ---
+  const r17 = record(17, "Работа #fwrite=n.txt:1 #sleep=1", {chat: 3017});
+  r17.notes = ["И добавь второй файл"];
+  await deliver(r17);
+  await finished(r17);
+  ok(r17.status === "succeeded" && /сессия продолжена, ход 2/.test(r17.finish.text) && r17.events.includes("thinking: Учитываю сообщения, присланные во время работы") && r17.finish.usage.calls === 2,
+    "a message the employee sent during the work reaches the engine as the next turn of the same session");
+
+  // --- the model key stays outside the environment (the key gateway) ---
+  const r18 = await go(18, "#envdump=env.json #gateway=fake", {chat: 3018, engine: "test-gw"});
+  const dumped = readFileSync(join(draft(3018), "env.json"), "utf8");
+  ok(/шлюз:200:pong/.test(r18.finish.text) && provider.calls.at(-1)?.authorization === "Bearer " + MODEL_KEY && provider.calls.at(-1).url === "/v1/ping", "through the key gateway the provider gets the real key");
+  ok(!dumped.includes(MODEL_KEY) && !dumped.includes(TOKEN) && !dumped.includes(KEY) && /SKEEKS_AI_MODEL_TOKEN":"skai-run-/.test(dumped),
+    "the engine's environment has the launch token only: no model key, no employee token, no bridge key");
+  ok(!dumped.includes(modelKeyFile.replace(/\\/g, "\\\\")) && (!closed || !dumped.includes(dir)), "the environment does not name the key file" + (closed ? " nor any path of the machine" : ""));
+
+  // --- the step mode stays as the fallback ---
+  const r19 = await go(19, "Пошагово #steps=2 #fwrite=s.txt:1 #read=cms_task_list", {chat: 3019, engine: "test-steps"});
+  ok(r19.status === "succeeded" && /Тестовый ответ: шагов 2\./.test(r19.finish.text) && committed(3019).includes("s.txt"), "the step mode works as the fallback, chosen by the engine's setting");
+
+  // --- nothing is left running; the journal has no secrets ---
+  if (closed) {
+    const units = spawnSync("systemctl", ["--user", "list-units", "--no-legend", "--plain", "skai-run-*"], {encoding: "utf8"}).stdout.trim();
+    ok(units === "", "no launch unit is left running");
+  }
+  const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes(MODEL_KEY) || l.includes("#fwrite") || l.includes("Тестовый ответ") || /skai-(mcp|run)-[A-Za-z0-9_-]{20}/.test(l));
+  ok(journal.length > 20 && leaks.length === 0 && journal.filter(l => !l.startsWith("STDERR")).every(l => JSON.parse(l).level), "journal: no keys, launch tokens or message texts");
+  ok(journal.some(l => l.includes('"engine.started"') && l.includes('"mode":"' + MODE + '"')), "journal names the launch environment of the engine (" + MODE + ")");
+
+  executor.kill("SIGKILL");
+  console.log("OK: " + checks + " checks (" + MODE + ") — MCP server, settings, files and commit, session of the chat, " + (closed ? "read-only project and git, " : "") +
+    "CRM read, refusals of later steps, single confirmed write, stop, deadline, silent engine, graceful restart, crash, lost contact, notes, key gateway, step fallback, journal.");
+} catch (error) {
+  console.log(error.stack || error.message);
+  console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));
+  executor?.kill("SIGKILL");
+  process.exitCode = 1;
+} finally {
+  fake.close();
+  providerServer.close();
+  await sleep(300);
+  try { rmSync(dir, {recursive: true, force: true}); } catch {}
+  setTimeout(() => process.exit(process.exitCode ?? 0), 200);
+}

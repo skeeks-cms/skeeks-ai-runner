@@ -60,6 +60,24 @@ export function validateSpec(spec) {
   if (typeof spec.draftDir !== "string" || !spec.draftDir) bad("не задана папка поручения (draftDir)");
   if (!Number.isSafeInteger(spec.projectId) || spec.projectId < 1) bad("не задан номер проекта (projectId)");
   if (spec.runId !== undefined && !/^[A-Za-z0-9_-]{1,40}$/.test(String(spec.runId))) bad("номер запуска (runId) — латинские буквы, цифры, дефис");
+  if (spec.gitDir !== undefined && spec.gitDir !== null && typeof spec.gitDir !== "string") bad("Git черновика (gitDir) — путь");
+  if (spec.setup !== undefined && typeof spec.setup !== "function") bad("подготовка запуска (setup) — функция");
+  const names = new Set();
+  for (const service of spec.services ?? []) {
+    if (!service || !/^[a-z][a-z0-9]{0,15}$/.test(String(service.name)) || names.has(service.name) || typeof service.listen !== "function") {
+      bad("служба исполнителя для среды (services) — {name, listen(target), close()}");
+    }
+    names.add(service.name);
+  }
+}
+
+/**
+ * Services of the executor that a launch may reach (the MCP server of the run): the environment starts
+ * each on its own socket — a Unix socket mounted into the closed environment, a loopback port without
+ * isolation — and tells the command the address in ctx.services.<name>.url.
+ */
+export async function closeServices(services) {
+  for (const service of services ?? []) { try { await service.close?.(); } catch {} }
 }
 
 /**

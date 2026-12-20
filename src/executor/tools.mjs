@@ -1,0 +1,217 @@
+import http from "node:http";
+import {randomBytes} from "node:crypto";
+import {capturePreview} from "./browser-worker.mjs";
+import {extractFile} from "./attachment.mjs";
+import {cleanPath, resolveInside, openFile} from "./workspace/paths.mjs";
+import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
+
+/**
+ * Tools of the executor's MCP server for an engine that works in its folder (technical project, section 5.2).
+ *
+ * The engine reads and edits files and runs programs by itself; through these tools it reaches what lies
+ * outside its environment. Every CRM call is a REST call with the token of the run's employee, so the
+ * service checks the rights; a write is never executed here — it becomes the run's pending confirmation
+ * (the employee presses the button, a new run claims the write once: agentClaimWrite).
+ *
+ * Tools that rest on steps not done yet answer with a clear refusal and are the places to connect them:
+ * attach_to_answer (attachments outside the database, З1в-5/6), site_publish (the short site key, З6–З7),
+ * project_transfer_propose (the transfer button of the chat window, З1в-5).
+ */
+const TEXT_LIMIT = 30000;
+const SECRET = /password|secret|credential|access_token|refresh_token|check_token|api_key|private_key/i;
+
+function shrink(data, limit = TEXT_LIMIT) {
+  const text = JSON.stringify(data, (key, value) => SECRET.test(key) ? "[скрыто]" : typeof value === "string" && value.length > 6000 ? value.slice(0, 6000) + "…" : value);
+  return text.length > limit ? text.slice(0, limit) + "… (результат обрезан: уточни запрос, возьми меньше записей)" : text;
+}
+
+const object = (properties, required = []) => ({type: "object", additionalProperties: false, properties, required});
+
+export function runTools(s) {
+  const run = s.run;
+  let loaded = null;
+  /** The catalog of REST operations available to the employee, with the executor's own site operations. */
+  const catalog = () => loaded ??= (async () => {
+    const list = (await run.api("/tools/index")).tools;
+    if (list.some(t => t.name === "cms_tree_update")) list.push(styleTool);
+    if (list.some(t => t.name === "cms_tree_list")) list.unshift(templatesTool);
+    return {list, names: new Map(list.map(t => [t.name, t])), groups: catalogGroups(list)};
+  })().catch(error => { loaded = null; throw error; });
+  const isWrite = tool => !tool.required_scope?.endsWith(".read");
+  const own = tool => tool === styleTool || tool === templatesTool;
+  const schemaOf = async tool => own(tool) ? tool : (await run.api("/tools/" + tool.name)).tool;
+  const note = (label, type = "tool") => { s.labels.push(label); run.event(label, type); };
+  const refuse = text => ({text, isError: true});
+  const skills = knowledge(s.knowledge).skills;
+
+  const tools = [
+    {
+      name: "crm_catalog",
+      description: "Каталог операций CRM и сайта, доступных сотруднику. Без параметров — разделы; section — операции раздела; search — поиск по названию и описанию.",
+      inputSchema: object({section: {type: "string"}, search: {type: "string"}}),
+      async call({section, search}) {
+        const {list, groups} = await catalog();
+        const brief = t => ({name: t.name, description: (t.description || "").slice(0, 300), write: isWrite(t) || undefined});
+        if (typeof search === "string" && search.trim()) {
+          const needle = search.trim().toLowerCase();
+          return shrink({operations: list.filter(t => (t.name + " " + (t.description || "")).toLowerCase().includes(needle)).slice(0, 40).map(brief)});
+        }
+        if (typeof section === "string" && section) {
+          const found = groups.get(section);
+          if (!found) return refuse("Такого раздела нет. Разделы: " + [...groups.keys()].join(", "));
+          note("Смотрю раздел «" + groupTitle(section) + "»", "thinking");
+          return shrink({section, title: groupTitle(section), operations: found.map(brief)});
+        }
+        return shrink({sections: [...groups].map(([key, found]) => ({section: key, title: groupTitle(key), operations: found.length})),
+          next: "Вызови crm_catalog с section, затем crm_schema нужной операции и crm_call."});
+      },
+    },
+    {
+      name: "crm_schema",
+      description: "Схема параметров операции CRM по её точному имени из crm_catalog.",
+      inputSchema: object({name: {type: "string"}}, ["name"]),
+      async call({name}) {
+        const tool = (await catalog()).names.get(name);
+        if (!tool) return refuse("Такой операции нет в каталоге. Найди точное имя через crm_catalog.");
+        return shrink({schema: await schemaOf(tool), write: isWrite(tool) || undefined});
+      },
+    },
+    {
+      name: "crm_call",
+      description: "Выполнить операцию CRM или сайта от имени сотрудника. Чтение выполняется сразу. Запись НЕ выполняется: она ставится на подтверждение сотрудником — после такого ответа заверши работу и сообщи, что ждёт подтверждения.",
+      inputSchema: object({name: {type: "string"}, arguments: {type: "object"}}, ["name"]),
+      async call({name, arguments: args = {}}) {
+        const tool = (await catalog()).names.get(name);
+        if (!tool) return refuse("Такой операции нет в каталоге. Найди точное имя через crm_catalog.");
+        if (!args || typeof args !== "object" || Array.isArray(args)) return refuse("arguments — объект параметров операции.");
+        if (tool === templatesTool) {
+          note("Сравниваю шаблоны опубликованных страниц");
+          return shrink(await templateExamples(s, args.parent_id));
+        }
+        if (isWrite(tool)) {
+          // A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once).
+          if (s.pending) return refuse("Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Заверши ответ: второе действие можно предложить после него.");
+          if (tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
+          s.pending = {id: random(), tool: tool.name, args, messageId: s.messageId};
+          note("Готовлю действие на подтверждение: " + tool.name);
+          return "Действие «" + tool.name + "» поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.";
+        }
+        note(stepLabel(tool.name));
+        if (s.usage) s.usage.tools++;
+        try {
+          return shrink((await run.api("/tools/" + tool.name, args)).data);
+        } catch (error) {
+          if (![400, 404, 422].includes(error.status)) throw error;
+          return {text: shrink({error: error.treeMissing ? "Раздел не найден." : error.message, schema: await schemaOf(tool).catch(() => null)}), isError: true};
+        }
+      },
+    },
+    {
+      name: "skill_read",
+      description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения.",
+      inputSchema: object({name: {type: "string"}}, ["name"]),
+      async call({name}) {
+        const skill = skills.get(name) ?? skills.get("skeeks/" + name) ?? skills.get("site/" + name);
+        if (!skill) return refuse("Навык недоступен. Навыки: " + [...skills.keys()].join(", "));
+        note("Применяю навык «" + String(name).replace(/^(skeeks|site)\//, "") + "»");
+        return skill.body;
+      },
+    },
+    {
+      name: "attachment_read",
+      description: "Прочитать файл, приложенный сотрудником к сообщению чата (id из списка вложений поручения): текст документа или изображение.",
+      inputSchema: object({id: {type: "string"}}, ["id"]),
+      async call({id}) {
+        const selected = (s.files ?? []).find(f => String(f.id) === String(id));
+        if (!selected) return refuse("Файл отсутствует в этом чате.");
+        note("Читаю файл «" + selected.name + "»");
+        const parsed = await extractFile(await run.bridge("file", {fileId: selected.id}), s.options.python);
+        return parsed.image ? {text: "Изображение «" + selected.name + "».", image: parsed.image} : shrink({attachment: selected.name, ...parsed});
+      },
+    },
+    {
+      name: "browser_check",
+      description: "Открыть страницу в браузере исполнителя на телефоне или компьютере, проверить текст, нажать кнопку и приложить снимок к ответу. tree_id — раздел сайта (опубликованный или черновик); path — HTML-файл из рабочей папки (только статика: стили, шрифты и картинки из той же папки).",
+      inputSchema: object({tree_id: {type: "integer", minimum: 1}, path: {type: "string"}, viewport: {enum: ["phone", "desktop"]},
+        expected_text: {type: "string", maxLength: 160}, click_button: {type: "string"}, selector: {type: "string"}}, ["viewport"]),
+      async call(args) {
+        if (!s.options.browser) return refuse("Браузер на исполнителе не настроен (раздел browser настроек): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
+        const {path, ...rest} = args;
+        let shot;
+        if (typeof path === "string" && path) {
+          if (args.tree_id !== undefined) return refuse("Укажи одно: tree_id или path.");
+          shot = await folderPage(s, cleanPath(path), rest);
+        } else shot = await previewTree(s, rest);
+        if (!shot.base64) return shrink(shot.evidence);
+        if (s.screenshots.size >= 4 && !s.screenshots.has(shot.name)) return refuse("К одному ответу прикладывается не больше 4 снимков; этот не приложен. Результат проверки: " + shrink(shot.evidence, 6000));
+        s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64});
+        return {text: shrink({attachment: shot.name, ...shot.evidence}), image: shot.base64};
+      },
+    },
+    {
+      name: "attach_to_answer",
+      description: "Приложить файл из рабочей папки к ответу сотруднику.",
+      inputSchema: object({path: {type: "string"}}, ["path"]),
+      async call({path}) {
+        const rel = cleanPath(path);
+        const {stat} = await resolveInside(s.workspace.draftDir, rel, {mustExist: true});
+        if (!stat?.isFile()) return refuse("Это не файл рабочей папки.");
+        // The place to connect: attachments and screenshots outside the service database (steps З1в-5, З1в-6).
+        return refuse("Приложить файл к ответу пока нельзя: хранилище вложений появится на следующем шаге. Файл «" + rel + "» сохранён в черновике чата — назови его путь в ответе, сотрудник увидит его в файлах чата.");
+      },
+    },
+    {
+      name: "site_publish",
+      description: "Отправить файл или страницу из рабочей папки на сайт проекта.",
+      inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, draft: {type: "boolean"}}, ["path"]),
+      // The place to connect: the short key of one site and the target «site» of a run (steps З6–З7).
+      call: async () => refuse("Публикация из рабочей папки на сайт пока не подключена. Изменить страницу можно операциями CRM (crm_call: cms_tree_update и другие) — запись подтвердит сотрудник."),
+    },
+    {
+      name: "project_transfer_propose",
+      description: "Предложить сотруднику перенести готовые файлы из черновика чата в общую папку проекта.",
+      inputSchema: object({files: {type: "array", items: {type: "string"}, maxItems: 200}, note: {type: "string", maxLength: 500}}),
+      // The place to connect: the transfer confirmation of the chat window, whose right the service checks (step З1в-5).
+      call: async () => refuse("Предложение переноса пока не подключено. Перенос в проект делает сотрудник; назови в ответе файлы, которые готовы к переносу."),
+    },
+  ];
+  return tools;
+}
+
+/** Serves the chat's draft read-only on loopback for one capture and opens `rel` in the executor's browser. */
+let pageNumber = 0;
+async function folderPage(s, rel, args) {
+  const root = s.workspace.draftDir;
+  const read = async path => {
+    const {abs} = await resolveInside(root, path, {mustExist: true});
+    const {handle, stat} = await openFile(abs);
+    try {
+      if (stat.size > 20 * 1048576) throw new Error("Файл слишком большой для проверки в браузере.");
+      return await handle.readFile();
+    } finally { await handle.close(); }
+  };
+  const html = (await read(rel)).toString("utf8");
+  const prefix = "/" + randomBytes(12).toString("hex") + "/";
+  const types = {css: "text/css", js: "text/javascript", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
+    gif: "image/gif", ico: "image/x-icon", avif: "image/avif", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf"};
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://draft");
+      if (req.method !== "GET" || !url.pathname.startsWith(prefix)) throw new Error();
+      const path = cleanPath(decodeURIComponent(url.pathname.slice(prefix.length)));
+      const body = await read(path);
+      res.writeHead(200, {"content-type": types[path.split(".").pop().toLowerCase()] ?? "application/octet-stream", "cache-control": "no-store"});
+      res.end(body);
+    } catch { res.writeHead(404); res.end(); }
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    s.run.event("Открываю страницу «" + rel + "» из рабочей папки в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
+    // The capture is named like a section's one: the service accepts only such names until snapshots leave the database.
+    return await capturePreview({...args, tree_id: 900000000 + (++pageNumber)}, html, origin, origin + prefix + rel.split("/").map(encodeURIComponent).join("/"), s.options.browser);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+}

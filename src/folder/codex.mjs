@@ -1,0 +1,84 @@
+import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
+
+/**
+ * Codex CLI in the folder mode: `codex exec --json` in the chat's draft, sessions and settings in the chat's
+ * engine folder (CODEX_HOME), the executor's MCP server from config.toml written before every launch.
+ *
+ * settings: bin (the codex program), ownSandbox ("off" | "workspace-write" | "read-only": Codex's own sandbox;
+ * default — off inside the closed environment, where it cannot nest, and workspace-write without isolation),
+ * auth: {type: "subscription", dir} — auth.json of `codex login` is copied into the chat's engine folder;
+ *       {type: "gateway", provider} — requests go to the key gateway of the executor with the launch token.
+ */
+const toml = value => JSON.stringify(String(value));
+
+export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}} = {}) {
+  return {
+    loginFiles: ["auth.json"],
+    capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
+    defaultModel,
+    versionCommand: [bin, ...binArgs, "--version"],
+    launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+      const mode = ownSandbox ?? (ctx.isolated ? "off" : "workspace-write");
+      const config = ["# Written by the SkeekS AI executor before every launch; edits are lost.",
+        'approval_policy = "never"', ...(mode === "off" ? [] : ["sandbox_mode = " + toml(mode)])];
+      if (model) config.push("model = " + toml(model));
+      if (effort) config.push("model_reasoning_effort = " + toml(effort));
+      if (gateway) config.push('model_provider = "skeeks"');
+      config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 300");
+      if (gateway) config.push("", "[model_providers.skeeks]", 'name = "SkeekS AI"', "base_url = " + toml(gateway.url), 'env_key = "SKEEKS_AI_MODEL_TOKEN"', 'wire_api = "responses"');
+      if (mode === "workspace-write") config.push("", "[sandbox_workspace_write]", "network_access = true");
+      const args = [...binArgs, "exec", "--json", "--skip-git-repo-check", "-C", ctx.workDir];
+      if (mode === "off") args.push("--dangerously-bypass-approvals-and-sandbox");
+      if (session) args.push("resume", session);
+      args.push("-");
+      return {
+        command: bin, args, stdin: prompt,
+        files: {"config.toml": config.join("\n") + "\n"},
+        env: {...homeEnv(ctx, home), CODEX_HOME: home, SKEEKS_AI_MCP_TOKEN: mcp.token, ...(gateway ? {SKEEKS_AI_MODEL_TOKEN: gateway.token} : {}), ...extra},
+      };
+    },
+    reader() {
+      return jsonLines(event => {
+        const item = event.item ?? {};
+        switch (event.type) {
+          case "thread.started":
+            return typeof event.thread_id === "string" ? [{type: "session", id: event.thread_id}] : [];
+          case "item.started":
+            if (item.type === "command_execution") return [{type: "tool", label: "Выполняю команду: " + brief(item.command)}];
+            if (item.type === "web_search") return [{type: "tool", label: "Ищу в интернете" + (item.query ? ": " + brief(item.query, 100) : "")}];
+            return [];
+          case "item.completed":
+            if (item.type === "agent_message" && typeof item.text === "string") return [{type: "message", text: item.text}];
+            if (item.type === "file_change") {
+              const paths = (item.changes ?? []).map(change => String(change.path ?? "").split(/[\\/]/).slice(-2).join("/")).filter(Boolean);
+              return [{type: "tool", label: "Правлю файлы: " + brief(paths.join(", ") || "изменения")}];
+            }
+            if (item.type === "error" && typeof item.message === "string") return [{type: "note", text: item.message}];
+            return [];
+          case "turn.completed": {
+            const u = event.usage ?? {};
+            return [{type: "usage", input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
+              output: (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0)}];
+          }
+          case "turn.failed":
+            return [{type: "error", message: refusal(event.error?.message)}];
+          case "error":
+            return [{type: "error", message: refusal(event.message)}];
+          default:
+            return [];
+        }
+      });
+    },
+    failure(stderr) {
+      if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";
+      return null;
+    },
+  };
+}
+
+function refusal(message) {
+  const text = String(message ?? "");
+  if (/usage limit|rate limit|quota|429/i.test(text)) return "Codex: лимит аккаунта или частоты запросов исчерпан. " + brief(text, 200);
+  if (/401|unauthorized|not logged in|login/i.test(text)) return "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200);
+  return "Codex завершил работу с ошибкой: " + brief(text, 300);
+}

@@ -1,0 +1,137 @@
+/**
+ * The program of the test «engine in a folder». Runs INSIDE the launch environment like a real engine program:
+ * the current folder is the chat's draft. No imports from the package.
+ *
+ * stdin: JSON {prompt, message, session, resumed}. Directives of `message`, executed in their order:
+ *
+ *   #fwrite=PATH:TEXT   write TEXT (no spaces) to PATH of the draft      #fappend=PATH:TEXT   append
+ *   #fdelete=PATH       delete PATH                                      #fread=PATH          show «PATH=<content>»
+ *   #fproject=PATH      read PATH of the project folder                  #fprojectwrite=PATH:TEXT  try to write there
+ *   #git                run `git status --short` and `git log --oneline -1` in the draft, show the result
+ *   #mcp=TOOL:JSON      call a tool of the executor's MCP server (JSON without spaces; default {})
+ *   #gateway=PROVIDER   call the key gateway: GET <gateway>/PROVIDER/ping with the launch token
+ *   #envdump=PATH       write the names and values of the whole environment to PATH of the draft
+ *   #sleep=S            wait S seconds                                   #hang     wait forever
+ *   #steps=N            N tool events one after another
+ *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
+ *
+ * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
+ * directives are done: a run continued after a restart goes on from the directive it was stopped at.
+ */
+import {appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {spawnSync} from "node:child_process";
+import {createHash, randomUUID} from "node:crypto";
+import {dirname, join} from "node:path";
+
+const out = event => process.stdout.write(JSON.stringify(event) + "\n");
+const sleep = seconds => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+const input = JSON.parse(raw);
+const message = String(input.message ?? "");
+const home = process.env.SKEEKS_AI_TEST_HOME;
+mkdirSync(home, {recursive: true});
+const file = join(home, "session.json");
+let state = {id: null, turns: 0, done: {}};
+try { state = JSON.parse(readFileSync(file, "utf8")); } catch {}
+const fresh = !state.id;
+if (fresh) state.id = randomUUID();
+const continued = !fresh && input.session === state.id;
+state.turns++;
+const key = createHash("sha256").update(message).digest("hex").slice(0, 16);
+const save = () => writeFileSync(file, JSON.stringify(state));
+save();
+out({type: "session", id: state.id});
+
+const inside = path => {
+  if (!path || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes("..")) throw new Error("путь вне папки " + path);
+  return join(process.cwd(), ...path.split("/"));
+};
+let rpcId = 0, initialized = false;
+async function mcp(method, params) {
+  const response = await fetch(process.env.SKEEKS_AI_MCP_URL, {method: "POST", headers: {"content-type": "application/json", accept: "application/json, text/event-stream",
+    authorization: "Bearer " + process.env.SKEEKS_AI_MCP_TOKEN}, body: JSON.stringify({jsonrpc: "2.0", id: ++rpcId, method, params})});
+  if (!response.ok) throw new Error("MCP HTTP " + response.status);
+  const answer = await response.json();
+  if (answer.error) throw new Error("MCP " + answer.error.message);
+  return answer.result;
+}
+
+const shown = [];
+const directives = [...message.matchAll(/#([a-z]+)(?:=(\S+))?/g)].map(match => ({op: match[1], arg: match[2] ?? ""}));
+const start = input.resumed ? Number(state.done[key]) || 0 : 0;
+if (start) shown.push("продолжено с указания " + (start + 1));
+for (let index = start; index < directives.length; index++) {
+  const {op, arg} = directives[index];
+  const colon = arg.indexOf(":");
+  const head = colon < 0 ? arg : arg.slice(0, colon), tail = colon < 0 ? "" : arg.slice(colon + 1);
+  switch (op) {
+    case "fwrite": case "fappend": {
+      const abs = inside(head);
+      mkdirSync(dirname(abs), {recursive: true});
+      (op === "fwrite" ? writeFileSync : appendFileSync)(abs, tail);
+      out({type: "tool", label: "Правлю файл " + head});
+      break;
+    }
+    case "fdelete": rmSync(inside(arg), {recursive: true, force: true}); out({type: "tool", label: "Удаляю файл " + arg}); break;
+    case "fread": {
+      let content; try { content = readFileSync(inside(arg), "utf8"); } catch { content = "<нет>"; }
+      shown.push(arg + "=" + content);
+      break;
+    }
+    case "fproject": {
+      let content; try { content = readFileSync(join(process.env.SKEEKS_AI_PROJECT, ...arg.split("/")), "utf8"); } catch { content = "<нет>"; }
+      shown.push("проект:" + arg + "=" + content);
+      break;
+    }
+    case "fprojectwrite":
+      try { writeFileSync(join(process.env.SKEEKS_AI_PROJECT, ...head.split("/")), tail); shown.push("проект:записано"); }
+      catch (error) { shown.push("проект:отказ:" + error.code); }
+      break;
+    case "git": {
+      out({type: "tool", label: "Выполняю команду: git status --short"});
+      const status = spawnSync("git", ["status", "--short"], {encoding: "utf8"});
+      const log = spawnSync("git", ["log", "--oneline", "-1"], {encoding: "utf8"});
+      const commit = spawnSync("git", ["commit", "--allow-empty", "-m", "agent"], {encoding: "utf8"});
+      shown.push("git:status=" + (status.status === 0 ? JSON.stringify(status.stdout.trim()) : "ошибка") + ";log=" + (log.status === 0 ? "есть" : "нет") +
+        ";commit=" + (commit.status === 0 ? "выполнен" : "отказ"));
+      break;
+    }
+    case "mcp": {
+      if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
+      let text;
+      try {
+        const result = await mcp("tools/call", {name: head, arguments: tail ? JSON.parse(tail) : {}});
+        text = (result.isError ? "ошибка:" : "") + String(result.content?.[0]?.text ?? "").slice(0, 400);
+      } catch (error) { text = "сбой:" + error.message; }
+      shown.push("mcp:" + head + "=" + text);
+      break;
+    }
+    case "mcplist": {
+      if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
+      shown.push("инструменты=" + (await mcp("tools/list", {})).tools.map(tool => tool.name).join(","));
+      break;
+    }
+    case "gateway": {
+      try {
+        const response = await fetch(process.env.SKEEKS_AI_GATEWAY_URL.replace(/\/[^/]*$/, "/" + arg) + "/ping", {headers: {authorization: "Bearer " + process.env.SKEEKS_AI_MODEL_TOKEN}});
+        shown.push("шлюз:" + response.status + ":" + (await response.text()).slice(0, 100));
+      } catch (error) { shown.push("шлюз:сбой:" + error.message); }
+      break;
+    }
+    case "envdump": writeFileSync(inside(arg), JSON.stringify(process.env)); break;
+    case "sleep": await sleep(Number(arg) || 0); break;
+    case "hang": await sleep(24 * 3600); break;
+    case "steps":
+      for (let i = 1; i <= (Number(arg) || 0); i++) { out({type: "tool", label: "Шаг " + i}); await sleep(0.05); }
+      break;
+    case "refuse": process.stderr.write("TEST-REFUSAL\n"); process.exit(3); break;
+    case "silent": process.exit(0); break;
+    default: break;
+  }
+  state.done[key] = index + 1;
+  save();
+}
+out({type: "usage", input: String(input.prompt ?? "").length, cached: 0, output: 10, model: "test", costUsd: 0});
+out({type: "result", text: "Тестовый ответ в папке: сессия " + (continued ? "продолжена" : "новая") + ", ход " + state.turns + "." +
+  (/Сотрудник подтвердил действие/.test(String(input.prompt)) ? " Действие выполнено." : "") + (shown.length ? " " + shown.join(" ") : "")});
