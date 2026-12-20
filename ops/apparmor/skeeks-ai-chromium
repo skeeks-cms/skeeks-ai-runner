@@ -1,0 +1,30 @@
+# AppArmor profile for the browser of the SkeekS AI executor (README, «Браузер»): Chromium of Playwright with its
+# own sandbox.
+#
+# Ubuntu 24.04 and newer close unprivileged user namespaces for programs without a profile
+# (kernel.apparmor_restrict_unprivileged_userns=1): chromium.launch({chromiumSandbox: true}) then fails with
+# "No usable sandbox" / "Chromium sandboxing failed" (kernel log: apparmor="DENIED" profile="unprivileged_userns"
+# comm="chrome-headless" capability=21 sys_admin). This profile lets the browser programs of the executor's browser
+# folder create them and confines nothing else — the same form as skeeks-ai-bwrap. The browser is never started
+# without its sandbox instead.
+#
+# The path is the browser folder (PLAYWRIGHT_BROWSERS_PATH of the service) and the program names of Playwright's
+# Chromium builds: the full one (chromium-*/chrome-linux64/chrome) and the headless shell
+# (chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell). The browser folder below is the
+# default one; ops/install.sh --browser writes the profile with the folder it installs into (SKAI_BROWSER_DIR).
+#
+# Install by hand (browser folder /opt/skeeks-ai/engines/playwright/browsers):
+#   install -m 0644 ops/apparmor/skeeks-ai-chromium /etc/apparmor.d/skeeks-ai-chromium
+#   apparmor_parser -r /etc/apparmor.d/skeeks-ai-chromium
+# Another folder: replace /opt/skeeks-ai/engines/playwright/browsers in the profile line before installing.
+# Remove:
+#   apparmor_parser -R /etc/apparmor.d/skeeks-ai-chromium && rm /etc/apparmor.d/skeeks-ai-chromium
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile skeeks-ai-chromium /opt/skeeks-ai/engines/playwright/browsers/chromium{,_headless_shell}-*/chrome-{linux64,headless-shell-linux64}/chrome{,-headless-shell} flags=(unconfined) {
+  userns,
+
+  include if exists <local/skeeks-ai-chromium>
+}

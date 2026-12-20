@@ -235,7 +235,8 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
   run.event("Обдумываю поручение", "thinking");
   const gateway = s.engine.id === "claude-vclaude";
   let catalog = (await run.api("/tools/index")).tools;
-  if (s.options.browser && catalog.some(t => t.name === "cms_tree_get")) catalog.push(previewTool);
+  // A browser whose trial launch failed is not offered to the model (README, «Браузер»).
+  if (s.options.browser && s.options.browser.state?.ok !== false && catalog.some(t => t.name === "cms_tree_get")) catalog.push(previewTool);
   if (catalog.includes(previewTool) && catalog.some(t => t.name === "cms_tree_update")) catalog.push(styleTool);
   if (catalog.some(t => t.name === "cms_tree_list")) catalog.unshift(templatesTool);
   if (gateway) catalog = catalog.filter(t => t.required_scope?.endsWith(".read") || gatewayTreeTools.has(t.name) || t === styleTool);

@@ -5,6 +5,8 @@
 #
 #   bash ops/install.sh --check     what is present and what is missing; changes nothing (any user)
 #   bash ops/install.sh             install or update (root), from the checkout of the program itself
+#   bash ops/install.sh --browser   also the browser of the executor (Playwright Chromium for browser_check);
+#                                   with --check — look at it too
 #
 # Steps (README, «Установка на машину исполнения»):
 #   1. packages: git, python3 with Pillow, bubblewrap, dbus-user-session, restic;
@@ -18,6 +20,10 @@
 #   8. the launch environment: ops/sandbox/install.sh;
 #   9. backups, only when the settings have a «backup» section: ops/systemd/skeeks-ai-backup.service and .timer;
 #  10. the service enabled and (re)started when the settings and the key are in place; then `check` as the service user.
+# Optional (--browser or SKAI_BROWSER=1): Playwright of a pinned version in its own folder owned by root, Chromium and
+# its system libraries, the AppArmor profile ops/apparmor/skeeks-ai-chromium with that folder, the unit's drop-in
+# browser.conf (PLAYWRIGHT_BROWSERS_PATH, memory limits for the service with the browser). Chromium always runs with
+# its sandbox. The «browser» section of the settings is written by a person (the script prints it).
 #
 # Settings (environment variables):
 #   SKAI_EXEC_USER          the service user (its group of the same name)        (skai-exec)
@@ -28,6 +34,9 @@
 #   SKAI_MEMORY_HIGH        MemoryHigh of the service                             (1200M)
 #   SKAI_MEMORY_MAX         MemoryMax of the service                              (1500M)
 #   SKAI_BACKUP_TIMER       auto — the timer when settings have «backup»; no — never   (auto)
+#   SKAI_BROWSER            1 — the same as --browser                                  (0)
+#   SKAI_BROWSER_DIR        Playwright and its browsers                           (/opt/skeeks-ai/engines/playwright)
+#   SKAI_BROWSER_MEMORY_HIGH, SKAI_BROWSER_MEMORY_MAX   the service's limits with the browser  (1200M, 1500M)
 #   SKAI_RUNS_MEMORY_MAX, SKAI_RUNS_CPU_QUOTA, SKAI_RUNS_TASKS_MAX   limits of all launches (ops/sandbox/install.sh)
 # The program folder is the checkout this script lives in (/opt/skeeks-ai-executor in the README).
 set -euo pipefail
@@ -43,9 +52,20 @@ MEMORY_MAX="${SKAI_MEMORY_MAX:-1500M}"
 BACKUP_TIMER="${SKAI_BACKUP_TIMER:-auto}"
 CONFIG="$ETC/executor.json"
 SYSTEMD=/etc/systemd/system
+# The tested version of Playwright (README, «Браузер»): a new one is checked by hand first, then pinned here.
+PLAYWRIGHT_VERSION=1.66.1
+BROWSER="${SKAI_BROWSER:-0}"
+BROWSER_DIR="${SKAI_BROWSER_DIR:-/opt/skeeks-ai/engines/playwright}"
+BROWSER_MEMORY_HIGH="${SKAI_BROWSER_MEMORY_HIGH:-1200M}"
+BROWSER_MEMORY_MAX="${SKAI_BROWSER_MEMORY_MAX:-1500M}"
 CHECK=0
-[ "${1:-}" = "--check" ] && CHECK=1
-[ $# -le 1 ] && { [ $# -eq 0 ] || [ "$CHECK" = 1 ]; } || { echo "Использование: bash ops/install.sh [--check]"; exit 64; }
+for arg in "$@"; do
+  case "$arg" in
+    --check) CHECK=1;;
+    --browser) BROWSER=1;;
+    *) echo "Использование: bash ops/install.sh [--check] [--browser]"; exit 64;;
+  esac
+done
 
 say() { printf '%s\n' "$*"; }
 missing=0; todo=()
@@ -193,6 +213,66 @@ else need "среда запуска: сначала пользователь $E
 say "---"
 [ "$CHECK" = 1 ] || systemctl daemon-reload
 
+# --- browser (optional: --browser) ---
+if [ "$BROWSER" = 1 ]; then
+  say "--- браузер (Playwright $PLAYWRIGHT_VERSION, Chromium с песочницей) ---"
+  # The folder goes into the AppArmor profile as a pattern: plain characters only.
+  case "$BROWSER_DIR" in /*) ;; *) say "SKAI_BROWSER_DIR — абсолютный путь."; exit 1;; esac
+  case "$BROWSER_DIR" in *[!A-Za-z0-9/._-]*) say "SKAI_BROWSER_DIR — только латиница, цифры и / . _ - (путь входит в профиль AppArmor)."; exit 1;; esac
+  BROWSERS="$BROWSER_DIR/browsers"
+  PW="$BROWSER_DIR/node_modules/playwright"
+  pw() { PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" PATH="$NODE_DIR:$PATH" "$NODE" "$PW/cli.js" "$@"; }
+  PW_NEW=0
+  PW_HAVE="$( [ -f "$PW/package.json" ] && "$NODE" -p "require('$PW/package.json').version" 2>/dev/null || true)"
+  if [ "$PW_HAVE" = "$PLAYWRIGHT_VERSION" ]; then have "Playwright $PW_HAVE в $BROWSER_DIR"
+  elif [ "$CHECK" = 1 ]; then need "Playwright $PLAYWRIGHT_VERSION в $BROWSER_DIR${PW_HAVE:+ (сейчас $PW_HAVE)}"
+  else
+    install -d -m 0755 -o root -g root "$BROWSER_DIR"
+    NPM="$NODE_DIR/npm"; [ -x "$NPM" ] || NPM="$(command -v npm || true)"
+    [ -n "$NPM" ] || { say "Нет npm рядом с $NODE."; exit 1; }
+    PATH="$NODE_DIR:$PATH" "$NPM" install --prefix "$BROWSER_DIR" --save-exact --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+    have "Playwright $PLAYWRIGHT_VERSION поставлен в $BROWSER_DIR"; changed=1; PW_NEW=1
+  fi
+  # A new Playwright wants its own Chromium build: installed again after an update (the old build stays until removed).
+  if ls -d "$BROWSERS"/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell >/dev/null 2>&1 && [ "$PW_NEW" = 0 ]; then have "Chromium в $BROWSERS"
+  elif [ "$CHECK" = 1 ]; then need "Chromium и его системные библиотеки (PLAYWRIGHT_BROWSERS_PATH=$BROWSERS playwright install-deps chromium; … install chromium)"
+  else
+    pw install-deps chromium
+    pw install chromium
+    have "Chromium и его системные библиотеки поставлены в $BROWSERS"; changed=1
+  fi
+  # The service only reads the browser folder.
+  if [ "$CHECK" = 0 ]; then chown -R root:root "$BROWSER_DIR"; chmod -R u+rwX,go+rX,go-w "$BROWSER_DIR"; fi
+  RESTRICT=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+  if [ -r "$RESTRICT" ] && [ "$(cat "$RESTRICT")" = "1" ]; then
+    PROFILE_TEXT="$(sed "s#/opt/skeeks-ai/engines/playwright/browsers#$BROWSERS#g" "$APP/ops/apparmor/skeeks-ai-chromium")"
+    if [ -f /etc/apparmor.d/skeeks-ai-chromium ] && [ "$(cat /etc/apparmor.d/skeeks-ai-chromium)" = "$PROFILE_TEXT" ]; then have "профиль AppArmor skeeks-ai-chromium ($BROWSERS)"
+    elif [ "$CHECK" = 1 ]; then need "профиль AppArmor skeeks-ai-chromium для $BROWSERS (ops/apparmor/skeeks-ai-chromium): без него песочница Chromium не запускается"
+    else
+      printf '%s\n' "$PROFILE_TEXT" > /etc/apparmor.d/skeeks-ai-chromium; chmod 0644 /etc/apparmor.d/skeeks-ai-chromium
+      apparmor_parser -r /etc/apparmor.d/skeeks-ai-chromium
+      have "профиль AppArmor skeeks-ai-chromium установлен ($BROWSERS)"; changed=1
+    fi
+  else have "пространства имён пользователя не закрыты AppArmor — профиль браузера не нужен"; fi
+  BROWSER_DROPIN="$SYSTEMD/$UNIT.service.d/browser.conf"
+  BROWSER_CONF="# Written by ops/install.sh --browser: the browser folder of the service and its memory with the browser.
+[Service]
+Environment=PLAYWRIGHT_BROWSERS_PATH=$BROWSERS
+MemoryHigh=$BROWSER_MEMORY_HIGH
+MemoryMax=$BROWSER_MEMORY_MAX"
+  if [ -f "$BROWSER_DROPIN" ] && [ "$(cat "$BROWSER_DROPIN")" = "$BROWSER_CONF" ]; then have "$BROWSER_DROPIN"
+  elif [ "$CHECK" = 1 ]; then need "$BROWSER_DROPIN (PLAYWRIGHT_BROWSERS_PATH, память $BROWSER_MEMORY_HIGH/$BROWSER_MEMORY_MAX)"
+  else
+    install -d -m 0755 "$(dirname "$BROWSER_DROPIN")"
+    printf '%s\n' "$BROWSER_CONF" > "$BROWSER_DROPIN"; chmod 0644 "$BROWSER_DROPIN"
+    systemctl daemon-reload
+    have "$BROWSER_DROPIN записан"; changed=1
+  fi
+  if [ "$(setting browser.playwright)" = "$PW" ] && [ "$(setting browser)" = "yes" ]; then have "в настройках browser.playwright — $PW"
+  else hand "в $CONFIG раздел браузера: \"browser\": {\"enabled\": true, \"playwright\": \"$PW\", \"channel\": \"\"}"; fi
+  say "---"
+fi
+
 # --- 9. backups (only with a «backup» section) ---
 if [ "$(setting backup)" = "yes" ] && [ "$BACKUP_TIMER" != "no" ] && [ "$SETTINGS_READY" = 0 ]; then
   have "копии: раздел backup есть, таймер — после того как настройки заполнены"
@@ -220,7 +300,9 @@ fi
 
 # --- 10. the service and the check ---
 EXEC_UID="$(id -u "$EXEC_USER" 2>/dev/null || echo 0)"
-as_service() { runuser -u "$EXEC_USER" -- env -i PATH="$NODE_DIR:/usr/local/bin:/usr/bin:/bin" HOME="$STATE" XDG_RUNTIME_DIR="/run/user/$EXEC_UID" LANG=C.UTF-8 "$@"; }
+# The service's own environment from the unit's drop-ins (the browser folder): the check sees what the service sees.
+UNIT_ENV=(); for var in $(sed -n 's/^Environment=\(PLAYWRIGHT_BROWSERS_PATH=.*\)$/\1/p' "$SYSTEMD/$UNIT.service.d/"*.conf 2>/dev/null); do UNIT_ENV+=("$var"); done
+as_service() { runuser -u "$EXEC_USER" -- env -i PATH="$NODE_DIR:/usr/local/bin:/usr/bin:/bin" HOME="$STATE" XDG_RUNTIME_DIR="/run/user/$EXEC_UID" LANG=C.UTF-8 "${UNIT_ENV[@]}" "$@"; }
 if [ "$CHECK" = 0 ] && [ "$missing" = 0 ]; then
   systemctl enable "$UNIT" >/dev/null 2>&1
   if [ "$SETTINGS_READY" = 1 ]; then

@@ -11,7 +11,6 @@
  * Exit codes: 0 — ok; 1 — no engine available (check) or a runtime failure; 78 — settings incomplete.
  */
 import {spawnSync} from "node:child_process";
-import {createRequire} from "node:module";
 import {existsSync} from "node:fs";
 import {join} from "node:path";
 import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
@@ -19,6 +18,7 @@ import {createLog} from "../src/executor/log.mjs";
 import {loadEngines, serve} from "../src/executor/executor.mjs";
 import {createSandbox} from "../src/executor/sandbox/index.mjs";
 import {backupProbe, checkBackup, makeBackup} from "../src/executor/backup.mjs";
+import {probeBrowser} from "../src/executor/browser-worker.mjs";
 import {human} from "../src/executor/workspace/storage.mjs";
 
 const command = process.argv[2];
@@ -90,12 +90,10 @@ async function check() {
     available++;
   }
   if (config.browser.enabled) {
-    try {
-      createRequire(import.meta.url).resolve(config.browser.playwright);
-      out("Браузер: Playwright найден (" + config.browser.playwright + ")");
-    } catch {
-      out("Браузер: недоступен — не найден модуль Playwright «" + config.browser.playwright + "»; предпросмотр страниц работать не будет");
-    }
+    // Not «the module is found»: a trial launch of Chromium with its sandbox, like the trial launch of the environment.
+    const browser = await probeBrowser({playwright: config.browser.playwright, channel: config.browser.channel});
+    out("Браузер: " + (browser.ok ? "готов (Chromium " + browser.version + ", пробный запуск с песочницей прошёл)"
+      : "не работает — " + browser.problem + "; служба запустится, browser_check будет отказывать с этой причиной"));
   } else out("Браузер: выключен");
   if (config.workspaces) {
     const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});

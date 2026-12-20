@@ -12,6 +12,40 @@ export const previewTool = {
 };
 
 const viewports={phone:{width:390,height:844},desktop:{width:1440,height:900}};
+
+/**
+ * Why the browser of the executor does not start, in words for a person (check, /health/ready, the tool's refusal).
+ * Chromium always starts with its own sandbox: a launch without it is never offered as a way out.
+ */
+export function browserProblem(error,options={}){
+  const text=String(error?.message ?? error ?? "");
+  const where=process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if(error?.code==="MODULE_NOT_FOUND" && /playwright/i.test(text))
+    return "не найден модуль Playwright «"+(options.playwright || "playwright")+"» (browser.playwright — путь к node_modules/playwright; README, «Браузер»)";
+  if(/Executable doesn't exist|browserType\.launch: .*not found|Looks like Playwright .* was just installed/i.test(text))
+    return "нет программы Chromium "+(where ? "в "+where : "(PLAYWRIGHT_BROWSERS_PATH службы не задан)")+": папка браузеров службы — PLAYWRIGHT_BROWSERS_PATH в дополнении юнита browser.conf, браузер ставится `playwright install chromium` с той же переменной";
+  if(/sandbox|namespace|setuid|clone|Operation not permitted|No usable sandbox/i.test(text))
+    return "песочница Chromium отказала: на Ubuntu 24.04 нужен профиль AppArmor ops/apparmor/skeeks-ai-chromium с путём к программе браузера (ops/install.sh --browser); запуск без песочницы не используется";
+  if(/error while loading shared libraries|Host system is missing dependencies|missing dependencies/i.test(text))
+    return "не хватает системных библиотек Chromium: `playwright install-deps chromium` от root";
+  return "браузер не запускается: "+text.replace(/\s+/g," ").trim().slice(0,300);
+}
+
+/** A trial launch of Chromium with its sandbox and a blank page, then close: {ok, version} or {ok: false, problem}. */
+export async function probeBrowser(options={},timeoutMs=45000){
+  let browser;
+  try{
+    const {chromium}=createRequire(import.meta.url)(options.playwright || "playwright");
+    browser=await chromium.launch({channel:options.channel || undefined,chromiumSandbox:true,timeout:timeoutMs});
+    const page=await browser.newPage();
+    await page.setContent("<p>ok</p>");
+    return {ok:true,version:browser.version()};
+  }catch(error){
+    return {ok:false,problem:browserProblem(error,options)};
+  }finally{
+    await browser?.close().catch(()=>{});
+  }
+}
 /** options: {playwright (module name or path), channel} from the executor configuration (browser). */
 export async function capturePreview({tree_id,viewport,selector,click_button,expected_text},html,origin,pageURL,options={}){
   if(!Number.isSafeInteger(tree_id)||tree_id<1 || !Object.hasOwn(viewports,viewport) ||

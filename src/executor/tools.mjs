@@ -1,6 +1,6 @@
 import http from "node:http";
 import {randomBytes} from "node:crypto";
-import {capturePreview} from "./browser-worker.mjs";
+import {capturePreview, probeBrowser} from "./browser-worker.mjs";
 import {extractFile} from "./attachment.mjs";
 import {attachmentFile} from "./agent.mjs";
 import {cleanPath, resolveInside, openFile} from "./workspace/paths.mjs";
@@ -140,6 +140,8 @@ export function runTools(s) {
         expected_text: {type: "string", maxLength: 160}, click_button: {type: "string"}, selector: {type: "string"}}, ["viewport"]),
       async call(args) {
         if (!s.options.browser) return refuse("Браузер на исполнителе не настроен (раздел browser настроек): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
+        const unavailable = await browserUnavailable(s.options.browser);
+        if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
         const {path, ...rest} = args;
         let shot;
         if (typeof path === "string" && path) {
@@ -197,6 +199,16 @@ export function runTools(s) {
     },
   ];
   return tools;
+}
+
+/**
+ * The reason the executor's browser does not start, or null. A failed trial launch (at the start of the service) is
+ * tried again at most once a minute: a machine fixed meanwhile does not need a restart of the service.
+ */
+export async function browserUnavailable(browser) {
+  if (!browser.state) return null;
+  if (!browser.state.ok && Date.now() - (browser.state.at ?? 0) > 60000) browser.state = {...await probeBrowser(browser), at: Date.now()};
+  return browser.state.ok ? null : browser.state.problem;
 }
 
 /** Serves the chat's draft read-only on loopback for one capture and opens `rel` in the executor's browser. */

@@ -8,7 +8,7 @@
  */
 import http from "node:http";
 import {spawn, spawnSync} from "node:child_process";
-import {mkdtempSync, writeFileSync, chmodSync, rmSync} from "node:fs";
+import {mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -164,9 +164,38 @@ try {
   const good = spawnSync(process.execPath, [BIN, "check", "--config", configFile], {encoding: "utf8"});
   ok(good.status === 0 && /Движок test: готов/.test(good.stdout) && !good.stdout.includes(KEY), "check: valid settings — engines listed, key not printed");
 
+  // --- the browser: a trial launch of Chromium with its sandbox, not «the module is found» (a test double of playwright) ---
+  const FAKE_PW = fileURLToPath(new URL("./fake-playwright", import.meta.url));
+  const launches = join(dir, "playwright-launches.log");
+  const browserFile = join(dir, "browser.json");
+  writeFileSync(browserFile, JSON.stringify({...config, browser: {enabled: true, playwright: FAKE_PW}}));
+  const browserCheck = mode => spawnSync(process.execPath, [BIN, "check", "--config", browserFile], {encoding: "utf8",
+    env: {...process.env, SKEEKS_FAKE_PLAYWRIGHT: mode, SKEEKS_FAKE_PLAYWRIGHT_LOG: launches, PLAYWRIGHT_BROWSERS_PATH: "/opt/browsers"}});
+  ok(/Браузер: готов \(Chromium 999\.0\.0\.0-fake, пробный запуск с песочницей прошёл\)/.test(browserCheck("ok").stdout), "check: the browser is «ready» only after a trial launch of Chromium");
+  const refused = browserCheck("sandbox");
+  ok(/Браузер: не работает — песочница Chromium отказала: .*профиль AppArmor ops\/apparmor\/skeeks-ai-chromium/.test(refused.stdout) && refused.status === 0,
+    "check: a sandbox refused by AppArmor — «not working» with the profile to install; the engines are still available");
+  ok(/Браузер: не работает — нет программы Chromium в \/opt\/browsers: .*PLAYWRIGHT_BROWSERS_PATH/.test(browserCheck("missing").stdout), "check: no browser program — the hint names PLAYWRIGHT_BROWSERS_PATH");
+  ok(/Браузер: не работает — не найден модуль Playwright/.test(spawnSync(process.execPath, [BIN, "check", "--config", (writeFileSync(browserFile, JSON.stringify({...config, browser: {enabled: true, playwright: join(dir, "no-playwright")}})), browserFile)], {encoding: "utf8"}).stdout),
+    "check: no Playwright module — named as such");
+  ok(readFileSync(launches, "utf8").trim().split("\n").every(line => JSON.parse(line).chromiumSandbox === true), "every launch of Chromium asks for its sandbox");
+  {
+    // The service starts with a browser that does not: /health/ready shows why.
+    writeFileSync(browserFile, JSON.stringify({...config, listen: {host: "127.0.0.1", port: PORT + 1}, browser: {enabled: true, playwright: FAKE_PW}}));
+    const other = spawn(process.execPath, [BIN, "serve", "--config", browserFile], {stdio: ["ignore", "pipe", "pipe"], env: {...process.env, SKEEKS_FAKE_PLAYWRIGHT: "sandbox"}});
+    const lines = [];
+    other.stdout.setEncoding("utf8").on("data", d => lines.push(...d.split("\n").filter(Boolean)));
+    try {
+      await waitFor(async () => { try { return (await fetch("http://127.0.0.1:" + (PORT + 1) + "/health/ready")).status === 200; } catch { return false; } }, 8000, "executor with a broken browser listens");
+      const state = await (await fetch("http://127.0.0.1:" + (PORT + 1) + "/health/ready")).json();
+      ok(state.status === "ready" && /^не работает: песочница Chromium отказала/.test(state.browser) && lines.some(l => l.includes('"browser.unavailable"')),
+        "serve: a browser that does not start does not stop the service; /health/ready and the journal say why");
+    } finally { other.kill("SIGKILL"); }
+  }
+
   await startExecutor();
   const ready = await (await fetch(EXEC + "/health/ready")).json();
-  ok(ready.status === "ready" && ready.engines.test === "готов", "health/ready lists the engines");
+  ok(ready.status === "ready" && ready.engines.test === "готов" && ready.browser === "выключен", "health/ready lists the engines and the browser's state");
   ok((await fetch(EXEC + "/runs/1")).status === 403, "run status needs the bridge key");
 
   // --- accepted at once, result by events ---

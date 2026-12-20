@@ -20,6 +20,7 @@ import {randomBytes} from "node:crypto";
 import {createMcpServer} from "../src/executor/mcp.mjs";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
+process.env.SKEEKS_FAKE_PLAYWRIGHT = "sandbox";
 const BIN = join(PACKAGE, "bin", "skeeks-ai-executor.mjs");
 const MODE = process.argv.find(a => a.startsWith("--mode="))?.slice(7) ?? (process.platform === "linux" ? "linux" : "none");
 const closed = MODE === "linux";
@@ -157,7 +158,8 @@ const config = {
     "test-gw": {enabled: true, mode: "folder", network: false, auth: {type: "gateway", provider: "fake"}},
     "test-steps": {enabled: true},
   },
-  browser: {enabled: false},
+  // A browser whose sandbox is refused (a test double of playwright): browser_check refuses with the reason.
+  browser: {enabled: true, playwright: fileURLToPath(new URL("./fake-playwright", import.meta.url))},
   workspaces: {root: ROOT, quota: {diskFullPercent: 100}},
   sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, gateway: {providers: {fake: {baseUrl: "http://127.0.0.1:" + providerServer.address().port + "/v1", keyFile: modelKeyFile}}},
     linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}},
@@ -293,8 +295,8 @@ try {
   ok(r5.finish.transferProposal?.files?.[0] === "doc.txt" && r5.finish.transferProposal.note === "Отчёт_готов" && /project_transfer_propose=Предложение переноса показано сотруднику/.test(r5.finish.text)
     && !existsSync(join(ROOT, "projects", "6", "current", "doc.txt")),
     "project_transfer_propose: the proposal goes with the answer, the project does not change by itself");
-  ok(/site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не настроен/.test(r5.finish.text),
-    "site_publish and browser_check without a browser — clear refusals");
+  ok(/site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не запускается \(песочница Chromium отказала: .*skeeks-ai-chromium/.test(r5.finish.text),
+    "site_publish and browser_check with a browser that does not start — clear refusals with the reason");
   ok(/attach_to_answer=ошибка:Путь не может выходить за пределы папки/.test(r5.finish.text), "a path outside the folder is refused by a tool");
 
   // --- a write waits for the confirmation and runs once ---
