@@ -23,7 +23,7 @@ export function compact(data) {
 }
 
 // Human step labels for the chat: what the agent looks at, not the operation name.
-const subjects = [["cms_ai_project_files", "файлы проекта"], ["cms_ai_current_user", "ваш профиль"], ["cms_content_element", "публикации"],
+const subjects = [["cms_ai_current_user", "ваш профиль"], ["cms_content_element", "публикации"],
   ["cms_crm_history", "историю клиента"], ["cms_crm_client", "обзор клиентов"], ["cms_comm_chat", "чаты"], ["cms_comm_draft", "черновики писем"],
   ["cms_comm", "переписку"], ["cms_tree", "разделы сайта"], ["cms_task", "задачи"], ["cms_company", "компании"], ["cms_lead", "сделки"],
   ["cms_deal", "услуги"], ["cms_project", "проекты"], ["cms_worker", "сотрудников"], ["cms_user", "пользователей"], ["cms_proposal", "предложения"],
@@ -35,6 +35,42 @@ export function stepLabel(name) {
   if (/_stats$|_count$/.test(name)) return "Считаю " + subject;
   if (/_resolve$|_search$|_duplicate_check$/.test(name)) return "Ищу " + subject;
   return "Смотрю " + subject;
+}
+
+/**
+ * An attachment of the chat as {name, base64}: the service answers the bridge operation `file` with the key of
+ * the executor's store (attachments outside its database) or, for an attachment saved before that, with its bytes.
+ */
+export async function attachmentFile(s, id) {
+  const file = await s.run.bridge("file", {fileId: id});
+  if (typeof file.key === "string" && !file.base64) {
+    if (!s.blobs) throw new Error("Хранилище вложений на исполнителе не настроено (раздел workspaces).");
+    return {name: file.name, base64: (await s.blobs.get(s.run.project.id, file.key)).toString("base64")};
+  }
+  return file;
+}
+
+/**
+ * The chat's attachments (the employee's files) as read-only files of the draft, `.attachments/<id>-<name>`:
+ * an engine in the folder mode reads them with its own tools. A file that cannot be fetched is skipped.
+ */
+async function placeAttachments(s, folder) {
+  const wanted = (s.files ?? []).filter(f => f.role !== "assistant");
+  if (!wanted.length) return;
+  const items = [];
+  for (const f of wanted) {
+    try {
+      if (Number(f.size) > s.blobs.maxBytes) continue;
+      const file = await attachmentFile(s, f.id);
+      items.push({id: Number(f.id), name: f.name, content: Buffer.from(file.base64 ?? "", "base64")});
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      s.run.log.warn("attachment.skipped", {run: s.run.id, attachment: f.id, error});
+    }
+  }
+  const placed = await folder.attach(items);
+  const paths = new Map(placed.map(item => [String(item.id), item.path]));
+  for (const f of s.files) if (paths.has(String(f.id))) f.path = paths.get(String(f.id));
 }
 
 /** Rules and skills from the service (agentStart.knowledge): SkeekS ones and the project's. */
@@ -266,7 +302,7 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
       const selected = s.files.find(f => String(f.id) === step.tool);
       if (!selected) { history.push({error: "Файл отсутствует в выбранном чате."}); continue; }
       run.event("Читаю файл «" + selected.name + "»", "tool");
-      const parsed = await extractFile(await run.bridge("file", {fileId: selected.id}), s.options.python);
+      const parsed = await extractFile(await attachmentFile(s, selected.id), s.options.python);
       image = parsed.image;
       history.push({attachment: selected.name, ...(image ? {imageProvided: true} : parsed)});
       continue;
@@ -360,13 +396,7 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
       continue;
     }
     if (gateway) { history.push({tool: tool.name, args, result: gatewayTreeResult(result)}); continue; }
-    if (tool.name === "cms_ai_project_files_read" && result.kind === "project_image") {
-      const parsed = await extractFile(result, s.options.python);
-      image = parsed.image;
-      history.push({tool: tool.name, args, result: image ? {imageProvided: true} : parsed});
-    } else {
-      history.push({tool: tool.name, args, result: compact(result)});
-    }
+    history.push({tool: tool.name, args, result: compact(result)});
   }
   await run.boundary(maxSteps);
   run.event("Подвожу итог", "thinking");
@@ -392,7 +422,7 @@ function doneSummary(s) {
  * One run, from agentStart to agentFinish (or agentRelease). `engines` resolves the chat's engine profile.
  */
 export async function work(run, {engines, options, workspaces = null}) {
-  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null};
+  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, blobs: workspaces?.blobs ?? null};
   const job = await run.bridge("agentStart", {});
   if (job.done) return {done: true};
   run.markStarted();
@@ -421,6 +451,8 @@ export async function work(run, {engines, options, workspaces = null}) {
     }
     s.workspace = folder.descriptor;
     run.workspace = folder.descriptor;
+    try { await placeAttachments(s, folder); }
+    catch (error) { if (error instanceof Stop) { folder.release(); throw error; } run.log.warn("attachments.failed", {run: run.id, error}); }
   }
   try {
     return await steps(s, run, job, options, folder);
@@ -488,6 +520,16 @@ async function steps(s, run, job, options, folder) {
       run.log.warn("workspace.commit.failed", {run: run.id, chat: run.chat, error});
     }
   }
-  return run.finish({...result, text, pending: result.canceled || result.failed ? null : s.pending, record: s.record,
-    usage: s.usage ?? null, screenshots: [...s.screenshots.values()]});
+  // Screenshots and files attached to the answer go to the executor's store; the service gets their keys only.
+  let attachments = [], screenshots = [...s.screenshots.values()];
+  if (s.blobs) {
+    try {
+      for (const shot of screenshots) attachments.push({name: shot.name, kind: "screenshot", ...await s.blobs.put(run.project.id, Buffer.from(shot.base64, "base64"))});
+      screenshots = [];
+    } catch (error) { run.log.warn("screenshots.store", {run: run.id, error}); attachments = []; }
+    attachments.push(...s.attachments.map(({path, ...item}) => item));
+  }
+  const ok = !(result.canceled || result.failed);
+  return run.finish({...result, text, pending: ok ? s.pending : null, record: s.record,
+    usage: s.usage ?? null, screenshots, attachments, transferProposal: ok ? s.transferProposal : null});
 }

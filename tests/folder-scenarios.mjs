@@ -261,10 +261,17 @@ try {
   ok(r4.events.includes("tool: Смотрю задачи") && r4.finish.usage.tools >= 1, "a CRM call is shown in the progress and counted");
 
   // --- places to connect later steps answer with a clear refusal ---
-  const r5 = await go(5, '#fwrite=doc.txt:1 #mcp=attach_to_answer:{"path":"doc.txt"} #mcp=site_publish:{"path":"doc.txt"} #mcp=project_transfer_propose:{"files":["doc.txt"]} #mcp=browser_check:{"viewport":"phone","path":"doc.txt"} #mcp=attach_to_answer:{"path":"../x"}', {chat: 3004});
-  ok(/attach_to_answer=ошибка:Приложить файл к ответу пока нельзя/.test(r5.finish.text) && /site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text)
-    && /project_transfer_propose=ошибка:Предложение переноса пока не подключено/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не настроен/.test(r5.finish.text),
-    "attach_to_answer, site_publish, project_transfer_propose and browser_check without a browser — clear refusals");
+  const r5 = await go(5, '#fwrite=doc.txt:Отчёт_готов #mcp=attach_to_answer:{"path":"doc.txt"} #mcp=site_publish:{"path":"doc.txt"} #mcp=project_transfer_propose:{"files":["doc.txt"],"note":"Отчёт_готов"} #mcp=browser_check:{"viewport":"phone","path":"doc.txt"} #mcp=attach_to_answer:{"path":"../x"}', {chat: 3004});
+  const attached = r5.finish.attachments ?? [];
+  const blob = attached[0] ? await fetch(EXEC + "/store/6/" + attached[0].sha256, {headers: {"x-skeeks-ai-bridge": KEY}}) : null;
+  ok(/attach_to_answer=Файл «doc.txt» приложен к ответу/.test(r5.finish.text) && attached.length === 1 && attached[0].name === "doc.txt" && attached[0].kind === "file"
+    && attached[0].key === "6/" + attached[0].sha256 && attached[0].path === undefined && blob?.ok && (await blob.text()) === "Отчёт_готов",
+    "attach_to_answer: the draft's file goes to the executor's store, the answer carries its key (no path), the store gives the same bytes");
+  ok(r5.finish.transferProposal?.files?.[0] === "doc.txt" && r5.finish.transferProposal.note === "Отчёт_готов" && /project_transfer_propose=Предложение переноса показано сотруднику/.test(r5.finish.text)
+    && !existsSync(join(ROOT, "projects", "6", "current", "doc.txt")),
+    "project_transfer_propose: the proposal goes with the answer, the project does not change by itself");
+  ok(/site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не настроен/.test(r5.finish.text),
+    "site_publish and browser_check without a browser — clear refusals");
   ok(/attach_to_answer=ошибка:Путь не может выходить за пределы папки/.test(r5.finish.text), "a path outside the folder is refused by a tool");
 
   // --- a write waits for the confirmation and runs once ---

@@ -3,6 +3,7 @@ import {join, resolve} from "node:path";
 import {randomBytes} from "node:crypto";
 import {createGit, zsplit} from "./git.mjs";
 import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, findLinks} from "./paths.mjs";
+import {Blobs} from "./blobs.mjs";
 
 /**
  * Working folders of projects and chats (технический проект ai-workspaces.md, раздел 2).
@@ -14,6 +15,10 @@ import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, fin
  *   <root>/projects/<project>/chats/<chat>/engine/ service folder of the chat's engine (sessions, settings)
  *   <root>/projects/<project>/tmp/                uploads before they are moved in place
  *   <root>/chats/<chat>.json                      which project the chat belongs to
+ *   <root>/store/<project>/…                      attachments and screenshots by content (blobs.mjs)
+ *
+ * Attachments of the chat's messages are put into the draft as `.attachments/<id>-<name>` before a run; that
+ * folder is never committed, listed, archived or transferred.
  *
  * Only this executor process works under the root. Operations of one project that change repo.git run one
  * after another (lock "p<project>"), operations of one chat's draft too (lock "c<chat>"); a run holds its
@@ -24,6 +29,11 @@ import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, fin
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MB = 1024 * 1024;
 export const DEFAULT_GITIGNORE = ["node_modules/", "dist/", ".cache/", "*.log", ".attachments/"];
+/** The folder of the chat's attachments inside a draft: excluded from commits even without .gitignore. */
+export const ATTACHMENTS = ".attachments";
+const RESOLUTIONS = {transfer: ["mine", "project"], refresh: ["mine", "project", "agent"]};
+/** An attachment name for the draft: no path separators nor characters Windows cannot store. */
+const fileName = name => String(name ?? "").replace(/[<>:"|?*\\/\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/, "").slice(0, 120) || "file";
 
 /** Settings section `workspaces`; null when absent or disabled (runs then work without a folder). */
 export function normalizeWorkspaces(raw, expand, problems) {
@@ -41,7 +51,8 @@ export function normalizeWorkspaces(raw, expand, problems) {
     : Array.isArray(raw.gitignore) && raw.gitignore.every(l => typeof l === "string" && !/[\r\n]/.test(l)) ? raw.gitignore
     : (problems.push("workspaces.gitignore — список строк .gitignore нового проекта"), DEFAULT_GITIGNORE);
   return {root, git: typeof raw.git === "string" && raw.git ? raw.git : "git",
-    maxFileBytes: size(raw.maxFileMb, 50 * MB, "workspaces.maxFileMb"), maxArchiveBytes: size(raw.maxArchiveMb, 200 * MB, "workspaces.maxArchiveMb"), gitignore};
+    maxFileBytes: size(raw.maxFileMb, 50 * MB, "workspaces.maxFileMb"), maxArchiveBytes: size(raw.maxArchiveMb, 200 * MB, "workspaces.maxArchiveMb"),
+    maxAttachmentBytes: size(raw.maxAttachmentMb, 25 * MB, "workspaces.maxAttachmentMb"), gitignore};
 }
 
 const id = (value, label) => {
@@ -67,11 +78,13 @@ export class Workspaces {
     this.log = log;
     this.locks = new Map();
     this.gates = new Map();
+    this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB);
   }
 
   async init() {
     await fs.mkdir(join(this.root, "projects"), {recursive: true, mode: 0o700});
     await fs.mkdir(join(this.root, "chats"), {recursive: true, mode: 0o700});
+    await fs.mkdir(join(this.root, "store"), {recursive: true, mode: 0o700});
     const home = join(this.root, ".executor");
     await fs.mkdir(home, {recursive: true, mode: 0o700});
     this.g = createGit({bin: this.config.git, home});
@@ -207,6 +220,16 @@ export class Workspaces {
     return zsplit((await this.git(repo, ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from ?? EMPTY_TREE, to])).stdout);
   }
 
+  /**
+   * Divergence: paths changed since `base` on both sides whose contents differ now. The same change made
+   * on both sides (a file transferred selectively earlier) is not a divergence.
+   */
+  async overlap(repo, base, a, b, paths) {
+    const theirs = new Set(await this.names(repo, base, b));
+    const differ = new Set(await this.names(repo, a, b));
+    return (paths ?? await this.names(repo, base, a)).filter(path => theirs.has(path) && differ.has(path));
+  }
+
   /** Changes between two commits or trees: [{path, op: add|modify|delete, size, sha, kind}]. */
   async changes(repo, from, to) {
     const parts = zsplit((await this.git(repo, ["diff-tree", "-r", "-z", "--no-renames", from ?? EMPTY_TREE, to])).stdout);
@@ -323,6 +346,13 @@ export class Workspaces {
       this.log?.info("workspace.chat.created", {project, chat});
     }
     await fs.mkdir(p.engine, {recursive: true, mode: 0o700});
+    // The attachments folder is excluded by the draft's own git, whatever the project's .gitignore says.
+    const exclude = join(p.draftGit, "info", "exclude");
+    const rules = await fs.readFile(exclude, "utf8").catch(() => "");
+    if (!rules.split(/\r?\n/).includes("/" + ATTACHMENTS + "/")) {
+      await fs.mkdir(join(p.draftGit, "info"), {recursive: true, mode: 0o700});
+      await fs.writeFile(exclude, rules + (rules && !rules.endsWith("\n") ? "\n" : "") + "/" + ATTACHMENTS + "/\n");
+    }
     if (!owner) await fs.writeFile(join(this.root, "chats", chat + ".json"), JSON.stringify({project}));
     return p;
   }
@@ -348,8 +378,7 @@ export class Workspaces {
     const base = await this.mergeBase(p.d, head, main);
     const mine = await this.names(p.d, base, head);
     const theirs = await this.names(p.d, base, main);
-    const set = new Set(theirs);
-    const diverged = mine.filter(path => set.has(path));
+    const diverged = await this.overlap(p.d, base, head, main, mine);
     const differing = head === main ? 0 : (await this.names(p.d, main, head)).length;
     return {head, base, main, changed: differing, ahead: mine.length, behind: theirs.length, diverged, state: diverged.length ? "diverged" : "active"};
   }
@@ -411,6 +440,29 @@ export class Workspaces {
         },
         /** The run stops without finishing here (graceful restart, a newer delivery): nothing is committed. */
         release: close,
+        /**
+         * Puts the chat's attachments into the draft as `.attachments/<id>-<name>` (read-only files, never
+         * committed): [{id, name, content: Buffer}] → their relative paths. A file already there is kept.
+         */
+        attach: async items => this.lock("c" + chat, async () => {
+          const dir = join(p.draft, ATTACHMENTS);
+          const st = await fs.lstat(dir).catch(() => null);
+          // A link or a file an agent put in place of the folder is never followed.
+          if (st && (st.isSymbolicLink() || !st.isDirectory())) await fs.rm(dir, {force: true}).catch(() => fs.rmdir(dir));
+          await fs.mkdir(dir, {recursive: true, mode: 0o700});
+          const placed = [];
+          for (const item of items) {
+            const name = id(item.id, "вложения") + "-" + fileName(item.name);
+            const target = join(dir, name);
+            const was = await fs.lstat(target).catch(() => null);
+            if (!was || !was.isFile() || was.size !== item.content.length) {
+              if (was) await fs.rm(target, {force: true, recursive: true});
+              await fs.writeFile(target, item.content, {flag: "wx", mode: 0o444});
+            }
+            placed.push({id: item.id, name: item.name, path: ATTACHMENTS + "/" + name});
+          }
+          return placed;
+        }),
       };
     } catch (error) {
       this.leave(chat, gate);
@@ -428,14 +480,36 @@ export class Workspaces {
     });
   }
 
+  /** A resolution for every file and per file: {resolution?, resolutions?: {path: …}} → path => choice|undefined. */
+  choices(kind, resolution, resolutions) {
+    const allowed = RESOLUTIONS[kind];
+    if (resolution !== undefined && resolution !== null && !allowed.includes(resolution)) throw new WorkspaceError(400, "Неизвестный способ разрешения расхождения.");
+    const map = new Map();
+    if (resolutions !== undefined && resolutions !== null) {
+      if (typeof resolutions !== "object" || Array.isArray(resolutions) || Object.keys(resolutions).length > 500) throw new WorkspaceError(400, "Решения по файлам — объект «путь: способ».");
+      for (const [path, value] of Object.entries(resolutions)) {
+        if (!allowed.includes(value)) throw new WorkspaceError(400, "Неизвестный способ разрешения расхождения для «" + path.slice(0, 80) + "».");
+        map.set(cleanPath(path), value);
+      }
+    }
+    return path => map.get(path) ?? resolution ?? undefined;
+  }
+
   /**
    * Draft → project. Fast-forward when the project did not move; a merge when other files changed;
-   * «diverged» with the list of files when the same file changed on both sides — unless `resolution`
-   * says what to keep for them: "mine" (the draft's version) or "project" (the project's version).
+   * «diverged» with the list of files when the same file changed on both sides with different contents —
+   * unless a resolution says what to keep for each of them: "mine" (the draft's version) or "project"
+   * (the project's version), for all (`resolution`) or per file (`resolutions`).
+   * `files` — only these changed files of the draft go to the project (a commit on top of main); the
+   * rest stay in the draft. The answer carries the draft's state after the transfer (`draft`).
    */
-  async transfer(project, chat, {user, resolution} = {}) {
+  async transfer(project, chat, {user, resolution, resolutions, files} = {}) {
     project = id(project, "проекта"); chat = id(chat, "чата");
-    if (resolution !== undefined && resolution !== null && !["mine", "project"].includes(resolution)) throw new WorkspaceError(400, "Неизвестный способ разрешения расхождения.");
+    const choice = this.choices("transfer", resolution, resolutions);
+    if (files !== undefined && files !== null) {
+      if (!Array.isArray(files) || !files.length || files.length > 500) throw new WorkspaceError(400, "Список файлов для переноса — от 1 до 500 путей.");
+      files = [...new Set(files.map(f => cleanPath(f)))];
+    } else files = null;
     await this.knownChat(project, chat);
     const gate = await this.enterNow(chat, "transfer");
     try {
@@ -450,22 +524,43 @@ export class Workspaces {
         const main = await this.rev(p.bare, "refs/heads/main");
         const head = await this.rev(p.bare, "refs/heads/chat/" + chat);
         const base = await this.mergeBase(p.bare, main, head);
-        if (head === base) return {state: "nothing", main};
-        const mine = await this.changes(p.bare, base, head);
-        const tooBig = mine.filter(c => c.size > this.config.maxFileBytes).map(c => c.path);
-        if (tooBig.length) throw new WorkspaceError(413, "Файл слишком большой для проекта, скачайте его или уменьшите: " + tooBig.slice(0, 5).join(", "), {files: tooBig});
-        const theirs = new Set(await this.names(p.bare, base, main));
-        const overlap = mine.map(c => c.path).filter(path => theirs.has(path));
-        if (overlap.length && !resolution) {
-          return {state: "diverged", main, head, base, files: await this.describe(p.bare, base, main, overlap)};
+        const draftState = () => this.lock("c" + chat, () => this.summary(p));
+        if (head === base) return {state: "nothing", main, draft: await draftState()};
+        const all = await this.changes(p.bare, base, head);
+        // What the draft changed but the project already has the same way is not transferred again.
+        const differ = new Set(await this.names(p.bare, main, head));
+        const mine = all.filter(c => differ.has(c.path));
+        if (files) {
+          const known = new Set(all.map(c => c.path));
+          const unknown = files.filter(f => !known.has(f));
+          if (unknown.length) throw new WorkspaceError(400, "Эти файлы не менялись в черновике: " + unknown.slice(0, 5).join(", "), {files: unknown});
         }
+        const selected = files ? mine.filter(c => files.includes(c.path)) : mine;
+        if (!selected.length) return {state: "nothing", main, draft: await draftState()};
+        const tooBig = selected.filter(c => c.size > this.config.maxFileBytes).map(c => c.path);
+        if (tooBig.length) throw new WorkspaceError(413, "Файл слишком большой для проекта, скачайте его или уменьшите: " + tooBig.slice(0, 5).join(", "), {files: tooBig});
+        const overlap = await this.overlap(p.bare, base, head, main, selected.map(c => c.path));
+        const unresolved = overlap.filter(path => !choice(path));
+        if (unresolved.length) {
+          return {state: "diverged", main, head, base, files: await this.describe(p.bare, base, main, overlap), unresolved};
+        }
+        // A part of the draft: those files only, on top of the project; the draft keeps the rest (and its base).
+        const partial = selected.length < mine.length;
         let fastForward = false;
-        if (main === base) {
+        if (partial) {
+          for (const c of selected) {
+            if (overlap.includes(c.path) && choice(c.path) === "project") continue;
+            await this.take(p.main, head, c.path);
+          }
+          const staged = await this.git(p.main, ["diff", "--cached", "--quiet"], {ok: [0, 1]});
+          if (staged.code === 0) return {state: "nothing", main, draft: await draftState()};
+          await this.git(p.main, ["commit", "-q", "--no-verify", "-F", "-"], {input: message("Перенос из чата №" + chat + " (выбранные файлы)", {chat}), author: author(user) ?? undefined});
+        } else if (main === base) {
           await this.git(p.bare, ["update-ref", "refs/heads/main", head, main]);
           fastForward = true;
         } else {
           await this.git(p.main, ["merge", "-q", "--no-ff", "--no-commit", "-s", "ort", "-X", "no-renames", "refs/heads/chat/" + chat], {ok: [0, 1]});
-          for (const path of overlap) await this.take(p.main, resolution === "mine" ? head : main, path);
+          for (const path of overlap) await this.take(p.main, choice(path) === "mine" ? head : main, path);
           await this.git(p.main, ["add", "-A"]);
           const unmerged = zsplit((await this.git(p.main, ["diff", "--name-only", "-z", "--diff-filter=U"])).stdout);
           if (unmerged.length) {
@@ -476,15 +571,18 @@ export class Workspaces {
         }
         await this.git(p.main, ["reset", "-q", "--hard", "refs/heads/main"]);
         const after = await this.rev(p.bare, "refs/heads/main");
-        // The draft continues from the project: everything it had is in main now.
-        await this.lock("c" + chat, async () => {
-          await this.fetchMain(p);
-          await this.removeLinks(p.draft);
-          await this.git(p.d, ["merge", "-q", "--ff-only", "refs/remotes/origin/main"]);
-        });
+        // The whole draft is in main now: the draft continues from the project.
+        if (!partial) {
+          await this.lock("c" + chat, async () => {
+            await this.fetchMain(p);
+            await this.removeLinks(p.draft);
+            await this.git(p.d, ["merge", "-q", "--ff-only", "refs/remotes/origin/main"]);
+          });
+        }
         const changes = await this.changes(p.bare, main, after);
-        this.log?.info("workspace.transferred", {project, chat, files: changes.length, fastForward, resolution: resolution ?? undefined});
-        return {state: "transferred", fastForward, previous: main, main: after, changes, ...(overlap.length ? {resolved: {resolution, files: overlap}} : {})};
+        this.log?.info("workspace.transferred", {project, chat, files: changes.length, fastForward, partial: partial || undefined, resolved: overlap.length || undefined});
+        return {state: "transferred", fastForward, partial, previous: main, main: after, changes, draft: await draftState(),
+          ...(overlap.length ? {resolved: Object.fromEntries(overlap.map(path => [path, choice(path)]))} : {})};
       });
     } finally {
       this.leave(chat, gate);
@@ -496,9 +594,9 @@ export class Workspaces {
    * when the same file changed on both sides, unless `resolution`: "mine" (keep the draft's version),
    * "project" (take the project's version) or "agent" (keep both with conflict marks for the agent to settle).
    */
-  async refresh(project, chat, {user, resolution} = {}) {
+  async refresh(project, chat, {user, resolution, resolutions} = {}) {
     project = id(project, "проекта"); chat = id(chat, "чата");
-    if (resolution !== undefined && resolution !== null && !["mine", "project", "agent"].includes(resolution)) throw new WorkspaceError(400, "Неизвестный способ разрешения расхождения.");
+    const choice = this.choices("refresh", resolution, resolutions);
     const p = await this.knownChat(project, chat);
     const gate = await this.enterNow(chat, "refresh");
     try {
@@ -508,25 +606,26 @@ export class Workspaces {
         const main = await this.fetchMain(p);
         const head = await this.rev(p.d, "HEAD");
         const base = await this.mergeBase(p.d, head, main);
-        if (main === base) return {state: "current", head, main};
+        if (main === base) return {state: "current", head, main, draft: await this.summary(p)};
         if (head === base) {
           await this.removeLinks(p.draft);
           await this.git(p.d, ["merge", "-q", "--ff-only", "refs/remotes/origin/main"]);
-          return {state: "updated", fastForward: true, head: main, main, changes: await this.changes(p.d, head, main)};
+          return {state: "updated", fastForward: true, head: main, main, changes: await this.changes(p.d, head, main), draft: await this.summary(p)};
         }
-        const theirs = new Set(await this.names(p.d, base, main));
-        const overlap = (await this.names(p.d, base, head)).filter(path => theirs.has(path));
-        if (overlap.length && !resolution) return {state: "diverged", head, main, base, files: await this.describe(p.d, base, main, overlap)};
+        const overlap = await this.overlap(p.d, base, head, main);
+        const unresolved = overlap.filter(path => !choice(path));
+        if (unresolved.length) return {state: "diverged", head, main, base, files: await this.describe(p.d, base, main, overlap), unresolved};
         await this.removeLinks(p.draft);
         await this.git(p.d, ["merge", "-q", "--no-ff", "--no-commit", "-s", "ort", "-X", "no-renames", "refs/remotes/origin/main"], {ok: [0, 1]});
-        if (resolution !== "agent") for (const path of overlap) await this.take(p.d, resolution === "mine" ? head : main, path);
+        for (const path of overlap) if (choice(path) !== "agent") await this.take(p.d, choice(path) === "mine" ? head : main, path);
         await this.git(p.d, ["add", "-A"]);
-        const subject = "Обновление из проекта" + (resolution === "agent" && overlap.length ? " — совместить поручено агенту" : "");
+        const agent = overlap.some(path => choice(path) === "agent");
+        const subject = "Обновление из проекта" + (agent ? " — совместить поручено агенту" : "");
         await this.git(p.d, ["commit", "-q", "--no-verify", "-F", "-"], {input: message(subject, {chat}), author: author(user) ?? undefined});
         const after = await this.rev(p.d, "HEAD");
-        this.log?.info("workspace.refreshed", {project, chat, resolution: resolution ?? undefined, conflicts: overlap.length || undefined});
-        return {state: "merged", head: after, main, changes: await this.changes(p.d, head, after),
-          ...(overlap.length ? {resolved: {resolution, files: overlap}} : {})};
+        this.log?.info("workspace.refreshed", {project, chat, conflicts: overlap.length || undefined, agent: agent || undefined});
+        return {state: "merged", head: after, main, changes: await this.changes(p.d, head, after), draft: await this.summary(p),
+          ...(overlap.length ? {resolved: Object.fromEntries(overlap.map(path => [path, choice(path)]))} : {})};
       });
     } finally {
       this.leave(chat, gate);
@@ -546,14 +645,17 @@ export class Workspaces {
       const base = await this.mergeBase(p.d, head, main);
       const files = await this.changes(p.d, base, tree);
       const projectChanged = await this.names(p.d, base, main);
-      const set = new Set(projectChanged);
+      // Files whose draft version equals the project's (already transferred) are not changes to offer.
+      const differ = new Set(await this.names(p.d, main, tree));
+      for (const f of files) f.same = !differ.has(f.path) || undefined;
       const result = {head, base, main, uncommitted: tree !== (await this.git(p.d, ["rev-parse", "HEAD^{tree}"])).text.trim(),
-        files, projectChanged, diverged: files.map(f => f.path).filter(f => set.has(f))};
+        files, projectChanged, diverged: await this.overlap(p.d, base, tree, main, files.map(f => f.path))};
       if (path) {
         const item = files.find(f => f.path === path);
         if (!item) throw new WorkspaceError(404, "Файл не менялся в черновике.");
         if (item.kind !== "text" || item.size > MB) return {...result, patch: null};
-        result.patch = (await this.git(p.d, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, tree, "--", literal(path)])).text;
+        // What the transfer would change in the project: the project's version against the draft's.
+        result.patch = (await this.git(p.d, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", main, tree, "--", literal(path)])).text;
       }
       return result;
     });
@@ -592,7 +694,7 @@ export class Workspaces {
       if (stat.isDirectory()) {
         const entries = [];
         for (const e of await fs.readdir(abs, {withFileTypes: true})) {
-          if (e.name === ".git") continue;
+          if (e.name === ".git" || (!path && e.name === ATTACHMENTS)) continue;
           const s = await fs.lstat(join(abs, e.name));
           const child = path ? path + "/" + e.name : e.name;
           entries.push({path: child, name: e.name, type: s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : s.isFile() ? "file" : "other",

@@ -13,10 +13,13 @@ import {WorkspaceError} from "./paths.mjs";
  *   GET    /workspaces/{project}/archive?path=…          ZIP of the project or of its folder
  *   …/chats/{chat}/index|files|archive                   the same for the chat's draft
  *   GET    /workspaces/{project}/chats/{chat}/diff[?path=…]  draft against the project
- *   POST   /workspaces/{project}/chats/{chat}/transfer   draft → project {user, resolution?: mine|project}
- *   POST   /workspaces/{project}/chats/{chat}/refresh    project → draft {user, resolution?: mine|project|agent}
+ *   POST   /workspaces/{project}/chats/{chat}/transfer   draft → project {user, resolution?, resolutions?, files?}
+ *   POST   /workspaces/{project}/chats/{chat}/refresh    project → draft {user, resolution?, resolutions?}
+ *   PUT    /store/{project}                              store an attachment (bytes) → {key, sha256, size}
+ *   GET    /store/{project}/{sha256}                     the bytes of a stored attachment
  */
 const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|files|archive|diff|transfer|refresh))?$/;
+const STORE = /^\/store\/([0-9]{1,12})(?:\/([0-9a-f]{64}))?$/;
 
 async function readBody(req, limit) {
   const chunks = [];
@@ -40,6 +43,32 @@ const userOf = value => {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
+
+/** The store of attachments (blobs.mjs): true when the request was its route. */
+export async function storeRoute(workspaces, req, res, url, send) {
+  if (!url.pathname.startsWith("/store/")) return false;
+  const match = STORE.exec(url.pathname);
+  if (!match) { send(404, {error: "Не найдено."}); return true; }
+  if (!workspaces) { send(503, {error: "Рабочие папки не настроены на этом исполнителе (раздел workspaces).", reason: "no-workspaces"}); return true; }
+  const project = Number(match[1]), blobs = workspaces.blobs;
+  try {
+    if (!match[2] && req.method === "PUT") {
+      const content = await readBody(req, blobs.maxBytes);
+      return send(200, await blobs.put(project, content)), true;
+    }
+    if (match[2] && req.method === "GET") {
+      const content = await blobs.get(project, project + "/" + match[2]);
+      res.writeHead(200, {"content-type": "application/octet-stream", "content-length": content.length, "cache-control": "no-store", "x-content-type-options": "nosniff"});
+      res.end(content);
+      return true;
+    }
+    send(404, {error: "Не найдено."});
+  } catch (error) {
+    if (error instanceof WorkspaceError) send(error.status, {error: error.message});
+    else throw error;
+  }
+  return true;
+}
 
 /** Returns true when the request was a workspace route (answered here), false otherwise. */
 export async function workspaceRoute(workspaces, req, res, url, send) {
@@ -78,7 +107,8 @@ export async function workspaceRoute(workspaces, req, res, url, send) {
     if (chat && op === "diff" && req.method === "GET") return send(200, await workspaces.diff(project, chat, url.searchParams.has("path") ? {path} : {})), true;
     if (chat && (op === "transfer" || op === "refresh") && req.method === "POST") {
       const body = await readJson(req);
-      const result = await workspaces[op](project, chat, {user: userOf(body.user), resolution: body.resolution ?? undefined});
+      const result = await workspaces[op](project, chat, {user: userOf(body.user), resolution: body.resolution ?? undefined,
+        resolutions: body.resolutions ?? undefined, ...(op === "transfer" ? {files: body.files ?? undefined} : {})});
       return send(200, result), true;
     }
     send(404, {error: "Не найдено."});

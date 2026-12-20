@@ -4,7 +4,7 @@ import {loadEngine} from "../engine.mjs";
 import {Run, Stop} from "./run.mjs";
 import {work} from "./agent.mjs";
 import {createWorkspaces} from "./workspace/store.mjs";
-import {workspaceRoute} from "./workspace/http.mjs";
+import {storeRoute, workspaceRoute} from "./workspace/http.mjs";
 import {startSandbox} from "./sandbox/index.mjs";
 
 /**
@@ -187,6 +187,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
       if (req.method === "GET" && match) return send(200, status(Number(match[1])));
       if (await workspaceRoute(workspaces, req, res, url, send)) return;
+      if (await storeRoute(workspaces, req, res, url, send)) return;
       if (req.method === "POST" && url.pathname === "/control/drain") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
         if (!local) return send(403, {error: "Только с этой машины."});

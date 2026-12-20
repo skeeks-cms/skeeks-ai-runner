@@ -2,6 +2,7 @@ import http from "node:http";
 import {randomBytes} from "node:crypto";
 import {capturePreview} from "./browser-worker.mjs";
 import {extractFile} from "./attachment.mjs";
+import {attachmentFile} from "./agent.mjs";
 import {cleanPath, resolveInside, openFile} from "./workspace/paths.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
@@ -13,10 +14,13 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, st
  * service checks the rights; a write is never executed here — it becomes the run's pending confirmation
  * (the employee presses the button, a new run claims the write once: agentClaimWrite).
  *
- * Tools that rest on steps not done yet answer with a clear refusal and are the places to connect them:
- * attach_to_answer (attachments outside the database, З1в-5/6), site_publish (the short site key, З6–З7),
- * project_transfer_propose (the transfer button of the chat window, З1в-5).
+ * attach_to_answer copies a file of the draft into the executor's store: the service gets its key with the answer.
+ * project_transfer_propose only records a proposal: the employee sees it in the chat and confirms it with the
+ * transfer button, the service checks the right and asks the executor to transfer — the engine never moves
+ * anything into the project by itself.
+ * site_publish rests on a step not done yet (the short site key, З6–З7) and answers with a clear refusal.
  */
+const MAX_FILES = 4;
 const TEXT_LIMIT = 30000;
 const SECRET = /password|secret|credential|access_token|refresh_token|check_token|api_key|private_key/i;
 
@@ -125,7 +129,7 @@ export function runTools(s) {
         const selected = (s.files ?? []).find(f => String(f.id) === String(id));
         if (!selected) return refuse("Файл отсутствует в этом чате.");
         note("Читаю файл «" + selected.name + "»");
-        const parsed = await extractFile(await run.bridge("file", {fileId: selected.id}), s.options.python);
+        const parsed = await extractFile(await attachmentFile(s, selected.id), s.options.python);
         return parsed.image ? {text: "Изображение «" + selected.name + "».", image: parsed.image} : shrink({attachment: selected.name, ...parsed});
       },
     },
@@ -150,14 +154,23 @@ export function runTools(s) {
     },
     {
       name: "attach_to_answer",
-      description: "Приложить файл из рабочей папки к ответу сотруднику.",
+      description: "Приложить файл из рабочей папки (путь относительно неё) к ответу: сотрудник скачает его из чата. До " + MAX_FILES + " файлов на ответ.",
       inputSchema: object({path: {type: "string"}}, ["path"]),
       async call({path}) {
         const rel = cleanPath(path);
-        const {stat} = await resolveInside(s.workspace.draftDir, rel, {mustExist: true});
+        if (!s.blobs) return refuse("Хранилище вложений на исполнителе не настроено: приложить файл нельзя. Назови его путь в ответе — он остаётся в черновике чата.");
+        const {abs, stat} = await resolveInside(s.workspace.draftDir, rel, {mustExist: true});
         if (!stat?.isFile()) return refuse("Это не файл рабочей папки.");
-        // The place to connect: attachments and screenshots outside the service database (steps З1в-5, З1в-6).
-        return refuse("Приложить файл к ответу пока нельзя: хранилище вложений появится на следующем шаге. Файл «" + rel + "» сохранён в черновике чата — назови его путь в ответе, сотрудник увидит его в файлах чата.");
+        if (stat.size > s.blobs.maxBytes) return refuse("Файл больше " + Math.round(s.blobs.maxBytes / 1048576) + " МБ — к ответу его не приложить. Он остаётся в черновике чата.");
+        const others = s.attachments.filter(item => item.path !== rel);
+        if (others.length >= MAX_FILES) return refuse("К одному ответу прикладывается не больше " + MAX_FILES + " файлов; этот не приложен.");
+        const {handle} = await openFile(abs);
+        let content;
+        try { content = await handle.readFile(); } finally { await handle.close(); }
+        const name = rel.split("/").pop();
+        s.attachments = [...others, {name, kind: "file", path: rel, ...await s.blobs.put(run.project.id, content)}];
+        note("Прикладываю к ответу файл «" + name + "»");
+        return "Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.";
       },
     },
     {
@@ -169,10 +182,15 @@ export function runTools(s) {
     },
     {
       name: "project_transfer_propose",
-      description: "Предложить сотруднику перенести готовые файлы из черновика чата в общую папку проекта.",
+      description: "Предложить сотруднику перенести готовые файлы из черновика чата в общую папку проекта. Перенос выполнится только после подтверждения сотрудником кнопкой в чате. files — пути относительно рабочей папки (пусто — все изменения черновика), note — коротко, что и зачем.",
       inputSchema: object({files: {type: "array", items: {type: "string"}, maxItems: 200}, note: {type: "string", maxLength: 500}}),
-      // The place to connect: the transfer confirmation of the chat window, whose right the service checks (step З1в-5).
-      call: async () => refuse("Предложение переноса пока не подключено. Перенос в проект делает сотрудник; назови в ответе файлы, которые готовы к переносу."),
+      async call({files = [], note: text = ""}) {
+        if (!Array.isArray(files)) return refuse("files — список путей.");
+        const list = [...new Set(files.map(f => cleanPath(f)))];
+        s.transferProposal = {files: list, note: String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 500)};
+        note(list.length ? "Предлагаю перенести в проект: " + list.slice(0, 5).join(", ") + (list.length > 5 ? " и ещё " + (list.length - 5) : "") : "Предлагаю перенести изменения черновика в проект");
+        return "Предложение переноса показано сотруднику вместе с ответом. Сам перенос выполнит сотрудник кнопкой — до этого проект не меняется. Закончи ответ и назови файлы, которые готовы.";
+      },
     },
   ];
   return tools;

@@ -67,7 +67,14 @@ const fake = http.createServer(async (req, res) => {
         return send(200, {message: r.message, messageId: 1, confirmed: null, state: r.state, cancel: r.cancel, model: null, effort: null,
           redelivered: r.redelivered, knowledge: {globalRules: "", skills: [], projectRules: "", projectSkills: ""}});
       case "get":
-        return send(200, {id: r.chat, site_id: r.site, owner_id: 5, engine: "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
+        return send(200, {id: r.chat, site_id: r.site, owner_id: 5, engine: "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}],
+          files: (r.files ?? []).map(({content, ...f}) => f), company_id: null, pending: null});
+      case "file": {
+        // An attachment kept in the executor's store comes as its key, an older one with its bytes.
+        const f = (r.files ?? []).find(x => x.id === data.fileId);
+        if (!f) return send(404, {});
+        return send(200, f.key ? {name: f.name, key: f.key} : {name: f.name, base64: Buffer.from(f.content).toString("base64")});
+      }
       case "agentEvent":
         r.events.push(data.type + ": " + data.text);
         return send(200, {cancel: r.cancel, notes: []});
@@ -110,7 +117,7 @@ const config = {
   runs: {maxConcurrent: 4, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 6, drainSeconds: 3},
   engines: {test: {enabled: true}},
   browser: {enabled: false},
-  workspaces: {root: ROOT, maxFileMb: 1},
+  workspaces: {root: ROOT, maxFileMb: 1, maxAttachmentMb: 1},
   log: {level: "debug"},
 };
 const configFile = join(dir, "executor.json");
@@ -337,11 +344,53 @@ try {
   const other = await runOnce(1, "#fwrite=x.txt:y", {site: 7});
   ok(other.status === "failed" && /другому проекту/.test(other.finish.text) && !existsSync(join(ROOT, "projects", "7", "chats", "1")), "the same chat delivered for another project is refused");
 
+  // --- 11. the CRM side of the folders (З1в-5): the store of attachments, attachments in the draft, selective transfer ---
+  const stored = await api("PUT", "/store/6", {body: Buffer.from("Бриф: сайт для пекарни")});
+  ok(stored.status === 200 && stored.data.key === "6/" + stored.data.sha256 && stored.data.size === Buffer.byteLength("Бриф: сайт для пекарни"), "store: an attachment is kept by project and content, the answer is its key");
+  const again2 = await api("PUT", "/store/6", {body: Buffer.from("Бриф: сайт для пекарни")});
+  const back = await api("GET", "/store/6/" + stored.data.sha256, {raw: true});
+  ok(again2.data.key === stored.data.key && back.status === 200 && back.data.toString("utf8") === "Бриф: сайт для пекарни", "store: the same bytes are kept once and read back unchanged");
+  ok((await api("GET", "/store/7/" + stored.data.sha256)).status === 404 && (await api("PUT", "/store/6", {body: Buffer.alloc(1024 * 1024 + 1)})).status === 413
+    && (await fetch(EXEC + "/store/6/" + stored.data.sha256)).status === 403, "store: another project's key — 404, above the limit — 413, without the bridge key — 403");
+  const brief = await runOnce(20, "#fread=.attachments/501-бриф.txt #fread=.attachments/502-old.txt #fwrite=sel/a.txt:A #fwrite=sel/b.txt:B", {
+    files: [{id: 501, name: "бриф.txt", size: 30, message_id: 1, role: "user", key: stored.data.key}, {id: 502, name: "old.txt", size: 3, message_id: 1, role: "user", content: "old"},
+      {id: 503, name: "preview-1-phone.jpg", size: 3, message_id: 2, role: "assistant", content: "jpg"}]});
+  ok(brief.finish.text.includes(".attachments/501-бриф.txt=Бриф: сайт для пекарни") && brief.finish.text.includes(".attachments/502-old.txt=old") && !existsSync(join(draftDir(20), ".attachments", "503-preview-1-phone.jpg")),
+    "the employee's attachments are in the draft as .attachments/<id>-<name> (from the store and an older one from the service), the agent's are not");
+  ok(!git(draftGit(20), "ls-tree", "-r", "--name-only", "HEAD").includes(".attachments") && !(await api("GET", fileUrl(20, ""))).data.entries.some(e => e.name === ".attachments")
+    && !(await api("GET", "/workspaces/6/chats/20/index")).data.files.some(f => f.path.startsWith(".attachments")), "attachments are not committed, listed or indexed");
+  const bad = await api("POST", "/workspaces/6/chats/20/transfer", {body: {user: 5, files: ["sel/zzz.txt"]}});
+  ok(bad.status === 400 && /не менялись/.test(bad.data.error), "transfer of a file the draft did not change — 400");
+  const part = await api("POST", "/workspaces/6/chats/20/transfer", {body: {user: 5, files: ["sel/a.txt"]}});
+  ok(part.data.state === "transferred" && part.data.partial === true && part.data.changes.map(c => c.path).join() === "sel/a.txt" && subjects(repoGit, "main")[0] === "Перенос из чата №20 (выбранные файлы)"
+    && existsSync(join(ROOT, "projects", "6", "current", "sel", "a.txt")) && !existsSync(join(ROOT, "projects", "6", "current", "sel", "b.txt")) && existsSync(join(draftDir(20), "sel", "b.txt")),
+    "selective transfer: only the chosen file goes to the project, the draft keeps the other one");
+  ok(part.data.draft.changed === 1 && part.data.draft.state === "active", "the answer carries the draft's state: one file still differs from the project");
+  const diff20 = await api("GET", "/workspaces/6/chats/20/diff");
+  ok(diff20.data.files.find(f => f.path === "sel/a.txt")?.same === true && !diff20.data.files.find(f => f.path === "sel/b.txt")?.same && !diff20.data.diverged.length,
+    "diff: the transferred file is marked the same as the project, no divergence");
+  const rest = await api("POST", "/workspaces/6/chats/20/transfer", {body: {user: 5}});
+  ok(rest.data.state === "transferred" && rest.data.changes.map(c => c.path).join() === "sel/b.txt" && rest.data.draft.changed === 0, "the rest is transferred later without a false divergence");
+  await runOnce(21, "#fwrite=both/x.txt:x21 #fwrite=both/y.txt:y21");
+  await runOnce(22, "#fwrite=both/x.txt:x22 #fwrite=both/y.txt:y22 #fwrite=both/z.txt:z22");
+  await api("POST", "/workspaces/6/chats/21/transfer", {body: {user: 5}});
+  const d22 = await api("POST", "/workspaces/6/chats/22/transfer", {body: {user: 7, resolutions: {"both/x.txt": "mine"}}});
+  ok(d22.data.state === "diverged" && d22.data.files.length === 2 && d22.data.unresolved.join() === "both/y.txt", "per-file resolutions: a file without a decision keeps the divergence");
+  const t22 = await api("POST", "/workspaces/6/chats/22/transfer", {body: {user: 7, resolutions: {"both/x.txt": "mine", "both/y.txt": "project"}}});
+  const cur = name => readFileSync(join(ROOT, "projects", "6", "current", "both", name), "utf8");
+  ok(t22.data.state === "transferred" && cur("x.txt") === "x22" && cur("y.txt") === "y21" && cur("z.txt") === "z22" && t22.data.resolved["both/y.txt"] === "project",
+    "per-file resolutions: «mine» for one file, «project» for another, the rest transferred");
+  await runOnce(23, "#fwrite=both/x.txt:x23");
+  await runOnce(24, "#fwrite=both/x.txt:x24");
+  await api("POST", "/workspaces/6/chats/24/transfer", {body: {user: 5}});
+  const r23 = await api("POST", "/workspaces/6/chats/23/refresh", {body: {user: 5, resolutions: {"both/x.txt": "project"}}});
+  ok(r23.data.state === "merged" && readFileSync(join(draftDir(23), "both", "x.txt"), "utf8") === "x24" && r23.data.draft.changed === 0, "refresh with a per-file resolution, the draft's state in the answer");
+
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("Привет") || l.includes("#fwrite"));
   ok(leaks.length === 0, "journal: no keys, tokens, file contents or message texts");
 
   executor.kill("SIGKILL");
-  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, crash and graceful restart in the middle of a run, one project per chat, journal.");
+  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, the store of attachments, attachments in the draft, selective transfer, per-file resolutions, crash and graceful restart in the middle of a run, one project per chat, journal.");
 } catch (error) {
   console.log(error.message);
   console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));
