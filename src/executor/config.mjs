@@ -3,6 +3,7 @@ import {homedir} from "node:os";
 import {isAbsolute, resolve, dirname} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
 import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
+import {normalizeBackup} from "./backup.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -148,6 +149,9 @@ export function normalize(raw, base = process.cwd()) {
     // The launch environment of engine commands: sandbox/config.mjs, README «Среда запуска».
     sandbox: normalizeSandbox(raw.sandbox, base, problems),
   };
+  // Backups of the working folders with restic (backup.mjs): the commands backup and backup-check.
+  config.backup = normalizeBackup(raw.backup, value => expand(value, base), problems, secretFile);
+  if (config.backup && !config.workspaces) problems.push("backup требует раздел workspaces: копируются рабочие папки");
   if (listen.allowFrom !== undefined && !Array.isArray(listen.allowFrom)) problems.push("listen.allowFrom — список адресов, которым разрешено обращаться к службе");
   if (!["127.0.0.1", "::1", "localhost"].includes(config.listen.host) && !config.listen.allowFrom.length) {
     problems.push("listen.host " + config.listen.host + " не локальный: задайте listen.allowFrom — адреса CRM, которым разрешено обращаться к службе");

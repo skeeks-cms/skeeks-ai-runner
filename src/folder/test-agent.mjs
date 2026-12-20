@@ -5,6 +5,7 @@
  * stdin: JSON {prompt, message, session, resumed}. Directives of `message`, executed in their order:
  *
  *   #fwrite=PATH:TEXT   write TEXT (no spaces) to PATH of the draft      #fappend=PATH:TEXT   append
+ *   #fbig=PATH:KB       write KB kilobytes of zeros to PATH (place limits)
  *   #fdelete=PATH       delete PATH                                      #fread=PATH          show «PATH=<content>»
  *   #fproject=PATH      read PATH of the project folder                  #fprojectwrite=PATH:TEXT  try to write there
  *   #git                run `git status --short` and `git log --oneline -1` in the draft, show the result
@@ -71,6 +72,13 @@ for (let index = start; index < directives.length; index++) {
       mkdirSync(dirname(abs), {recursive: true});
       (op === "fwrite" ? writeFileSync : appendFileSync)(abs, tail);
       out({type: "tool", label: "Правлю файл " + head});
+      break;
+    }
+    case "fbig": {
+      const abs = inside(head);
+      mkdirSync(dirname(abs), {recursive: true});
+      writeFileSync(abs, Buffer.alloc(Math.max(1, Number(tail) || 1) * 1024));
+      out({type: "tool", label: "Записываю большой файл " + head});
       break;
     }
     case "fdelete": rmSync(inside(arg), {recursive: true, force: true}); out({type: "tool", label: "Удаляю файл " + arg}); break;

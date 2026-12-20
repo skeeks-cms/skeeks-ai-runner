@@ -4,6 +4,7 @@ import {randomBytes} from "node:crypto";
 import {createGit, zsplit} from "./git.mjs";
 import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, findLinks} from "./paths.mjs";
 import {Blobs} from "./blobs.mjs";
+import {Storage, normalizeStorage} from "./storage.mjs";
 
 /**
  * Working folders of projects and chats (технический проект ai-workspaces.md, раздел 2).
@@ -16,6 +17,7 @@ import {Blobs} from "./blobs.mjs";
  *   <root>/projects/<project>/tmp/                uploads before they are moved in place
  *   <root>/chats/<chat>.json                      which project the chat belongs to
  *   <root>/store/<project>/…                      attachments and screenshots by content (blobs.mjs)
+ *   <root>/archive/<project>/<chat>/              drafts not used for a long time, packed (storage.mjs)
  *
  * Attachments of the chat's messages are put into the draft as `.attachments/<id>-<name>` before a run; that
  * folder is never committed, listed, archived or transferred.
@@ -52,7 +54,9 @@ export function normalizeWorkspaces(raw, expand, problems) {
     : (problems.push("workspaces.gitignore — список строк .gitignore нового проекта"), DEFAULT_GITIGNORE);
   return {root, git: typeof raw.git === "string" && raw.git ? raw.git : "git",
     maxFileBytes: size(raw.maxFileMb, 50 * MB, "workspaces.maxFileMb"), maxArchiveBytes: size(raw.maxArchiveMb, 200 * MB, "workspaces.maxArchiveMb"),
-    maxAttachmentBytes: size(raw.maxAttachmentMb, 25 * MB, "workspaces.maxAttachmentMb"), gitignore};
+    maxAttachmentBytes: size(raw.maxAttachmentMb, 25 * MB, "workspaces.maxAttachmentMb"), gitignore,
+    // Quota, retention terms and the executor's own cleanup (storage.mjs, step З1в-6).
+    storage: normalizeStorage(raw, problems)};
 }
 
 const id = (value, label) => {
@@ -78,13 +82,20 @@ export class Workspaces {
     this.log = log;
     this.locks = new Map();
     this.gates = new Map();
-    this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB);
+    this.storage = new Storage(this);
+    // The store counts towards the project's quota; a put and the store's cleanup share the lock "s<project>".
+    this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB, {
+      lock: (key, fn) => this.lock(key, fn),
+      room: (project, bytes) => this.storage.room(project, bytes, "места для файла " + Math.max(1, Math.round(bytes / 1024)) + " КБ нет"),
+      added: (project, bytes) => this.storage.added(project, bytes),
+    });
   }
 
   async init() {
     await fs.mkdir(join(this.root, "projects"), {recursive: true, mode: 0o700});
     await fs.mkdir(join(this.root, "chats"), {recursive: true, mode: 0o700});
     await fs.mkdir(join(this.root, "store"), {recursive: true, mode: 0o700});
+    await fs.mkdir(join(this.root, "archive"), {recursive: true, mode: 0o700});
     const home = join(this.root, ".executor");
     await fs.mkdir(home, {recursive: true, mode: 0o700});
     this.g = createGit({bin: this.config.git, home});
@@ -303,6 +314,8 @@ export class Workspaces {
   /** The chat's draft must exist under this project; otherwise 404 (a chat of another project is not shown). */
   async knownChat(project, chat) {
     if (await this.chatProject(chat) !== project) throw new WorkspaceError(404, "Черновика этого чата нет в проекте.");
+    // A draft packed into the archive (not used for a long time) comes back on its first use.
+    await this.storage.restore(project, chat);
     const p = this.paths(project, chat);
     if (!existsSync(join(p.draftGit, "HEAD"))) throw new WorkspaceError(404, "Черновика этого чата нет в проекте.");
     return p;
@@ -336,6 +349,7 @@ export class Workspaces {
     const owner = await this.chatProject(chat);
     if (owner && owner !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.");
     const p = this.paths(project, chat);
+    if (owner) await this.storage.restore(project, chat);
     if (!existsSync(join(p.draftGit, "HEAD")) || !(await this.rev(p.d, "HEAD"))) {
       await fs.rm(p.draft, {recursive: true, force: true});
       await fs.rm(p.draftGit, {recursive: true, force: true});
@@ -346,15 +360,19 @@ export class Workspaces {
       this.log?.info("workspace.chat.created", {project, chat});
     }
     await fs.mkdir(p.engine, {recursive: true, mode: 0o700});
-    // The attachments folder is excluded by the draft's own git, whatever the project's .gitignore says.
+    await this.ensureExclude(p);
+    if (!owner) await fs.writeFile(join(this.root, "chats", chat + ".json"), JSON.stringify({project}));
+    return p;
+  }
+
+  /** The attachments folder is excluded by the draft's own git, whatever the project's .gitignore says. */
+  async ensureExclude(p) {
     const exclude = join(p.draftGit, "info", "exclude");
     const rules = await fs.readFile(exclude, "utf8").catch(() => "");
     if (!rules.split(/\r?\n/).includes("/" + ATTACHMENTS + "/")) {
       await fs.mkdir(join(p.draftGit, "info"), {recursive: true, mode: 0o700});
       await fs.writeFile(exclude, rules + (rules && !rules.endsWith("\n") ? "\n" : "") + "/" + ATTACHMENTS + "/\n");
     }
-    if (!owner) await fs.writeFile(join(this.root, "chats", chat + ".json"), JSON.stringify({project}));
-    return p;
   }
 
   /** After a crash: stale lock files and a half-done merge of the draft. Call under lock c. */
@@ -397,6 +415,9 @@ export class Workspaces {
     const gate = await this.enter(chat, "run:" + run, stopped);
     try {
       const p = await this.lock("p" + project, async () => { await this.ensureProject(project); return this.ensureChat(project, chat); });
+      // The project must have room; the draft gets its limit for this run (the launch environment watches it).
+      const room = await this.storage.runRoom(project, chat);
+      await this.storage.stamp(p);
       let refreshed = false, interrupted = null;
       await this.lock("c" + chat, async () => {
         await this.recoverDraft(p);
@@ -422,7 +443,8 @@ export class Workspaces {
       let closed = false;
       const close = () => { if (!closed) { closed = true; this.leave(chat, gate); } };
       return {
-        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit},
+        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit,
+          limits: room.limits, quota: room.quota},
         refreshed, interrupted,
         /** Commits the run's changes («Поручение №N — …», «прервано» for a stopped run); returns the summary for the service. */
         finish: async ({message: text, stopped: halted = false} = {}) => {
@@ -431,6 +453,8 @@ export class Workspaces {
             return await this.lock("c" + chat, async () => {
               const done = await this.commitAll(p.d, {subject: "Поручение №" + run + (halted ? " прервано" : "") + " — " + words(text), user, run, chat});
               await fs.rm(p.marker, {force: true});
+              await this.storage.stamp(p);
+              this.storage.cache.delete(project);
               const summary = await this.summary(p);
               const changes = done.commit ? await this.changes(p.d, done.commit + "^", done.commit) : [];
               this.log?.info("workspace.committed", {project, chat, run, commit: done.commit ?? undefined, files: changes.length, links: done.links.length || undefined});
@@ -580,6 +604,8 @@ export class Workspaces {
           });
         }
         const changes = await this.changes(p.bare, main, after);
+        this.storage.cache.delete(project);
+        await this.storage.stamp(p);
         this.log?.info("workspace.transferred", {project, chat, files: changes.length, fastForward, partial: partial || undefined, resolved: overlap.length || undefined});
         return {state: "transferred", fastForward, partial, previous: main, main: after, changes, draft: await draftState(),
           ...(overlap.length ? {resolved: Object.fromEntries(overlap.map(path => [path, choice(path)]))} : {})};
@@ -623,6 +649,8 @@ export class Workspaces {
         const subject = "Обновление из проекта" + (agent ? " — совместить поручено агенту" : "");
         await this.git(p.d, ["commit", "-q", "--no-verify", "-F", "-"], {input: message(subject, {chat}), author: author(user) ?? undefined});
         const after = await this.rev(p.d, "HEAD");
+        this.storage.cache.delete(project);
+        await this.storage.stamp(p);
         this.log?.info("workspace.refreshed", {project, chat, conflicts: overlap.length || undefined, agent: agent || undefined});
         return {state: "merged", head: after, main, changes: await this.changes(p.d, head, after), draft: await this.summary(p),
           ...(overlap.length ? {resolved: Object.fromEntries(overlap.map(path => [path, choice(path)]))} : {})};
@@ -734,6 +762,8 @@ export class Workspaces {
     const path = cleanPath(rawPath);
     if (!Buffer.isBuffer(content)) throw new WorkspaceError(400, "Нет содержимого файла.");
     if (content.length > this.config.maxFileBytes) throw new WorkspaceError(413, "Файл слишком большой для проекта.");
+    // A file of the project or of a draft takes room in the project's quota (twice in the project: history and current/).
+    await this.storage.room(project, content.length * (chat ? 1 : 2), "места для файла " + Math.max(1, Math.round(content.length / 1024)) + " КБ нет");
     return this.change(project, chat, user, async (repo, workTree, tmp, treeish) => {
       const current = await this.entry(repo, treeish, path);
       if (expect !== undefined && (expect === "" ? current !== null : current?.sha !== expect)) {
@@ -782,6 +812,8 @@ export class Workspaces {
           const subject = await apply(p.d, p.draft, tmp, "HEAD");
           await this.git(p.d, ["commit", "-q", "--no-verify", "-F", "-"], {input: message(subject, {chat}), author: author(user) ?? undefined});
           const after = await this.rev(p.d, "HEAD");
+          await this.storage.stamp(p);
+          this.storage.cache.delete(project);
           return {scope: "draft", project, chat, head: after, changes: await this.changes(p.d, before, after)};
         });
       } finally { this.leave(chat, gate); }
@@ -792,6 +824,7 @@ export class Workspaces {
       const subject = await apply(p.main, p.current, p.tmp, "refs/heads/main");
       await this.git(p.main, ["commit", "-q", "--no-verify", "-F", "-"], {input: message(subject), author: author(user) ?? undefined});
       const after = await this.rev(p.bare, "refs/heads/main");
+      this.storage.cache.delete(project);
       this.log?.info("workspace.changed", {project, user: user ?? undefined});
       return {scope: "project", project, main: after, previous: before, changes: await this.changes(p.bare, before, after)};
     });

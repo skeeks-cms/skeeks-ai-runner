@@ -154,7 +154,7 @@ const config = {
     "test-steps": {enabled: true},
   },
   browser: {enabled: false},
-  workspaces: {root: ROOT},
+  workspaces: {root: ROOT, quota: {diskFullPercent: 100}},
   sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, gateway: {providers: {fake: {baseUrl: "http://127.0.0.1:" + providerServer.address().port + "/v1", keyFile: modelKeyFile}}},
     linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}},
   log: {level: "debug"},
@@ -373,6 +373,27 @@ try {
   ok(!dumped.includes(MODEL_KEY) && !dumped.includes(TOKEN) && !dumped.includes(KEY) && /SKEEKS_AI_MODEL_TOKEN":"skai-run-/.test(dumped),
     "the engine's environment has the launch token only: no model key, no employee token, no bridge key");
   ok(!dumped.includes(modelKeyFile.replace(/\\/g, "\\\\")) && (!closed || !dumped.includes(dir)), "the environment does not name the key file" + (closed ? " nor any path of the machine" : ""));
+
+  // --- place (З1в-6): the draft's limit stops the engine; a full project refuses attach_to_answer as a tool error ---
+  {
+    const restart = async workspaces => {
+      writeFileSync(configFile, JSON.stringify({...config, workspaces: {...config.workspaces, ...workspaces}, sandbox: {...config.sandbox, limits: {...config.sandbox.limits, diskCheckSeconds: 1}}}));
+      executor.kill("SIGKILL");
+      await exited(executor);
+      await startExecutor();
+    };
+    await restart({quota: {diskFullPercent: 100, draftMb: 2}});
+    const big = await go(40, "#fbig=big/one.bin:3000 #sleep=8", {chat: 3040});
+    ok(big.status === "failed" && /^Место закончилось: черновик чата дошёл до предела .*сделанное осталось в черновике.*Перенесите готовое в проект/.test(big.finish.text),
+      "a draft above its limit (the project's files + draftMb): the engine is stopped, the employee reads what is full and what to do");
+    ok(existsSync(join(draft(3040), "big", "one.bin")) && committed(3040).includes("big/one.bin"), "what the engine made before the stop stays in the draft (committed)");
+    const used = await (await fetch(EXEC + "/workspaces/6/usage?fresh=1", {headers: {"x-skeeks-ai-bridge": KEY}})).json();
+    await restart({quota: {diskFullPercent: 100, projectMb: (used.used + 1536 * 1024) / 1048576}});
+    const attach = await go(41, '#fbig=att/a.bin:1700 #mcp=attach_to_answer:{"path":"att/a.bin"}', {chat: 3041});
+    ok(/mcp:attach_to_answer=ошибка:В проекте занято .*Файл остаётся в черновике чата/.test(attach.finish.text) && !(attach.finish.attachments ?? []).length,
+      "a full project: attach_to_answer answers the engine with a tool error saying what is full, nothing is attached");
+    await restart({quota: {diskFullPercent: 100}});
+  }
 
   // --- the step mode stays as the fallback ---
   const r19 = await go(19, "Пошагово #steps=2 #fwrite=s.txt:1 #read=cms_task_list", {chat: 3019, engine: "test-steps"});

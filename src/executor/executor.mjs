@@ -141,8 +141,10 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     const engines = {};
     for (const id of Object.keys(config.engines)) engines[id] = problems[id] ? "недоступен: " + problems[id] : "готов";
     for (const [id] of loaded) engines[id] ??= "готов";
-    const ready = !draining && loaded.size > 0 && runs.size < config.runs.maxConcurrent;
-    return {status: draining ? "draining" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines,
+    const diskFull = !!workspaces?.storage.diskFull();
+    const ready = !draining && !diskFull && loaded.size > 0 && runs.size < config.runs.maxConcurrent;
+    return {status: draining ? "draining" : diskFull ? "disk-full" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines,
+      disk: workspaces?.storage.disk ? {percent: workspaces.storage.disk.percent, limit: workspaces.storage.disk.limit} : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined};
   }
 
@@ -181,6 +183,11 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
         const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || "")?.[1];
         if (!token) return send(401, {error: "Отсутствует доступ сотрудника."});
         const delivery = validateDelivery(await body(req), config);
+        // The machine's disk above quota.diskFullPercent: no new runs (the service tells the employee).
+        if (workspaces?.storage.diskFull() && !runs.has(delivery.run)) {
+          log.warn("run.refused.disk", {run: delivery.run, percent: workspaces.storage.disk.percent});
+          return send(507, {error: "Сервис SkeekS AI временно не принимает поручения: на машине исполнения заканчивается место.", reason: "disk", percent: workspaces.storage.disk.percent});
+        }
         const [status, data] = accept(delivery, token);
         return send(status, data);
       }
@@ -188,6 +195,12 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       if (req.method === "GET" && match) return send(200, status(Number(match[1])));
       if (await workspaceRoute(workspaces, req, res, url, send)) return;
       if (await storeRoute(workspaces, req, res, url, send)) return;
+      if (req.method === "POST" && url.pathname === "/control/housekeeping") {
+        const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+        if (!local) return send(403, {error: "Только с этой машины."});
+        if (!workspaces) return send(503, {error: "Рабочие папки не настроены.", reason: "no-workspaces"});
+        return send(200, await workspaces.storage.housekeeping());
+      }
       if (req.method === "POST" && url.pathname === "/control/drain") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
         if (!local) return send(403, {error: "Только с этой машины."});
@@ -208,6 +221,8 @@ export async function serve({config, log}) {
   const workspaces = await createWorkspaces(config.workspaces, log);
   const sandbox = await startSandbox(config.sandbox, {log});
   const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox});
+  // Storage: the disk check and the executor's own cleanup timer (no external cron).
+  await workspaces?.storage.start();
   const server = http.createServer(executor.handler);
   server.requestTimeout = 30000;
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
@@ -219,6 +234,7 @@ export async function serve({config, log}) {
     stopping = true;
     log.info("executor.stopping", {signal});
     await executor.drain();
+    workspaces?.storage.stop();
     server.close();
     log.info("executor.stopped", {});
     setTimeout(() => process.exit(0), 100).unref();

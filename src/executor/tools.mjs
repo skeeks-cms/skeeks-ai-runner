@@ -168,7 +168,10 @@ export function runTools(s) {
         let content;
         try { content = await handle.readFile(); } finally { await handle.close(); }
         const name = rel.split("/").pop();
-        s.attachments = [...others, {name, kind: "file", path: rel, ...await s.blobs.put(run.project.id, content)}];
+        let stored;
+        try { stored = await s.blobs.put(run.project.id, content); }
+        catch (error) { if (error?.status === 507) return refuse(error.message + " Файл остаётся в черновике чата."); throw error; }
+        s.attachments = [...others, {name, kind: "file", path: rel, ...stored}];
         note("Прикладываю к ответу файл «" + name + "»");
         return "Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.";
       },

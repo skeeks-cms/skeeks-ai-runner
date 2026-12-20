@@ -4,6 +4,8 @@
  *
  *   node bin/skeeks-ai-executor.mjs serve [--config <file>]   run the service
  *   node bin/skeeks-ai-executor.mjs check [--config <file>]   check the settings without listening
+ *   node bin/skeeks-ai-executor.mjs backup [--config <file>]  one restic snapshot of the working folders (backup.mjs)
+ *   node bin/skeeks-ai-executor.mjs backup-check [--restore-test] [--config <file>]  check the backups
  *
  * The file: --config, else SKEEKS_AI_EXECUTOR_CONFIG (a path only), else /etc/skeeks-ai/executor.json.
  * Exit codes: 0 — ok; 1 — no engine available (check) or a runtime failure; 78 — settings incomplete.
@@ -16,6 +18,8 @@ import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
 import {createLog} from "../src/executor/log.mjs";
 import {loadEngines, serve} from "../src/executor/executor.mjs";
 import {createSandbox} from "../src/executor/sandbox/index.mjs";
+import {backupProbe, checkBackup, makeBackup} from "../src/executor/backup.mjs";
+import {human} from "../src/executor/workspace/storage.mjs";
 
 const command = process.argv[2];
 const path = configPath(process.argv.slice(3));
@@ -75,7 +79,16 @@ async function check() {
   if (config.workspaces) {
     const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
     out("Рабочие папки: " + config.workspaces.root + "; " + (git.error || git.status !== 0 ? "недоступны — не запускается " + config.workspaces.git : String(git.stdout).trim()));
+    const st = config.workspaces.storage;
+    out("Хранение: проект до " + human(st.quota.projectBytes) + ", черновик — файлы проекта и ещё " + human(st.quota.draftBytes) + ", поручения не принимаются при занятости диска от " +
+      st.quota.diskFullPercent + " %; снимки " + st.retention.screenshotDays + " дн., черновик в архив через " + (st.retention.archiveDraftDays || "никогда — ") +
+      (st.retention.archiveDraftDays ? " дн. без работы" : "") + ", уборка " + (st.housekeeping.intervalMinutes ? "раз в " + st.housekeeping.intervalMinutes + " мин" : "выключена"));
   } else out("Рабочие папки: не настроены (раздел workspaces) — поручения идут без папки");
+  if (config.backup) {
+    const probe = await backupProbe(config.backup, config.workspaces.root);
+    out("Резервные копии: " + (probe.restic ? probe.restic : "restic недоступен — " + (probe.problem || "нет программы")) + "; файл пароля " + (probe.passwordFile ? "на месте" : "не найден") +
+      "; хранение " + config.backup.keep.hourly + " ежечасных, " + config.backup.keep.daily + " ежедневных, " + config.backup.keep.monthly + " ежемесячных");
+  } else out("Резервные копии: не настроены (раздел backup)");
   const python = spawnSync(config.attachments.python, ["-c", "import PIL, fitz"], {encoding: "utf8", timeout: 15000, windowsHide: true});
   out("Разбор вложений: " + (python.error ? "недоступен — нет " + config.attachments.python : python.status === 0 ? "готов" : "частично — нет Pillow или PyMuPDF у " + config.attachments.python));
   const sandbox = await createSandbox(config.sandbox).check();
@@ -95,11 +108,21 @@ async function check() {
 
 try {
   if (command === "check") await check();
+  else if (command === "backup" || command === "backup-check") {
+    const config = loadConfig(path);
+    if (!config.backup) throw new ConfigError(["backup — раздел настроек резервных копий не задан"]);
+    const log = createLog(config.log.level);
+    const report = command === "backup"
+      ? await makeBackup({backup: config.backup, root: config.workspaces.root, log})
+      : await checkBackup({backup: config.backup, root: config.workspaces.root, log, restoreTest: process.argv.includes("--restore-test"), git: config.workspaces.git});
+    process.stdout.write((command === "backup" ? "Копия сделана: " : report.ok ? "Копия в порядке: " : "Копия НЕ в порядке: ") + JSON.stringify(report) + "\n");
+    process.exit(report.ok ? 0 : 1);
+  }
   else if (command === "serve") {
     const config = loadConfig(path);
     await serve({config, log: createLog(config.log.level)});
   } else {
-    process.stderr.write("Использование: skeeks-ai-executor serve|check [--config <файл>]\n");
+    process.stderr.write("Использование: skeeks-ai-executor serve|check|backup|backup-check [--restore-test] [--config <файл>]\n");
     process.exit(64);
   }
 } catch (error) {

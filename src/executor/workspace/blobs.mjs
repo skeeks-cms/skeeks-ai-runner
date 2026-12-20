@@ -13,13 +13,21 @@ import {WorkspaceError, openFile} from "./paths.mjs";
  * size and sha256 of an attachment and never learns where the file lies. Content is immutable: the same
  * bytes of a project are kept once. The service checks who may read an attachment before it asks; the
  * executor checks the key and that it belongs to the project of the request.
+ *
+ * Objects are removed only by the store's cleanup with the CRM's list of live keys (storage.mjs, sweep): the
+ * executor never decides by itself that an attachment is dead.
  */
 const KEY = /^([0-9]{1,12})\/([0-9a-f]{64})$/;
 
 export class Blobs {
-  constructor(root, maxBytes) {
+  /**
+   * `hooks` (from the workspaces): lock(key, fn) — the lock a put shares with the store's cleanup (storage.mjs,
+   * sweep); room(project, bytes) — throws 507 when the project's quota has no room; added(project, bytes).
+   */
+  constructor(root, maxBytes, hooks = {}) {
     this.root = join(root, "store");
     this.maxBytes = maxBytes;
+    this.hooks = hooks;
   }
 
   static key(project, sha) { return project + "/" + sha; }
@@ -40,14 +48,25 @@ export class Blobs {
     if (content.length > this.maxBytes) throw new WorkspaceError(413, "Файл больше " + Math.round(this.maxBytes / 1048576) + " МБ.");
     const sha = createHash("sha256").update(content).digest("hex");
     const path = this.path(project, sha);
-    try {
-      if ((await fs.stat(path)).size === content.length) return {key: Blobs.key(project, sha), sha256: sha, size: content.length};
-    } catch {}
-    await fs.mkdir(join(this.root, String(project), sha.slice(0, 2)), {recursive: true, mode: 0o700});
-    const temp = path + ".tmp-" + randomBytes(6).toString("hex");
-    await fs.writeFile(temp, content, {flag: "wx", mode: 0o600});
-    await fs.rename(temp, path);
-    return {key: Blobs.key(project, sha), sha256: sha, size: content.length};
+    const answer = {key: Blobs.key(project, sha), sha256: sha, size: content.length};
+    const lock = this.hooks.lock ?? ((key, fn) => fn());
+    return lock("s" + project, async () => {
+      try {
+        if ((await fs.stat(path)).size === content.length) {
+          // The same bytes stored again: the object is live again for the store's cleanup (its time is the mark).
+          const now = new Date();
+          await fs.utimes(path, now, now);
+          return answer;
+        }
+      } catch {}
+      await this.hooks.room?.(project, content.length);
+      await fs.mkdir(join(this.root, String(project), sha.slice(0, 2)), {recursive: true, mode: 0o700});
+      const temp = path + ".tmp-" + randomBytes(6).toString("hex");
+      await fs.writeFile(temp, content, {flag: "wx", mode: 0o600});
+      await fs.rename(temp, path);
+      this.hooks.added?.(project, content.length);
+      return answer;
+    });
   }
 
   /** The bytes of a key of this project. */

@@ -1,3 +1,4 @@
+import {human} from "./workspace/storage.mjs";
 import {createInterface} from "node:readline";
 import {copyFile, mkdir, readFile, rename, stat, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
@@ -223,7 +224,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           draftDir: ws.draftDir, projectDir: ws.projectDir, engineDir: ws.engineDir, gitDir: ws.gitDir,
           projectId: run.project.id, runId: String(run.id),
           services: [mcp.service],
-          limits: {...engine.limits, timeoutSeconds: Math.max(1, Math.ceil((run.deadlineAt - Date.now()) / 1000) + 30)},
+          // The draft's limit for this run (storage.mjs, runRoom) and the engine's own, whichever is lower.
+          limits: {...engine.limits, ...(ws.limits?.diskMb ? {diskMb: Math.min(ws.limits.diskMb, engine.limits?.diskMb ?? Infinity)} : {}),
+            timeoutSeconds: Math.max(1, Math.ceil((run.deadlineAt - Date.now()) / 1000) + 30)},
           network: engine.network,
           signal: AbortSignal.any([signal, idle.signal]),
           // The addresses of this launch are known only here: the engine's settings are written before its start.
@@ -262,6 +265,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         if (idle.signal.aborted) throw new Stop("step-timeout");
         return done;
       }, 0);
+      if (result.reason === "disk" && ws.quota) {
+        // The draft reached its limit: the engine is stopped, what it made stays in the draft (committed after the run).
+        throw Object.assign(new Error("Место закончилось: черновик чата дошёл до предела " + human(result.limits.diskMb * 1048576) + " (в проекте было занято " +
+          human(ws.quota.used) + " из " + human(ws.quota.quota) + "). Работа движка остановлена, сделанное осталось в черновике. Перенесите готовое в проект, удалите лишнее в «Файлах проекта» или попросите администратора увеличить место."), {engineFailure: true});
+      }
       if (["memory", "tasks", "disk", "timeout", "failed"].includes(result.reason)) {
         throw Object.assign(new Error((result.reason === "failed" ? "Программа движка «" + engine.id + "» не запустилась на исполнителе. " : "Работа движка остановлена. ") + (result.error ?? "")), {engineFailure: true});
       }

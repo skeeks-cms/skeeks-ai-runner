@@ -117,7 +117,7 @@ const config = {
   runs: {maxConcurrent: 4, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 6, drainSeconds: 3},
   engines: {test: {enabled: true}},
   browser: {enabled: false},
-  workspaces: {root: ROOT, maxFileMb: 1, maxAttachmentMb: 1},
+  workspaces: {root: ROOT, maxFileMb: 1, maxAttachmentMb: 1, quota: {diskFullPercent: 100}, housekeeping: {intervalMinutes: 0}},
   log: {level: "debug"},
 };
 const configFile = join(dir, "executor.json");
@@ -386,11 +386,107 @@ try {
   const r23 = await api("POST", "/workspaces/6/chats/23/refresh", {body: {user: 5, resolutions: {"both/x.txt": "project"}}});
   ok(r23.data.state === "merged" && readFileSync(join(draftDir(23), "both", "x.txt"), "utf8") === "x24" && r23.data.draft.changed === 0, "refresh with a per-file resolution, the draft's state in the answer");
 
+  // --- 12. storage (З1в-6): usage, the store's cleanup by the CRM's list, archive of drafts, housekeeping, quotas, disk ---
+  const MB = 1048576;
+  const usage = await api("GET", "/workspaces/6/usage?fresh=1");
+  ok(usage.status === 200 && usage.data.used > 0 && usage.data.quota === 2048 * MB && usage.data.parts.repo > 0 && usage.data.parts.drafts > 0 && usage.data.parts.store > 0
+    && usage.data.chats.some(c => c.chat === 1 && c.state === "active" && c.bytes > 0), "usage: the project's parts, its quota by default (2 ГБ) and its chats");
+  ok(!JSON.stringify(usage.data).includes(dir.replace(/\\/g, "\\\\")) && !JSON.stringify(usage.data).includes(dir), "usage carries numbers only, no folder of this machine");
+  const live = await api("PUT", "/store/6", {body: Buffer.from("живое вложение")});
+  const dead = await api("PUT", "/store/6", {body: Buffer.from("вложение удалённого чата")});
+  const again3 = await api("PUT", "/store/6", {body: Buffer.from("снова сохранённое")});
+  const blob = sha => join(ROOT, "store", "6", sha.slice(0, 2), sha);
+  const allLive = [stored.data.sha256, live.data.sha256];
+  ok((await api("POST", "/store/6/sweep", {body: {keep: ["../x"]}})).status === 400, "sweep: a malformed list — 400");
+  const s1 = await api("POST", "/store/6/sweep", {body: {keep: []}});
+  ok(s1.status === 200 && s1.data.removed === 0 && existsSync(blob(dead.data.sha256)) && existsSync(blob(stored.data.sha256)),
+    "sweep: one list (even an empty, wrong one) only marks — nothing is removed");
+  const old = new Date(Date.now() - 3 * 86400000);
+  const { utimesSync } = await import("node:fs");
+  for (const sha of [dead.data.sha256, again3.data.sha256]) utimesSync(blob(sha), old, old);
+  const marksFile = join(ROOT, "store", "6", ".sweep.json");
+  const marks = JSON.parse(readFileSync(marksFile, "utf8"));
+  for (const sha of Object.keys(marks)) marks[sha] = Date.now() - 2 * 86400000;
+  writeFileSync(marksFile, JSON.stringify(marks));
+  await api("PUT", "/store/6", {body: Buffer.from("снова сохранённое")});
+  const s2 = await api("POST", "/store/6/sweep", {body: {keep: allLive}});
+  ok(s2.data.removed === 1 && !existsSync(blob(dead.data.sha256)) && existsSync(blob(live.data.sha256)) && existsSync(blob(stored.data.sha256)),
+    "sweep: an object unlisted at two cleanups a day apart is removed, listed ones stay");
+  ok(existsSync(blob(again3.data.sha256)), "sweep: an object stored again after its mark is kept (the mark starts over)");
+  ok((await api("GET", "/store/6/" + live.data.sha256, {raw: true})).data.toString("utf8") === "живое вложение", "a live attachment reads back after the cleanup");
+
+  // Archive of a draft not used for a long time, and its return on the next use.
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "сессия движка");
+  const filesBefore = (await api("GET", "/workspaces/6/chats/1/index")).data.files.map(f => f.path + ":" + f.sha).sort().join();
+  const commitsBefore = subjects(draftGit(1)).length;
+  const long = new Date(Date.now() - 40 * 86400000);
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "used"), "0");
+  utimesSync(join(ROOT, "projects", "6", "chats", "1", "used"), long, long);
+  mkdirSync(join(ROOT, "archive", "6", "999"), {recursive: true});
+  writeFileSync(join(ROOT, "archive", "6", "999", "draft.bundle.tmp"), "незаконченный архив");
+  mkdirSync(join(ROOT, "projects", "6", "tmp"), {recursive: true});
+  writeFileSync(join(ROOT, "projects", "6", "tmp", "upload-old"), "x");
+  utimesSync(join(ROOT, "projects", "6", "tmp", "upload-old"), old, old);
+  writeFileSync(join(ROOT, "projects", "6", "tmp", "upload-fresh"), "x");
+  const hk = await api("POST", "/control/housekeeping");
+  ok(hk.status === 200 && hk.data.archived === 1 && !existsSync(join(ROOT, "projects", "6", "chats", "1")) && existsSync(join(ROOT, "archive", "6", "1", "state.json"))
+    && existsSync(join(ROOT, "archive", "6", "1", "draft.bundle")), "housekeeping: a draft unused for 40 days is packed into the archive and taken off the disk");
+  ok(existsSync(join(OUTSIDE, "secret.txt")), "the agent's link in that draft was removed, not walked through: the folder outside is intact");
+  ok(hk.data.unfinishedArchives === 1 && !existsSync(join(ROOT, "archive", "6", "999")) && hk.data.temporary >= 1 && !existsSync(join(ROOT, "projects", "6", "tmp", "upload-old"))
+    && existsSync(join(ROOT, "projects", "6", "tmp", "upload-fresh")), "housekeeping: an unfinished archive and old temporary files are removed, fresh ones kept");
+  ok(hk.data.gc >= 1 && existsSync(join(ROOT, "projects", "6", ".gc")) && (await api("POST", "/control/housekeeping")).data.gc === 0, "housekeeping: git gc of the repository and drafts, then not again before gcDays");
+  ok((await api("GET", "/workspaces/6/usage?fresh=1")).data.chats.some(c => c.chat === 1 && c.state === "archived"), "usage shows the chat's draft as archived");
+  const filesAfter = (await api("GET", "/workspaces/6/chats/1/index")).data.files.map(f => f.path + ":" + f.sha).sort().join();
+  ok(filesAfter === filesBefore && subjects(draftGit(1)).length === commitsBefore && !existsSync(join(ROOT, "archive", "6", "1"))
+    && readFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "utf8") === "сессия движка", "first use restores the draft: same files, same history, the engine's session back");
+  const back1 = await runOnce(1, "#fread=site/index.html #fwrite=after-archive.txt:ok");
+  ok(back1.status === "succeeded" && /site\/index.html=/.test(back1.finish.text) && git(draftGit(1), "rev-parse", "--abbrev-ref", "HEAD").trim() === "chat/1", "a run in the restored draft works on branch chat/1");
+  // A crash after the archive was written but before the draft was removed: the archive wins, nothing is lost.
+  writeFileSync(join(ROOT, "projects", "6", "chats", "2", "used"), "0");
+  utimesSync(join(ROOT, "projects", "6", "chats", "2", "used"), long, long);
+  await api("POST", "/control/housekeeping");
+  mkdirSync(join(draftDir(2), "half"), {recursive: true});
+  writeFileSync(join(draftDir(2), "half", "junk.txt"), "остаток");
+  const restored2 = await api("GET", "/workspaces/6/chats/2/index");
+  ok(restored2.status === 200 && restored2.data.files.some(f => f.path === "site/a.html") && !existsSync(join(draftDir(2), "half")), "a half-removed draft with its archive in place is restored from the archive");
+  ok(spawnSync("git", ["-c", "safe.directory=*", "--git-dir=" + draftGit(2), "fsck", "--no-progress", "--no-dangling"], {env: gitEnv}).status === 0, "the restored draft's repository is intact (fsck)");
+
+  // Quotas: the project's quota for uploads, the store and runs; the draft's limit; deletes always work.
+  const restart = async workspaces => {
+    writeFileSync(configFile, JSON.stringify({...config, workspaces: {...config.workspaces, ...workspaces}}));
+    executor.kill("SIGKILL");
+    await exited(executor);
+    await startExecutor();
+  };
+  const used6 = (await api("GET", "/workspaces/6/usage?fresh=1")).data.used;
+  await restart({quota: {diskFullPercent: 100, projectMb: (used6 + 300 * 1024) / MB}});
+  ok((await api("PUT", fileUrl(null, "quota/small.txt"), {body: Buffer.alloc(1024, 65), headers: {"x-skeeks-ai-user": "5"}})).status === 200, "quota: a small upload fits");
+  const over = await api("PUT", fileUrl(null, "quota/big.bin"), {body: Buffer.alloc(400 * 1024, 66), headers: {"x-skeeks-ai-user": "5"}});
+  ok(over.status === 507 && over.data.reason === "quota" && over.data.scope === "project" && /В проекте занято .* из .*Удалите ненужные файлы/.test(over.data.error) && over.data.quota > 0,
+    "quota: an upload above the project's quota — 507 with what is full and what to do");
+  const overStore = await api("PUT", "/store/6", {body: Buffer.alloc(600 * 1024, 67)});
+  ok(overStore.status === 507 && overStore.data.reason === "quota", "quota: an attachment above the project's quota — 507");
+  await restart({quota: {diskFullPercent: 100, projectMb: Math.max(1, used6 / MB - 0.2)}});
+  const full = await runOnce(1, "#fwrite=z.txt:z");
+  ok(full.status === "failed" && /^В проекте занято .* из .*попросите администратора увеличить место/.test(full.finish.text) && !existsSync(join(draftDir(1), "z.txt")),
+    "quota: a run in a full project is refused before it starts, with the same text in the chat");
+  ok((await api("DELETE", fileUrl(null, "quota/small.txt"), {headers: {"x-skeeks-ai-user": "5"}})).status === 200, "quota: a delete works in a full project");
+  await restart({quota: {diskFullPercent: 100, draftMb: 1}});
+  for (const n of [1, 2]) await api("PUT", fileUrl(1, "big/part" + n + ".bin"), {body: Buffer.alloc(700 * 1024, 68), headers: {"x-skeeks-ai-user": "5"}});
+  const draftFull = await runOnce(1, "#fwrite=y.txt:y");
+  ok(draftFull.status === "failed" && /^Черновик чата занимает .* предел для черновика/.test(draftFull.finish.text), "quota: a draft at its limit (the project's files + draftMb) — the run is refused with what to do");
+  await restart({quota: {diskFullPercent: 0}});
+  const refused = record(30, "#fwrite=d.txt:d");
+  const status = await deliver(refused);
+  const ready = await fetch(EXEC + "/health/ready").then(r => r.json());
+  ok(status === 507 && ready.status === "disk-full" && ready.disk.limit === 0 && journal.some(l => l.includes('"disk.full"')), "disk above quota.diskFullPercent: new runs refused (507), readiness «disk-full», journal «disk.full»");
+  await restart({quota: {diskFullPercent: 100}});
+
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("Привет") || l.includes("#fwrite"));
   ok(leaks.length === 0, "journal: no keys, tokens, file contents or message texts");
 
   executor.kill("SIGKILL");
-  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, the store of attachments, attachments in the draft, selective transfer, per-file resolutions, crash and graceful restart in the middle of a run, one project per chat, journal.");
+  console.log("OK: " + checks + " checks — first run creates the draft, next run continues it, commit per run, paths and links refused, transfer, two chats side by side, divergence with «mine»/«project», refresh from the project (fast-forward, divergence, «agent», «mine», «project»), uploads and deletes, the store of attachments, attachments in the draft, selective transfer, per-file resolutions, crash and graceful restart in the middle of a run, one project per chat, storage (usage, two-pass store cleanup, draft archive and return, housekeeping, quotas, disk), journal.");
 } catch (error) {
   console.log(error.message);
   console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));

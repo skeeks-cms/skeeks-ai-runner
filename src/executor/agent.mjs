@@ -422,7 +422,8 @@ function doneSummary(s) {
  * One run, from agentStart to agentFinish (or agentRelease). `engines` resolves the chat's engine profile.
  */
 export async function work(run, {engines, options, workspaces = null}) {
-  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, blobs: workspaces?.blobs ?? null};
+  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, blobs: workspaces?.blobs ?? null,
+    retention: workspaces?.config.storage?.retention ?? null};
   const job = await run.bridge("agentStart", {});
   if (job.done) return {done: true};
   run.markStarted();
@@ -446,7 +447,9 @@ export async function work(run, {engines, options, workspaces = null}) {
       folder = await workspaces.prepare({project: run.project.id, chat: run.chat, run: run.id, user: Number(chat.owner_id), stopped: () => !!run.stopReason});
     } catch (error) {
       run.checkStop();
-      run.log.warn("workspace.failed", {run: run.id, chat: run.chat, error});
+      run.log.warn("workspace.failed", {run: run.id, chat: run.chat, error, reason: error?.reason});
+      // A full quota is told as it is: what is full and what to do (the text of storage.mjs).
+      if (error?.status === 507) return run.finish({text: String(error.message).slice(0, 600), failed: true});
       return run.finish({text: "Рабочая папка чата недоступна: " + String(error?.message || error).slice(0, 300), failed: true});
     }
     s.workspace = folder.descriptor;
@@ -523,10 +526,16 @@ async function steps(s, run, job, options, folder) {
   // Screenshots and files attached to the answer go to the executor's store; the service gets their keys only.
   let attachments = [], screenshots = [...s.screenshots.values()];
   if (s.blobs) {
+    // A screenshot lives screenshotDays (retention): the service keeps the date and stops listing it after that.
+    const expiresAt = Math.floor(Date.now() / 1000) + (s.retention?.screenshotDays ?? 90) * 86400;
     try {
-      for (const shot of screenshots) attachments.push({name: shot.name, kind: "screenshot", ...await s.blobs.put(run.project.id, Buffer.from(shot.base64, "base64"))});
+      for (const shot of screenshots) attachments.push({name: shot.name, kind: "screenshot", expiresAt, ...await s.blobs.put(run.project.id, Buffer.from(shot.base64, "base64"))});
       screenshots = [];
-    } catch (error) { run.log.warn("screenshots.store", {run: run.id, error}); attachments = []; }
+    } catch (error) {
+      run.log.warn("screenshots.store", {run: run.id, error, reason: error?.reason});
+      attachments = [];
+      if (error?.status === 507) { screenshots = []; text = (text ?? "") + "\n\nСнимки экрана не сохранены: " + error.message; }
+    }
     attachments.push(...s.attachments.map(({path, ...item}) => item));
   }
   const ok = !(result.canceled || result.failed);
