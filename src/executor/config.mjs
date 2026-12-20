@@ -1,4 +1,5 @@
 import {readFileSync, statSync} from "node:fs";
+import {X509Certificate, createPrivateKey} from "node:crypto";
 import {homedir} from "node:os";
 import {isAbsolute, resolve, dirname} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
@@ -77,6 +78,64 @@ export function secretFile(path, label, problems) {
   }
 }
 
+const LOCAL_HOSTS = ["127.0.0.1", "::1", "localhost"];
+
+/**
+ * listen.tls: {host, port, certFile, keyFile} — the HTTPS listener. The certificate (the chain, PEM) is public, the key is
+ * a secret file (secretFile: 600, or 640 with the service's group). The files are read again on SIGHUP (systemctl reload).
+ */
+function normalizeTls(raw, base, problems) {
+  if (raw === undefined || raw === null || raw === false) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) { problems.push("listen.tls — объект {host, port, certFile, keyFile}"); return null; }
+  const tls = {
+    host: typeof raw.host === "string" && raw.host.trim() ? raw.host.trim() : "",
+    port: int(raw.port, 18765, 1, 65535, "listen.tls.port", problems),
+    certFile: expand(raw.certFile, base) || "",
+    keyFile: expand(raw.keyFile, base) || "",
+  };
+  if (!tls.host) problems.push("listen.tls.host — адрес машины, на котором служба принимает HTTPS (не 0.0.0.0: на машине есть другие службы)");
+  if (!tls.certFile) problems.push("listen.tls.certFile — файл сертификата с цепочкой (PEM, fullchain.pem)");
+  if (!tls.keyFile) problems.push("listen.tls.keyFile — файл закрытого ключа сертификата (PEM)");
+  if (tls.certFile && tls.keyFile) {
+    const read = readTls(tls, problems);
+    if (read) tls.certificate = read.certificate;
+  }
+  return tls;
+}
+
+/**
+ * Reads the certificate and the key of listen.tls: {key, cert, certificate: {subject, names, validTo, daysLeft}} or null
+ * with the problem in problems. Used at start and on every reload.
+ */
+export function readTls(tls, problems) {
+  let cert;
+  try {
+    cert = readFileSync(tls.certFile, "utf8");
+  } catch (error) {
+    problems.push("listen.tls.certFile: " + tls.certFile + (error.code === "ENOENT" ? " не найден" : " не читается (" + error.code + ")"));
+    return null;
+  }
+  const key = secretFile(tls.keyFile, "listen.tls.keyFile", problems);
+  if (!key) return null;
+  let x509;
+  try {
+    x509 = new X509Certificate(cert);
+  } catch {
+    problems.push("listen.tls.certFile: " + tls.certFile + " — не сертификат PEM");
+    return null;
+  }
+  try {
+    if (!x509.checkPrivateKey(createPrivateKey(key))) { problems.push("listen.tls.keyFile не подходит к сертификату listen.tls.certFile"); return null; }
+  } catch {
+    problems.push("listen.tls.keyFile: " + tls.keyFile + " — не закрытый ключ PEM");
+    return null;
+  }
+  const validTo = new Date(x509.validTo);
+  const names = String(x509.subjectAltName || "").split(",").map(n => n.trim().replace(/^(DNS|IP Address):/, "")).filter(Boolean);
+  return {key, cert, certificate: {subject: x509.subject.replace(/\n/g, ", "), names, validTo: validTo.toISOString(),
+    daysLeft: Math.floor((validTo.getTime() - Date.now()) / 86400000)}};
+}
+
 const int = (value, fallback, min, max, label, problems) => {
   if (value === undefined || value === null) return fallback;
   if (!Number.isInteger(value) || value < min || value > max) { problems.push(label + " — целое число от " + min + " до " + max); return fallback; }
@@ -150,6 +209,8 @@ export function normalize(raw, base = process.cwd()) {
       port: int(listen.port, 18764, 1, 65535, "listen.port", problems),
       // Addresses allowed to call the service; empty — any that reach the listening address (keep it local then).
       allowFrom: Array.isArray(listen.allowFrom) ? listen.allowFrom.filter(a => typeof a === "string" && a.trim()).map(a => a.trim()) : [],
+      // A second listener over HTTPS for the CRM on another machine (README «Связь с боевой CRM»); null — none.
+      tls: null,
     },
     service: {url: "", origin: "", bridgeKeyFile: expand(service.bridgeKeyFile, base), allowedTargets: []},
     runs: {
@@ -173,8 +234,12 @@ export function normalize(raw, base = process.cwd()) {
   // Backups of the working folders with restic (backup.mjs): the commands backup and backup-check.
   config.backup = normalizeBackup(raw.backup, value => expand(value, base), problems, secretFile);
   if (config.backup && !config.workspaces) problems.push("backup требует раздел workspaces: копируются рабочие папки");
+  config.listen.tls = normalizeTls(listen.tls, base, problems);
+  if (config.listen.tls && !LOCAL_HOSTS.includes(config.listen.tls.host) && !config.listen.allowFrom.length) {
+    problems.push("listen.tls.host " + config.listen.tls.host + " не локальный: задайте listen.allowFrom — адреса CRM, которым разрешено обращаться к службе");
+  }
   if (listen.allowFrom !== undefined && !Array.isArray(listen.allowFrom)) problems.push("listen.allowFrom — список адресов, которым разрешено обращаться к службе");
-  if (!["127.0.0.1", "::1", "localhost"].includes(config.listen.host) && !config.listen.allowFrom.length) {
+  if (!LOCAL_HOSTS.includes(config.listen.host) && !config.listen.allowFrom.length) {
     problems.push("listen.host " + config.listen.host + " не локальный: задайте listen.allowFrom — адреса CRM, которым разрешено обращаться к службе");
   }
   if (config.runs.heartbeatSeconds * 2 > config.runs.contactTimeoutSeconds) {

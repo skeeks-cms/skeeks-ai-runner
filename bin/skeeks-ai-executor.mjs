@@ -58,6 +58,12 @@ async function check() {
   const out = line => process.stdout.write(line + "\n");
   out("Настройки: " + path + " — в порядке.");
   out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервис: " + config.service.url + "; ключ связи: прочитан.");
+  if (config.listen.allowFrom.length) out("Допущенные адреса: " + config.listen.allowFrom.join(", ") + " (и сама машина).");
+  if (config.listen.tls) {
+    const t = config.listen.tls, c = t.certificate;
+    out("HTTPS: " + t.host + ":" + t.port + "; сертификат " + c.names.join(", ") + ", действует до " + c.validTo.slice(0, 10) + " (" +
+      (c.daysLeft < 0 ? "ИСТЁК — CRM не сможет подключиться" : c.daysLeft < 14 ? "осталось " + c.daysLeft + " дн. — продление не сработало?" : "осталось " + c.daysLeft + " дн.") + ").");
+  }
   out("Поручения: до " + config.runs.maxConcurrent + " одновременно, связь " + config.runs.heartbeatSeconds + " с / предел " + config.runs.contactTimeoutSeconds +
     " с, шагов до " + config.runs.maxSteps + ", шаг до " + config.runs.stepTimeoutSeconds + " с, остановка до " + config.runs.drainSeconds + " с.");
   const {loaded, problems} = await loadEngines(config);

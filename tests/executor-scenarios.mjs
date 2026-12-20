@@ -7,6 +7,7 @@
  * Nothing leaves this machine: the fake service listens on 127.0.0.1, the executor on a free local port.
  */
 import http from "node:http";
+import https from "node:https";
 import {spawn, spawnSync} from "node:child_process";
 import {mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -163,6 +164,86 @@ try {
   ok(missing.status === 78 && /нет файла настроек/.test(missing.stderr), "serve: no settings file — exit 78 with a clear message");
   const good = spawnSync(process.execPath, [BIN, "check", "--config", configFile], {encoding: "utf8"});
   ok(good.status === 0 && /Движок test: готов/.test(good.stdout) && !good.stdout.includes(KEY), "check: valid settings — engines listed, key not printed");
+
+  // --- HTTPS for the CRM on another machine (listen.tls): a self-signed pair made with openssl, if it is installed ---
+  const pair = name => {
+    const key = join(dir, name + ".key"), cert = join(dir, name + ".pem");
+    const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "30",
+      "-subj", "/CN=" + name, "-addext", "subjectAltName=IP:127.0.0.1,DNS:" + name], {encoding: "utf8", env: {...process.env, MSYS_NO_PATHCONV: "1"}});
+    if (made.status !== 0) return null;
+    try { chmodSync(key, 0o600); } catch {}
+    return {key, cert, pem: readFileSync(cert, "utf8")};
+  };
+  const first = pair("exec-one.test"), second = first && pair("exec-two.test");
+  if (!first || !second) {
+    console.log("SKIP listen.tls: openssl не найден");
+  } else {
+    const TLS_PORT = PORT + 2;
+    const tlsConfig = (tls, extra = {}) => ({...config, listen: {host: "127.0.0.1", port: PORT + 3, tls, ...extra}});
+    const tlsFile = join(dir, "tls.json");
+    const checkTls = (tls, extra) => {
+      writeFileSync(tlsFile, JSON.stringify(tlsConfig(tls, extra)));
+      return spawnSync(process.execPath, [BIN, "check", "--config", tlsFile], {encoding: "utf8"});
+    };
+    const okCheck = checkTls({host: "127.0.0.1", port: TLS_PORT, certFile: first.cert, keyFile: first.key});
+    ok(okCheck.status === 0 && /HTTPS: 127\.0\.0\.1:\d+; сертификат 127\.0\.0\.1, exec-one\.test, действует до \d{4}-\d\d-\d\d \(осталось 29 дн\.\)/.test(okCheck.stdout),
+      "check: listen.tls — the address, the names and the validity of the certificate are shown");
+    const publicTls = checkTls({host: "0.0.0.0", port: TLS_PORT, certFile: first.cert, keyFile: first.key});
+    ok(publicTls.status === 78 && /listen\.tls\.host 0\.0\.0\.0 не локальный: задайте listen\.allowFrom/.test(publicTls.stderr), "check: a public HTTPS address without listen.allowFrom is refused");
+    const mismatch = checkTls({host: "127.0.0.1", port: TLS_PORT, certFile: first.cert, keyFile: second.key});
+    ok(mismatch.status === 78 && /не подходит к сертификату/.test(mismatch.stderr), "check: a key of another certificate is refused");
+    const noFiles = checkTls({host: "127.0.0.1"});
+    ok(noFiles.status === 78 && /listen\.tls\.certFile/.test(noFiles.stderr) && /listen\.tls\.keyFile/.test(noFiles.stderr), "check: listen.tls without files — both named");
+    if (process.platform !== "win32") {
+      chmodSync(first.key, 0o644);
+      const openKey = checkTls({host: "127.0.0.1", port: TLS_PORT, certFile: first.cert, keyFile: first.key});
+      ok(openKey.status === 78 && /listen\.tls\.keyFile: .* открыт другим пользователям/.test(openKey.stderr), "check: a key readable by others is refused");
+      chmodSync(first.key, 0o600);
+    }
+
+    // The service: the same handler over HTTPS, the certificate read again on SIGHUP (Linux).
+    const live = join(dir, "live"), liveCert = join(dir, "live.pem"), liveKey = join(dir, "live.key");
+    writeFileSync(liveCert, first.pem); writeFileSync(liveKey, readFileSync(first.key)); try { chmodSync(liveKey, 0o600); } catch {}
+    writeFileSync(tlsFile, JSON.stringify(tlsConfig({host: "127.0.0.1", port: TLS_PORT, certFile: liveCert, keyFile: liveKey})));
+    const tlsLog = [];
+    const tlsExec = spawn(process.execPath, [BIN, "serve", "--config", tlsFile], {stdio: ["ignore", "pipe", "pipe"]});
+    tlsExec.stdout.setEncoding("utf8").on("data", d => tlsLog.push(...d.split("\n").filter(Boolean)));
+    tlsExec.stderr.setEncoding("utf8").on("data", d => tlsLog.push("STDERR " + d));
+    const call = (ca, path, headers = {}) => new Promise(resolve => {
+      const req = https.request({host: "127.0.0.1", port: TLS_PORT, path, ca, headers, method: path === "/runs" ? "POST" : "GET"}, res => {
+        const peer = res.socket.getPeerCertificate();
+        let text = ""; res.setEncoding("utf8").on("data", c => text += c).on("end", () => resolve({status: res.statusCode, subject: peer?.subject?.CN, text}));
+      });
+      req.on("error", error => resolve({status: 0, error: error.code || error.message}));
+      req.end(path === "/runs" ? "{}" : undefined);
+    });
+    try {
+      await waitFor(async () => (await call(first.pem, "/health/live")).status === 200, 8000, "executor listens over HTTPS");
+      ok(true, "serve: listen.tls — /health/live answers over HTTPS with the configured certificate");
+      ok(tlsLog.some(l => l.includes("executor.listening.tls") && l.includes("exec-one.test")), "journal: executor.listening.tls with the names of the certificate");
+      const noKey = await call(first.pem, "/runs");
+      ok(noKey.status === 403, "HTTPS: without the bridge key — 403, as over HTTP");
+      const plainLocal = await fetch("http://127.0.0.1:" + (PORT + 3) + "/health/live");
+      ok(plainLocal.ok, "the local HTTP listener stays (checks on the machine, a tunnel of the stand)");
+      const wrongCa = await call(second.pem, "/health/live");
+      ok(wrongCa.status === 0, "HTTPS: a client that trusts another certificate does not connect (" + wrongCa.error + ")");
+      if (process.platform !== "win32") {
+        writeFileSync(liveCert, second.pem); writeFileSync(liveKey, readFileSync(second.key));
+        tlsExec.kill("SIGHUP");
+        await waitFor(() => tlsLog.some(l => l.includes("tls.reloaded")), 5000, "tls.reloaded");
+        const after = await call(second.pem, "/health/live");
+        ok(after.status === 200 && after.subject === "exec-two.test" && tlsExec.exitCode === null, "SIGHUP: the new certificate is served, the service keeps running");
+        writeFileSync(liveKey, readFileSync(first.key));
+        tlsExec.kill("SIGHUP");
+        await waitFor(() => tlsLog.some(l => l.includes("tls.reload.failed")), 5000, "tls.reload.failed");
+        const kept = await call(second.pem, "/health/live");
+        ok(kept.status === 200 && kept.subject === "exec-two.test", "SIGHUP with a broken pair: the previous certificate stays, error in the journal");
+      }
+    } finally {
+      tlsExec.kill("SIGTERM");
+      await exited(tlsExec);
+    }
+  }
 
   // --- the browser: a trial launch of Chromium with its sandbox, not «the module is found» (a test double of playwright) ---
   const FAKE_PW = fileURLToPath(new URL("./fake-playwright", import.meta.url));

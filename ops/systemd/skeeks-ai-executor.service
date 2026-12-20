@@ -29,6 +29,8 @@ Restart=always
 RestartSec=5
 # Exit code 78: the settings are incomplete — restarting will not help.
 RestartPreventExitStatus=78
+# Reload: SIGHUP — the HTTPS certificate and key (listen.tls) are read again; runs go on. The certbot deploy hook calls it.
+ExecReload=/bin/kill -HUP $MAINPID
 KillSignal=SIGTERM
 TimeoutStopSec=150
 
@@ -40,8 +42,9 @@ MemoryMax=1500M
 CPUQuota=150%
 TasksMax=256
 
-# Who may reach the port: listen.host 127.0.0.1 (default), or a public address together with
-# listen.allowFrom (checked by the executor) and a host firewall rule for the CRM address only.
+# Who may reach the port: listen.host 127.0.0.1 (default); the CRM on another machine — the HTTPS listener listen.tls on
+# one address of the machine together with listen.allowFrom (checked by the executor) and a host firewall rule for the
+# CRM address only (README «Связь с боевой CRM»).
 # Do not use IPAddressDeny/IPAddressAllow here: they also cut the executor's own outgoing calls
 # (CRM bridge, model providers).
 

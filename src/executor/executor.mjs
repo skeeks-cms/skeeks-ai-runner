@@ -1,4 +1,6 @@
 import http from "node:http";
+import https from "node:https";
+import {readTls} from "./config.mjs";
 import {createHash, timingSafeEqual} from "node:crypto";
 import {loadEngine} from "../engine.mjs";
 import {Run, Stop} from "./run.mjs";
@@ -252,6 +254,28 @@ export async function serve({config, log}) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
   log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()], workspaces: !!workspaces,
     unavailable: Object.keys(problems).length ? Object.keys(problems) : undefined});
+  // HTTPS for the CRM on another machine: the same handler, so listen.allowFrom sees the CRM's real address and the
+  // local-only /control/* points stay local (a TLS proxy in front would make every caller 127.0.0.1).
+  let tlsServer = null;
+  if (config.listen.tls) {
+    const t = config.listen.tls, tlsProblems = [];
+    const files = readTls(t, tlsProblems);
+    if (!files) throw new Error(tlsProblems.join("; "));
+    tlsServer = https.createServer({key: files.key, cert: files.cert, minVersion: "TLSv1.2"}, executor.handler);
+    tlsServer.requestTimeout = 30000;
+    await new Promise((resolve, reject) => { tlsServer.once("error", reject); tlsServer.listen(t.port, t.host, resolve); });
+    log.info("executor.listening.tls", {host: t.host, port: t.port, names: files.certificate.names, validTo: files.certificate.validTo,
+      daysLeft: files.certificate.daysLeft});
+  }
+  // SIGHUP (systemctl reload, the certbot deploy hook): read the certificate and the key again; a broken pair keeps the old one.
+  const reload = () => {
+    if (!tlsServer) return log.info("executor.reload", {tls: false});
+    const t = config.listen.tls, tlsProblems = [];
+    const files = readTls(t, tlsProblems);
+    if (!files) return log.error("tls.reload.failed", {problems: tlsProblems});
+    tlsServer.setSecureContext({key: files.key, cert: files.cert, minVersion: "TLSv1.2"});
+    log.info("tls.reloaded", {names: files.certificate.names, validTo: files.certificate.validTo, daysLeft: files.certificate.daysLeft});
+  };
   let stopping = false;
   const shutdown = async signal => {
     if (stopping) return;
@@ -260,11 +284,13 @@ export async function serve({config, log}) {
     await executor.drain();
     workspaces?.storage.stop();
     server.close();
+    tlsServer?.close();
     log.info("executor.stopped", {});
     setTimeout(() => process.exit(0), 100).unref();
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+  if (process.platform !== "win32") process.on("SIGHUP", reload);
   process.on("skeeks:drained", () => shutdown("control"));
-  return {server, executor};
+  return {server, tlsServer, executor};
 }
