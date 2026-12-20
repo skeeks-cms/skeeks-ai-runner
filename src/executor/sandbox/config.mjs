@@ -34,6 +34,16 @@ export function hostRule(text) {
   return {host: match[2].toLowerCase(), subdomains: !!match[1], port};
 }
 
+/**
+ * Package indexes an installation may open for its engines by name (sandbox.network.packageIndexes): their hosts get full
+ * access like sandbox.network.allow. None by default — which outside services engines may reach is the owner's decision.
+ * With internet «read» an index is often readable anyway (downloads are reads), within the read limits.
+ */
+export const PACKAGE_INDEXES = {
+  pypi: ["pypi.org", "files.pythonhosted.org"],
+  npm: ["registry.npmjs.org"],
+};
+
 export function normalizeSandbox(raw, base, problems) {
   const s = raw ?? {};
   if (typeof s !== "object" || Array.isArray(s)) { problems.push("sandbox — объект настроек среды запуска"); return normalizeSandbox({}, base, []); }
@@ -53,6 +63,8 @@ export function normalizeSandbox(raw, base, problems) {
     return rule;
   }).filter(Boolean);
   if (network.internet !== undefined && !["read", "off"].includes(network.internet)) problems.push("sandbox.network.internet — read или off");
+  const indexes = strings(network.packageIndexes, "sandbox.network.packageIndexes", problems);
+  for (const name of indexes) if (!PACKAGE_INDEXES[name]) problems.push("sandbox.network.packageIndexes: «" + name + "» — одно из " + Object.keys(PACKAGE_INDEXES).join(", "));
 
   const config = {
     mode: MODES.includes(mode) ? mode : "none",
@@ -71,7 +83,8 @@ export function normalizeSandbox(raw, base, problems) {
     },
     network: {
       // Hosts with full access (sending allowed): model providers reached without the gateway, package registries.
-      allow: rules(network.allow, "sandbox.network.allow"),
+      allow: [...rules(network.allow, "sandbox.network.allow"), ...indexes.flatMap(name => PACKAGE_INDEXES[name] ?? []).map(hostRule)],
+      packageIndexes: indexes.filter(name => PACKAGE_INDEXES[name]),
       // Hosts never reachable, whatever the run asks (the CRM, internal names).
       deny: rules(network.deny, "sandbox.network.deny"),
       // Other hosts: "read" — reading only (owner decision 19.12.2026, item 7), "off" — unreachable.

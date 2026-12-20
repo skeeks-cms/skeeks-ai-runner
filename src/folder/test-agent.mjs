@@ -16,6 +16,8 @@
  *   #steps=N            N tool events one after another
  *   #prompthas=TEXT     show «промт:TEXT=да|нет»: whether the executor's prompt holds TEXT
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
+ *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
+ *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
  *
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
  * directives are done: a run continued after a restart goes on from the directive it was stopped at.
@@ -137,6 +139,13 @@ for (let index = start; index < directives.length; index++) {
       break;
     case "refuse": process.stderr.write("TEST-REFUSAL\n"); process.exit(3); break;
     case "silent": process.exit(0); break;
+    case "usage": out({type: "usage", input: Number(arg) || 0, cached: Math.floor((Number(arg) || 0) / 2), output: 7, model: "test", costUsd: 0}); break;
+    case "crash":
+      // What Codex printed when its own sandbox could not start inside ours: the executor must not read it as «not started».
+      process.stdout.write("panic: image too large to view\n");
+      process.stderr.write("bwrap: No permissions to create a new namespace\nTEST-CRASH token=" + process.env.SKEEKS_AI_MCP_TOKEN + "\n");
+      process.exit(1);
+      break;
     default: break;
   }
   state.done[key] = index + 1;

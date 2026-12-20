@@ -1,3 +1,5 @@
+import {readdir, readFile} from "node:fs/promises";
+import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 
 /**
@@ -73,9 +75,10 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             return [];
           case "turn.completed": {
             const u = event.usage ?? {};
-            // Codex reports the totals of the whole session: the executor counts the run's part (folder.mjs).
+            // Codex reports the totals of the whole session: the executor counts the run's part (folder.mjs). Its
+            // output_tokens already hold the reasoning (total_tokens = input + output in the session journal).
             return [{type: "usage", sessionTotals: true, input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
-              output: (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0), model: lastModel ?? undefined}];
+              output: Number(u.output_tokens) || 0, model: lastModel ?? undefined}];
           }
           case "turn.failed":
             return [{type: "error", message: refusal(event.error?.message)}];
@@ -85,6 +88,28 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             return [];
         }
       });
+    },
+    /**
+     * Usage of a launch stopped before turn.completed (a stop, the deadline, the memory limit, a crash): Codex writes
+     * every model call into its session journal (CODEX_HOME/sessions/…/rollout-…-<session>.jsonl) as a token_count
+     * event with the session's totals (checked on 0.145–0.179). The last totals and the calls after `since` are returned.
+     */
+    async recoverUsage({home, session, since}) {
+      const file = await findRollout(join(home, "sessions"), session);
+      if (!file) return null;
+      let last = null, calls = 0, previous = since?.input ?? 0;
+      for (const line of (await readFile(file, "utf8")).split("\n")) {
+        if (!line.includes('"token_count"')) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        const t = event?.payload?.type === "token_count" ? event.payload.info?.total_token_usage : null;
+        if (!t || typeof t !== "object") continue;
+        const input = Number(t.input_tokens) || 0;
+        if (input > previous) { calls++; previous = input; }
+        last = {input, cached: Number(t.cached_input_tokens) || 0, output: Number(t.output_tokens) || 0};
+      }
+      if (!last || (since && last.input <= since.input && last.output <= since.output)) return null;
+      return {sessionTotals: true, ...last, calls, model: lastModel ?? undefined};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";
@@ -98,4 +123,15 @@ function refusal(message) {
   if (/usage limit|rate limit|quota|429/i.test(text)) return "Codex: лимит аккаунта или частоты запросов исчерпан. " + brief(text, 200);
   if (/401|unauthorized|not logged in|login/i.test(text)) return "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200);
   return "Codex завершил работу с ошибкой: " + brief(text, 300);
+}
+
+/** The session journal of one Codex session: sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl. */
+async function findRollout(dir, session, depth = 0) {
+  let entries;
+  try { entries = await readdir(dir, {withFileTypes: true}); } catch { return null; }
+  for (const entry of entries.sort((a, b) => b.name.localeCompare(a.name))) {
+    if (entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith("-" + session + ".jsonl")) return join(dir, entry.name);
+    if (entry.isDirectory() && depth < 3) { const found = await findRollout(join(dir, entry.name), session, depth + 1); if (found) return found; }
+  }
+  return null;
 }

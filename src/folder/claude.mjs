@@ -45,10 +45,27 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
       };
     },
     reader() {
+      // Usage is counted per model call as it comes (an assistant message carries its call's usage; one call may come
+      // as several messages with the same id), so a launch stopped by the limit of memory, the deadline or a stop
+      // still reports what the model did. The final result only adds what the calls did not show.
+      const calls = new Map(), shown = {input: 0, cached: 0, output: 0, calls: 0};
+      const callUsage = message => {
+        const u = message?.usage;
+        if (!u || typeof u !== "object") return [];
+        const id = typeof message.id === "string" ? message.id : "call-" + calls.size;
+        const now = {input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0};
+        const before = calls.get(id);
+        const delta = {input: Math.max(0, now.input - (before?.input ?? 0)), cached: Math.max(0, now.cached - (before?.cached ?? 0)), output: Math.max(0, now.output - (before?.output ?? 0))};
+        calls.set(id, {input: Math.max(now.input, before?.input ?? 0), cached: Math.max(now.cached, before?.cached ?? 0), output: Math.max(now.output, before?.output ?? 0)});
+        if (!before) shown.calls++;
+        for (const key of ["input", "cached", "output"]) shown[key] += delta[key];
+        if (before && !delta.input && !delta.cached && !delta.output) return [];
+        return [{type: "usage", ...delta, calls: before ? 0 : 1, model: typeof message.model === "string" && message.model ? message.model : undefined, partial: true}];
+      };
       return jsonLines(event => {
         if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{type: "session", id: event.session_id}];
         if (event.type === "assistant") {
-          const out = [];
+          const out = callUsage(event.message);
           for (const block of event.message?.content ?? []) {
             if (block.type === "text" && typeof block.text === "string" && block.text.trim()) out.push({type: "message", text: block.text});
             else if (block.type === "tool_use") { const label = toolLabel(block.name, block.input ?? {}); if (label) out.push({type: "tool", label}); }
@@ -59,10 +76,13 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
           const out = [];
           if (typeof event.session_id === "string") out.push({type: "session", id: event.session_id});
           const u = event.usage ?? {};
-          out.push({type: "usage", input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
-            cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, model: Object.keys(event.modelUsage ?? {})[0] || undefined,
+          const total = {input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+            cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, calls: Number(event.num_turns) || 1};
+          // The result holds the totals of this launch: what the calls already reported is not counted twice.
+          out.push({type: "usage", input: Math.max(0, total.input - shown.input), cached: Math.max(0, total.cached - shown.cached),
+            output: Math.max(0, total.output - shown.output), calls: Math.max(0, total.calls - shown.calls), model: Object.keys(event.modelUsage ?? {})[0] || undefined,
             // The CLI reports the cost of the whole session, earlier runs of a resumed session included.
-            sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined, calls: Number(event.num_turns) || 1});
+            sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined});
           if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});
           else if (typeof event.result === "string") out.push({type: "result", text: event.result});
           return out;

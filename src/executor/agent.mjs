@@ -516,6 +516,9 @@ async function steps(s, run, job, options, folder) {
     else if (error?.engineFailure === true) { text = error.message; result = {failed: true}; }
     else { run.log.warn("run.error", {run: run.id, error}); text = "Не удалось выполнить поручение: " + String(error?.message || "ошибка исполнителя").slice(0, 300); result = {failed: true}; }
   }
+  // Calls whose cost never came (a launch stopped before its result) leave the run's cost unknown.
+  if (s.usage?.costOpen) s.usage.costKnown = false;
+  if (s.usage) delete s.usage.costOpen;
   if (s.usage && s.lastCall) {
     if (s.contextParts && s.contextHistory) s.contextParts.tools = JSON.stringify(s.contextHistory).length;
     s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}};

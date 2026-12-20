@@ -128,6 +128,8 @@ export function supervise({child, limits, signal, kill, finish, watchDirs = [], 
         reason: why,
         ok: why === "exit" && code === 0,
         error: errorText(why, limits, found.detail ?? (spawnError ? (spawnError.code === "ENOENT" ? "нет программы " + spawnError.path : spawnError.message) : "")),
+        // Did the command itself start (an environment that knows it says so; otherwise — the process was spawned).
+        started: found.started ?? !spawnError,
         seconds: (Date.now() - started) / 1000,
         limits,
         ...(found.stats ?? {}),

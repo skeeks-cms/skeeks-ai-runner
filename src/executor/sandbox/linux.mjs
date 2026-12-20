@@ -28,7 +28,12 @@ import {closeServices, launchLimits, supervise, validateSpec, SandboxError} from
 const BRIDGE = fileURLToPath(new URL("./netbridge.mjs", import.meta.url));
 const PROXY_PORT = 3128, GATEWAY_PORT = 3129, SERVICE_PORT = 3130;
 const ETC = ["/etc/ssl", "/etc/ca-certificates", "/etc/ca-certificates.conf", "/etc/pki", "/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf",
-  "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types", "/etc/protocols", "/etc/services"];
+  "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types", "/etc/protocols", "/etc/services",
+  // Settings the ordinary tools of the engines read (README, «Средства движков»): fonts for drawing text, ImageMagick's
+  // configuration and limits, the system Python's own files (/etc/python3.12/sitecustomize.py).
+  "/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7"];
+/** /etc/python3 and /etc/python3.<minor> of this machine. */
+const etcPython = () => { try { return readdirSync("/etc").filter(name => /^python3(\.\d+)?$/.test(name)).map(name => "/etc/" + name); } catch { return []; } };
 const INSIDE_UID = 1000;
 
 function exec(command, args, {timeout = 15000, env} = {}) {
@@ -114,7 +119,7 @@ export function createLinuxSandbox(config, {log} = {}) {
     prepared = true;
   }
 
-  function bwrapArgs({spec, ctx, limits, sockets, feat}) {
+  function bwrapArgs({spec, ctx, limits, sockets, feat, startedFile}) {
     const args = ["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--unshare-cgroup-try",
       "--uid", String(INSIDE_UID), "--gid", String(INSIDE_UID), "--die-with-parent", "--new-session", "--hostname", "skai", "--clearenv"];
     // Engines' own sandboxes are switched off inside ours, so nothing inside needs to create namespaces.
@@ -128,7 +133,7 @@ export function createLinuxSandbox(config, {log} = {}) {
     args.push("--proc", "/proc", "--dev", "/dev");
     if (feat.tmpfsSize) args.push("--size", String(limits.tmpMb * 1048576));
     args.push("--tmpfs", "/tmp", "--dir", "/run/skai", "--dir", "/var/tmp");
-    for (const path of cfg.etcPaths ?? ETC) args.push("--ro-bind-try", path, path);
+    for (const path of cfg.etcPaths ?? [...ETC, ...etcPython()]) args.push("--ro-bind-try", path, path);
     for (const name of ["passwd", "group", "hosts", "resolv.conf", "nsswitch.conf"]) args.push("--ro-bind", join(runtimeRoot, "etc", name), "/etc/" + name);
     for (const path of cfg.readOnlyPaths) args.push("--ro-bind", path, path);
     args.push("--bind", spec.draftDir, "/work");
@@ -138,6 +143,8 @@ export function createLinuxSandbox(config, {log} = {}) {
     else if (cfg.protectGit && existsSync(join(spec.draftDir, ".git"))) args.push("--ro-bind", join(spec.draftDir, ".git"), "/work/.git");
     if (spec.projectDir) args.push("--ro-bind", spec.projectDir, "/project");
     if (spec.engineDir) args.push("--bind", spec.engineDir, "/engine");
+    // The mark of a started command (see `started` in run): the only file of the runtime folder writable inside.
+    args.push("--bind", startedFile, "/run/skai/started");
     // Node (the bridge needs it, engines too): the executor's own binary, mounted alone when it lives outside /usr.
     if (ctx.node !== process.execPath) args.push("--ro-bind", process.execPath, ctx.node);
     const node = ctx.node;
@@ -151,7 +158,10 @@ export function createLinuxSandbox(config, {log} = {}) {
       NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", NODE_USE_ENV_PROXY: "1"});
     Object.assign(env, typeof spec.env === "function" ? spec.env(ctx) : spec.env ?? {});
     for (const [name, value] of Object.entries(env)) if (value !== undefined && value !== null) args.push("--setenv", name, String(value));
-    const command = [];
+    // The first thing inside the environment is a mark «bwrap set it up, the command starts»: a failure of the
+    // environment and a command that started and failed are told apart by it, not by the command's own output
+    // (an engine may print «bwrap: …» itself — Codex tries its own sandbox).
+    const command = ["/bin/sh", "-c", 'echo 1 > /run/skai/started; exec "$@"', "skai-start"];
     if (sockets.length) command.push(node, "/run/skai/netbridge.mjs", ...sockets.map(socket => socket.port + "=/run/skai/" + socket.name), "--");
     command.push(typeof spec.command === "function" ? spec.command(ctx) : spec.command, ...(typeof spec.args === "function" ? spec.args(ctx) : spec.args ?? []));
     return {options: args, command};
@@ -240,7 +250,10 @@ export function createLinuxSandbox(config, {log} = {}) {
       rmSync(runDir, {recursive: true, force: true});
     };
     try { await spec.setup?.(ctx); } catch (error) { await release(); throw error; }
-    const inner = bwrapArgs({spec, ctx, limits, sockets, feat});
+    const startedFile = join(runDir, "started");
+    writeFileSync(startedFile, "", {mode: system ? 0o666 : 0o600});
+    if (system) chmodSync(startedFile, 0o666);
+    const inner = bwrapArgs({spec, ctx, limits, sockets, feat, startedFile});
     const optionsFile = join(runDir, "bwrap.args");
     writeFileSync(optionsFile, inner.options.join("\0") + "\0", {mode: system ? 0o644 : 0o600});
     // Under the system manager the shell of the unit is the project's user: the record of the exit code must be writable for it.
@@ -288,6 +301,9 @@ export function createLinuxSandbox(config, {log} = {}) {
         const found = {stats: {...stats, network: egress?.stats ?? null, gateway: gateway?.stats ?? null}};
         const recorded = (() => { try { const text = readFileSync(optionsFile + ".exit", "utf8").trim(); return text === "" ? null : Number(text); } catch { return null; } })();
         if (recorded !== null) found.code = code = recorded;
+        // Did the command itself start: the mark written inside (bwrapArgs) before the command, not a guess from stderr.
+        const began = (() => { try { return readFileSync(startedFile, "utf8").trim() === "1"; } catch { return false; } })();
+        found.started = began;
         if (code !== 0 && !reason) await new Promise(resolve => setTimeout(resolve, 30));
         if (exceeded) found.reason = exceeded;
         if (code !== 0 || reason || recorded === null) {
@@ -297,8 +313,8 @@ export function createLinuxSandbox(config, {log} = {}) {
           if (!reason && !exceeded) {
             if (result === "oom-kill") found.reason = "memory";
             else if (result === "timeout") found.reason = "timeout";
-            else if (/^LoadState=not-found$/m.test(show.stdout) || show.code !== 0) { found.reason = "failed"; found.detail = (lastError.trim().split("\n").pop() ?? "") + managerHint(lastError, uid); }
-            else if (/^bwrap: /m.test(lastError) && code === 1) { found.reason = "failed"; found.detail = /^bwrap: (.*)$/m.exec(lastError)[1]; }
+            else if (!began && (/^LoadState=not-found$/m.test(show.stdout) || show.code !== 0)) { found.reason = "failed"; found.detail = (lastError.trim().split("\n").pop() ?? "") + managerHint(lastError, uid); }
+            else if (!began && code !== 0) { found.reason = "failed"; found.detail = /^bwrap: (.*)$/m.exec(lastError)?.[1] ?? ((lastError.trim().split("\n").pop() ?? "") + managerHint(lastError, uid)); }
             else if (recorded === null) { found.reason = "aborted"; found.detail = "служба запуска остановлена"; }
           }
           if (!system) {

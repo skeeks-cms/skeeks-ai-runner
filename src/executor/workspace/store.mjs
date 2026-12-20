@@ -35,6 +35,13 @@ const MB = 1024 * 1024;
 export const DEFAULT_GITIGNORE = ["node_modules/", "dist/", ".cache/", "*.log", ".attachments/"];
 /** The folder of the chat's attachments inside a draft: excluded from commits even without .gitignore. */
 export const ATTACHMENTS = ".attachments";
+/**
+ * The draft's Python environment (python3 -m venv .venv): an engine installs packages only there (PIP_REQUIRE_VIRTUALENV,
+ * src/folder/index.mjs homeEnv). It is rebuilt from the packages' names, so it is excluded like the attachments: no commit,
+ * no listing, no transfer, no backup (backup.mjs); an archived draft drops it and tells the next run.
+ */
+export const PYTHON_ENV = ".venv";
+const DRAFT_EXCLUDES = ["/" + ATTACHMENTS + "/", "/" + PYTHON_ENV + "/"];
 const RESOLUTIONS = {transfer: ["mine", "project"], refresh: ["mine", "project", "agent"]};
 /** An attachment name for the draft: no path separators nor characters Windows cannot store. */
 const fileName = name => String(name ?? "").replace(/[<>:"|?*\\/\u0000-\u001f\u007f]/g, "_").replace(/[. ]+$/, "").slice(0, 120) || "file";
@@ -375,13 +382,14 @@ export class Workspaces {
     return p;
   }
 
-  /** The attachments folder is excluded by the draft's own git, whatever the project's .gitignore says. */
+  /** The attachments folder and the Python environment are excluded by the draft's own git, whatever the project's .gitignore says. */
   async ensureExclude(p) {
     const exclude = join(p.draftGit, "info", "exclude");
     const rules = await fs.readFile(exclude, "utf8").catch(() => "");
-    if (!rules.split(/\r?\n/).includes("/" + ATTACHMENTS + "/")) {
+    const missing = DRAFT_EXCLUDES.filter(rule => !rules.split(/\r?\n/).includes(rule));
+    if (missing.length) {
       await fs.mkdir(join(p.draftGit, "info"), {recursive: true, mode: 0o700});
-      await fs.writeFile(exclude, rules + (rules && !rules.endsWith("\n") ? "\n" : "") + "/" + ATTACHMENTS + "/\n");
+      await fs.writeFile(exclude, rules + (rules && !rules.endsWith("\n") ? "\n" : "") + missing.map(rule => rule + "\n").join(""));
     }
   }
 
@@ -734,7 +742,7 @@ export class Workspaces {
       if (stat.isDirectory()) {
         const entries = [];
         for (const e of await fs.readdir(abs, {withFileTypes: true})) {
-          if (e.name === ".git" || (!path && e.name === ATTACHMENTS)) continue;
+          if (e.name === ".git" || (!path && (e.name === ATTACHMENTS || e.name === PYTHON_ENV))) continue;
           const s = await fs.lstat(join(abs, e.name));
           const child = path ? path + "/" + e.name : e.name;
           entries.push({path: child, name: e.name, type: s.isSymbolicLink() ? "link" : s.isDirectory() ? "dir" : s.isFile() ? "file" : "other",

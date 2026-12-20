@@ -42,6 +42,9 @@ git(["--git-dir=" + repoGit, "--work-tree=" + current, "add", "-A"], current);
 git(["--git-dir=" + repoGit, "--work-tree=" + current, "commit", "-q", "-m", "first"], current);
 mkdirSync(join(ROOT, "projects", "6", "chats", "7", "work"), {recursive: true});
 writeFileSync(join(ROOT, "projects", "6", "chats", "7", "work", "draft.txt"), "черновик");
+// The draft's Python environment (store.mjs PYTHON_ENV): rebuilt from the packages' names, never in a snapshot.
+mkdirSync(join(ROOT, "projects", "6", "chats", "7", "work", ".venv", "lib"), {recursive: true});
+writeFileSync(join(ROOT, "projects", "6", "chats", "7", "work", ".venv", "lib", "numpy.py"), "пакет");
 mkdirSync(join(ROOT, "projects", "6", "tmp"), {recursive: true});
 writeFileSync(join(ROOT, "projects", "6", "tmp", "upload-1"), "временный");
 const sha = createHash("sha256").update("вложение").digest("hex");
@@ -126,6 +129,7 @@ try {
     "a snapshot holds the project's repository, the drafts, the store and the chat mapping");
   ok(!inSnap("projects", "6", "current") && !inSnap("projects", "6", "tmp") && !inSnap("store", "6", sha.slice(0, 2), sha + ".tmp-abc") && !inSnap(".executor"),
     "a snapshot leaves out current/ (it comes from repo.git), temporary files and the executor's own folder");
+  ok(!inSnap("projects", "6", "chats", "7", "work", ".venv"), "a snapshot leaves out the draft's Python environment (.venv)");
   ok(inSnap("projects", "6", "chats", "7", "engine", "codex", "sessions", "2026", "12", "20", "rollout-1.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "codex", "state_5.sqlite")
     && inSnap("projects", "6", "chats", "7", "engine", "claude", "projects", "-work", "s.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "opencode", "data", "opencode", "opencode.db"),
     "a snapshot holds the engines' sessions: without them a chat does not continue");

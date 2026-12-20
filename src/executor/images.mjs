@@ -7,6 +7,7 @@ import {IMAGE_PROVIDERS, createImageProvider, imageInfo, EXTENSIONS} from "../im
 import {pathsOf, brief} from "../folder/index.mjs";
 import {hostRule} from "./sandbox/config.mjs";
 import {loginBack, loginIn} from "./login.mjs";
+import {masked} from "./mask.mjs";
 
 /**
  * Pictures for every engine (the image_generate tool, tools.mjs): one shared generator of the executor instead of
@@ -83,11 +84,6 @@ export function normalizeImages(raw, engines, expand, problems) {
   };
 }
 
-/** Secrets never reach the journal: a token-like word of the provider's output is replaced. */
-const masked = text => String(text ?? "")
-  .replace(/eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+/g, "[скрыто]")
-  .replace(/\b(Bearer|token|key)([=:\s]+)\S{12,}/gi, "$1$2[скрыто]")
-  .replace(/\bsk-[\w-]{12,}/g, "[скрыто]");
 
 export class ImageFailure extends Error {
   constructor(message, reason) { super(message); this.reason = reason; }

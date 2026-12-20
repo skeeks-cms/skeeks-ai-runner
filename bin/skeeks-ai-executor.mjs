@@ -17,6 +17,7 @@ import {ConfigError, configPath, loadConfig} from "../src/executor/config.mjs";
 import {createLog} from "../src/executor/log.mjs";
 import {loadEngines, serve} from "../src/executor/executor.mjs";
 import {createSandbox} from "../src/executor/sandbox/index.mjs";
+import {probeTools} from "../src/executor/sandbox/tools.mjs";
 import {backupProbe, checkBackup, makeBackup} from "../src/executor/backup.mjs";
 import {probeBrowser} from "../src/executor/browser-worker.mjs";
 import {createImages} from "../src/executor/images.mjs";
@@ -121,6 +122,11 @@ async function check() {
   out("Среда запуска (" + config.sandbox.mode + "): " + (sandbox.problems.length ? "не работает — " + sandbox.problems.join("; ")
     : config.sandbox.mode === "none" ? "выключена — команды движков без изоляции, только для стенда и разработки" : "готова (" + Object.values(sandbox.details).join(", ") + ")"));
   for (const warning of config.sandbox.mode === "none" ? [] : sandbox.warnings) out("Среда запуска: " + warning);
+  if (!sandbox.problems.length) {
+    // What an engine finds in the environment: Python with numpy and Pillow, venv for packages of the draft, ImageMagick.
+    const tools = await probeTools(await createSandbox(config.sandbox));
+    out("Средства движков в среде: " + (tools.skipped ? tools.text : tools.ok ? "есть — " + tools.text : "не все — " + tools.text));
+  }
   try {
     const response = await fetch(config.service.url + "/", {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000)});
     out("Сервис: отвечает (HTTP " + response.status + ")");

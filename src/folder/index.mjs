@@ -46,6 +46,7 @@ export async function createFolderEngine(kind, options = {}) {
     ...adapter,
     id: options.id ?? adapter.id ?? kind,
     auth, network: options.network === false ? false : {allow: options.network?.allow ?? []},
+    programCost: options.programCost ?? auth.type === "none",
     limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
     version() {
       if (!adapter.versionCommand) return "встроенная программа";
@@ -74,6 +75,11 @@ export function homeEnv(ctx, home) {
     HOME: home, USERPROFILE: home, APPDATA: p.join(home, "appdata"), LOCALAPPDATA: p.join(home, "appdata"),
     XDG_CONFIG_HOME: p.join(home, "config"), XDG_DATA_HOME: p.join(home, "data"), XDG_STATE_HOME: p.join(home, "state"), XDG_CACHE_HOME: p.join(home, "cache"),
     LANG: "C.UTF-8", NO_COLOR: "1", TERM: "dumb", CI: "1",
+    // Python packages go only into the draft's own environment (python3 -m venv --system-site-packages .venv, excluded
+    // from Git: store.mjs PYTHON_ENV): pip refuses to install anywhere else, its cache and the byte code stay in the
+    // launch's temporary folder, not in the draft nor in the engine folder.
+    PIP_REQUIRE_VIRTUALENV: "1", PIP_CACHE_DIR: p.join(ctx.tmpDir ?? p.join(home, "tmp"), "pip-cache"), PIP_DISABLE_PIP_VERSION_CHECK: "1",
+    PYTHONPYCACHEPREFIX: p.join(ctx.tmpDir ?? p.join(home, "tmp"), "pycache"),
   };
 }
 

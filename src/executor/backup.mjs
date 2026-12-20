@@ -103,6 +103,8 @@ export function selection(root) {
   const name = basename(root);
   const excludes = [name + "/projects/*/current", name + "/projects/*/tmp", name + "/projects/*/chats/*/tmp",
     "skeeks-ai-index-*", "*.tmp-*", "*.bundle.tmp",
+    // The drafts' Python environments (store.mjs PYTHON_ENV): rebuilt from the packages' names.
+    name + "/projects/*/chats/*/work/.venv",
     // What engine programs rebuild by themselves (src/folder/index.mjs): sessions stay, caches do not.
     ...ENGINE_CACHES.flatMap(cache => [name + "/projects/*/chats/*/engine/" + cache, name + "/archive/*/*/engine/" + cache])];
   return {paths, excludes};

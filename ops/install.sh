@@ -9,7 +9,8 @@
 #                                   with --check — look at it too
 #
 # Steps (README, «Установка на машину исполнения»):
-#   1. packages: git, python3 with Pillow, bubblewrap, dbus-user-session, restic;
+#   1. packages: git, python3 with Pillow, bubblewrap, dbus-user-session, restic; the ordinary tools of the engines in the
+#      launch environment (README, «Средства движков»): numpy, venv for packages of a draft, ImageMagick;
 #   2. Node.js 22 or newer — found on the machine (SKAI_NODE, else `command -v node`), not installed here;
 #   3. the system user of the service, without a login;
 #   4. folders: settings and keys (0750 root:<group>), data (0700 <user>);
@@ -34,6 +35,7 @@
 #   SKAI_MEMORY_HIGH        MemoryHigh of the service                             (1200M)
 #   SKAI_MEMORY_MAX         MemoryMax of the service                              (1500M)
 #   SKAI_BACKUP_TIMER       auto — the timer when settings have «backup»; no — never   (auto)
+#   SKAI_BACKUP_MEMORY_MAX  MemoryMax of one backup (skeeks-ai-backup.service), its own, not the service's   (512M)
 #   SKAI_BROWSER            1 — the same as --browser                                  (0)
 #   SKAI_BROWSER_DIR        Playwright and its browsers                           (/opt/skeeks-ai/engines/playwright)
 #   SKAI_BROWSER_MEMORY_HIGH, SKAI_BROWSER_MEMORY_MAX   the service's limits with the browser  (1200M, 1500M)
@@ -50,6 +52,7 @@ STATE="${SKAI_STATE_DIR:-/var/lib/skeeks-ai-executor}"
 MEMORY_HIGH="${SKAI_MEMORY_HIGH:-1200M}"
 MEMORY_MAX="${SKAI_MEMORY_MAX:-1500M}"
 BACKUP_TIMER="${SKAI_BACKUP_TIMER:-auto}"
+BACKUP_MEMORY_MAX="${SKAI_BACKUP_MEMORY_MAX:-512M}"
 CONFIG="$ETC/executor.json"
 SYSTEMD=/etc/systemd/system
 # The tested version of Playwright (README, «Браузер»): a new one is checked by hand first, then pinned here.
@@ -82,14 +85,16 @@ command -v apt-get >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1 || { 
 # --- 1. packages ---
 installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install ok installed"; }
 PACKAGES=()
-for pkg in git python3 python3-pil bubblewrap dbus-user-session restic; do
+# Tools of the engines (seen read-only through /usr in the closed environment): python3-numpy, python3-venv (pip inside a
+# draft's .venv; Debian strips ensurepip without it), imagemagick. Without recommended packages: no X, no office suites.
+for pkg in git python3 python3-pil bubblewrap dbus-user-session restic python3-numpy python3-venv imagemagick; do
   if installed "$pkg"; then have "пакет $pkg"
   elif [ "$CHECK" = 1 ]; then need "пакет $pkg (apt-get install -y $pkg)"
   else PACKAGES+=("$pkg"); fi
 done
 if [ "${#PACKAGES[@]}" -gt 0 ]; then
   apt-get update
-  apt-get install -y "${PACKAGES[@]}"
+  apt-get install -y --no-install-recommends "${PACKAGES[@]}"
   have "поставлено: ${PACKAGES[*]}"
 fi
 # PyMuPDF (PDF attachments) is not in the Ubuntu 24.04 repository: README, «Разбор вложений».
@@ -186,22 +191,26 @@ else
 fi
 
 # --- 7. the unit ---
-render_unit() { # sample → stdout with this machine's paths, user, Node and limits
+render_unit() { # sample memory-high memory-max → stdout with this machine's paths, user, Node and the unit's own limits
+  # Each unit gets its own limits: the service its MemoryHigh/MemoryMax, a backup its MemoryMax (not the service's).
+  local limits=()
+  [ -n "$2" ] && limits+=(-e "s#^MemoryHigh=.*#MemoryHigh=$2#")
+  [ -n "$3" ] && limits+=(-e "s#^MemoryMax=.*#MemoryMax=$3#")
   sed -e "/^ExecStart=/s#/usr/bin/node #$NODE #" -e "s#/opt/skeeks-ai-executor#$APP#g" -e "s#/etc/skeeks-ai-executor#$ETC#g" \
       -e "s#/var/lib/skeeks-ai-executor#$STATE#g" -e "s#skai-exec#$EXEC_USER#g" -e "s#skeeks-ai-executor\.service#$UNIT.service#g" \
-      -e "s#^MemoryHigh=.*#MemoryHigh=$MEMORY_HIGH#" -e "s#^MemoryMax=.*#MemoryMax=$MEMORY_MAX#" "$1"
+      "${limits[@]}" "$1"
 }
-put_unit() { # sample target
-  local sample="$1" target="$2" text; text="$(render_unit "$sample")"
+put_unit() { # sample target [memory-high memory-max]
+  local sample="$1" target="$2" text; text="$(render_unit "$sample" "${3:-}" "${4:-}")"
   if [ -f "$target" ] && [ "$(cat "$target")" = "$text" ]; then have "$target"
   elif [ "$CHECK" = 1 ]; then [ -f "$target" ] && need "$target отличается от образца $(basename "$sample") (будет заменён, прежний — в .bak)" || need "$target (из ops/systemd/$(basename "$sample"))"
   else
     [ -f "$target" ] && cp -p "$target" "$target.bak-$(date +%Y%m%d%H%M%S)"
     printf '%s\n' "$text" > "$target"; chmod 0644 "$target"
-    have "$target записан (Node $NODE$(grep -q '^MemoryHigh=' "$target" && echo ", память $MEMORY_HIGH/$MEMORY_MAX"))"; changed=1
+    have "$target записан (Node $NODE$(grep -q '^MemoryMax=' "$target" && echo ", память $(grep -h '^Memory\(High\|Max\)=' "$target" | cut -d= -f2 | paste -sd/)"))"; changed=1
   fi
 }
-put_unit "$APP/ops/systemd/skeeks-ai-executor.service" "$SYSTEMD/$UNIT.service"
+put_unit "$APP/ops/systemd/skeeks-ai-executor.service" "$SYSTEMD/$UNIT.service" "$MEMORY_HIGH" "$MEMORY_MAX"
 [ "$CHECK" = 1 ] || systemctl daemon-reload
 
 # --- 8. the launch environment ---
@@ -289,7 +298,7 @@ elif [ "$(setting backup)" = "yes" ] && [ "$BACKUP_TIMER" != "no" ]; then
   else hand "положите пароль хранилища копий в ${PASSWORD:-backup.passwordFile} (случайный, chmod 600, владелец $EXEC_USER) и сохраните его вне машины: без него копии не прочитать"; BACKUP_KEYS=0; fi
   ENVFILE="$(setting backup.envFile)"
   if [ -n "$ENVFILE" ] && [ ! -f "$ENVFILE" ]; then hand "положите ключи хранилища (строки ИМЯ=значение) в $ENVFILE, chmod 600, владелец $EXEC_USER — или уберите backup.envFile для папки на машине"; BACKUP_KEYS=0; fi
-  put_unit "$APP/ops/systemd/skeeks-ai-backup.service" "$SYSTEMD/skeeks-ai-backup.service"
+  put_unit "$APP/ops/systemd/skeeks-ai-backup.service" "$SYSTEMD/skeeks-ai-backup.service" "" "$BACKUP_MEMORY_MAX"
   put_unit "$APP/ops/systemd/skeeks-ai-backup.timer" "$SYSTEMD/skeeks-ai-backup.timer"
   if [ "$CHECK" = 1 ]; then systemctl is-enabled --quiet skeeks-ai-backup.timer 2>/dev/null && have "таймер копий включён" || need "таймер копий (systemctl enable --now skeeks-ai-backup.timer)"
   elif [ "$BACKUP_KEYS" = 1 ]; then systemctl daemon-reload; systemctl enable --now skeeks-ai-backup.timer >/dev/null 2>&1 && have "таймер копий включён (раз в час)"

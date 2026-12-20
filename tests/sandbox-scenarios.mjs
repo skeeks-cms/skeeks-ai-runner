@@ -56,6 +56,10 @@ process.env.SKAI_TEST_SECRET = "executor-environment-secret";
   ok(settings({mode: "linux", linux: {manager: "system"}}).problems.some(p => p.includes("helper")), "manager system без помощника — ошибка настроек");
   ok(settings({mode: "linux", network: {allow: ["bad host"]}}).problems.length === 1, "некорректный узел в списке сети — ошибка настроек");
   ok(settings({gateway: {providers: {x: {baseUrl: "ftp://x", keyFile: ""}}}}).problems.length === 2, "поставщик шлюза без адреса и файла ключа — ошибки настроек");
+  const indexes = settings({network: {packageIndexes: ["pypi"]}});
+  ok(!indexes.problems.length && indexes.config.network.allow.map(r => r.host).join(",") === "pypi.org,files.pythonhosted.org" && !settings({}).config.network.allow.length
+    && settings({network: {packageIndexes: ["cpan"]}}).problems.length === 1,
+    "индекс пакетов открывается только настройкой (packageIndexes: pypi — pypi.org и files.pythonhosted.org), по умолчанию ничего");
   // The user manager's environment: only this user's runtime folder and bus (a session of another user must not leak in).
   const owners = {"/run/user/1001": 1001, "/home/other/run": 1002};
   const own = managerEnvironment({PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1001/bus"}, 1001, p => owners[p] ?? null);
@@ -195,11 +199,38 @@ if (LINUX) {
   r = await sh("cat; echo err >&2; exit 7", {input: "через stdin"});
   ok(r.stdout === "через stdin" && r.stderr.includes("err") && r.code === 7 && !r.ok && r.error === null, "потоки и код завершения передаются");
   r = await launch(sandbox, {...base, command: "/usr/bin/skeeks-ai-no-such-program"});
-  ok(!r.ok && (r.reason === "failed" || r.code === 127), "несуществующая программа — отказ, а не зависание", JSON.stringify(r));
+  ok(!r.ok && r.reason === "exit" && r.code === 127 && r.started === true, "несуществующая программа — отказ с кодом 127, а не зависание", JSON.stringify(r));
+  // A command that started and failed printing «bwrap: …» itself (Codex tries its own sandbox inside ours) is not «not started».
+  r = await sh("echo 'bwrap: No permissions to create a new namespace' >&2; exit 1");
+  ok(r.reason === "exit" && r.code === 1 && r.started === true && r.error === null, "команда, сама написавшая «bwrap: …» и упавшая, — запустилась и завершилась с кодом 1", JSON.stringify(r));
+  {
+    // The environment itself refused (bwrap cannot mount a path): «failed», the command never started.
+    const broken = createSandbox(settings({mode: "linux", linux: {readOnlyPaths: [join(root, "no-such-folder")]}}).config, {log});
+    r = await launch(broken, {...base, command: "/bin/true"});
+    ok(r.reason === "failed" && r.started === false && /не запустилась в среде: .*no-such-folder/.test(r.error), "отказ самой среды (bwrap не смонтировал путь) — «не запустилась» с причиной bwrap", JSON.stringify(r));
+  }
+  {
+    // Ordinary tools of the engines: what the machine has is what the environment shows (README, «Средства движков»).
+    const {probeTools} = await import("../src/executor/sandbox/tools.mjs");
+    const tools = await probeTools(sandbox);
+    const host = name => spawnSync("python3", ["-c", "import " + name], {stdio: "ignore"}).status === 0;
+    const hostMagick = spawnSync("sh", ["-c", "command -v magick || command -v convert"], {stdio: "ignore"}).status === 0;
+    ok(!tools.skipped && !!tools.found.python3 === (spawnSync("python3", ["-V"]).status === 0) && tools.found.numpy === host("numpy") && tools.found.PIL === host("PIL")
+      && tools.found.venv === host("ensurepip") && tools.found.magick === hostMagick && (tools.ok || /поставить на машине: /.test(tools.text)),
+      "средства движков видны в среде так же, как на машине (" + tools.text + ")");
+    r = await sh("python3 -c 'import sys; print(sys.prefix)' && echo $PATH");
+    ok(r.ok && r.stdout.startsWith("/usr\n"), "системный Python запускается в среде", r.stdout + r.stderr);
+  }
 
   // --- limits ---
   const leftovers = () => spawnSync("pgrep", ["-f", "sleep 31[0-9][0-9][0-9]"], {encoding: "utf8"}).stdout.trim();
-  const units = () => spawnSync("systemctl", ["--user", "list-units", "--all", "--no-legend", "--plain", "skai-run-*"], {encoding: "utf8"}).stdout.trim();
+  // The scenario asks the manager itself with the same environment as the executor (managerEnvironment), not the one it was
+  // started with: through runuser/sudo -u without env -i that is another user's bus. A failed call is a failure, not «no units».
+  const units = () => {
+    const r = spawnSync("systemctl", ["--user", "list-units", "--all", "--no-legend", "--plain", "skai-run-*"], {encoding: "utf8", env: managerEnvironment(process.env, process.getuid()).env});
+    if (r.status !== 0) throw new Error("systemctl --user list-units: " + (r.stderr || r.error?.message || "код " + r.status).trim());
+    return r.stdout.trim();
+  };
   let t = Date.now();
   r = await launch(sandbox, {...base, command: ctx => ctx.node, args: ["-e", "const a = []; for (;;) a.push(Buffer.alloc(8 * 1048576, 1))"], limits: {memoryMb: 96}});
   ok(r.reason === "memory" && /предел памяти среды запуска: 96 МБ/.test(r.error) && r.code === null, "превышение памяти обрывает команду с понятной ошибкой (" + (Date.now() - t) + " мс)", JSON.stringify(r));

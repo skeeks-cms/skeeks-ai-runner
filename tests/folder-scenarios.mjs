@@ -18,6 +18,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {randomBytes} from "node:crypto";
 import {createMcpServer} from "../src/executor/mcp.mjs";
+import {managerEnvironment} from "../src/executor/sandbox/linux.mjs";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 process.env.SKEEKS_FAKE_PLAYWRIGHT = "sandbox";
@@ -232,6 +233,35 @@ try {
     const opencode = await createFolderEngine("opencode", {});
     ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
       "OpenCode: a 1.x program (the npm package) is «not ready» with the reason, 2.x is accepted");
+
+    // Usage of a stopped launch: Claude counts every model call as it comes; the result adds only what the calls did not show.
+    const claude = (await createFolderEngine("claude", {auth: {type: "gateway", provider: "kimi"}})).reader();
+    const usage = line => claude.push(JSON.stringify(line)).filter(e => e.type === "usage");
+    const call = (id, output) => ({type: "assistant", message: {id, model: "k3", usage: {input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0, output_tokens: output}, content: [{type: "text", text: "…"}]}});
+    const seen = [...usage(call("m1", 5)), ...usage(call("m1", 40)), ...usage(call("m2", 10))];
+    const sum = key => seen.reduce((n, e) => n + e[key], 0);
+    ok(sum("input") === 2000 && sum("cached") === 1800 && sum("output") === 50 && sum("calls") === 2 && seen.every(e => e.partial),
+      "Claude: usage is counted per model call while it works (a call in several messages counted once) — a killed launch is not «0 tokens»");
+    const last = usage({type: "result", subtype: "success", session_id: "s", result: "ok", num_turns: 3, total_cost_usd: 0.55,
+      usage: {input_tokens: 300, cache_read_input_tokens: 2700, cache_creation_input_tokens: 0, output_tokens: 80}});
+    ok(last.length === 1 && last[0].input === 1000 && last[0].cached === 900 && last[0].output === 30 && last[0].calls === 1 && last[0].sessionCostUsd === 0.55,
+      "Claude: the result adds only the rest of the launch's totals, nothing twice");
+    ok((await createFolderEngine("claude", {auth: {type: "gateway", provider: "kimi"}})).programCost === false && (await createFolderEngine("codex", {auth: {type: "subscription", dir: "x"}})).programCost === false
+      && (await createFolderEngine("opencode", {})).programCost === true && (await createFolderEngine("claude", {auth: {type: "gateway", provider: "a"}, programCost: true})).programCost === true,
+      "the program's own price is taken only from a program at its own provider (not through another provider's gateway, not by a subscription)");
+
+    // Codex reports usage only at the end of its turn: a stopped launch is counted from its session journal.
+    const codexHome = join(dir, "codex-home"), sessionId = "019b-test-session";
+    mkdirSync(join(codexHome, "sessions", "2026", "12", "20"), {recursive: true});
+    const tokens = (input, cached, output) => JSON.stringify({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: 3, total_tokens: input + output}}}});
+    writeFileSync(join(codexHome, "sessions", "2026", "12", "20", "rollout-2026-12-20T10-00-00-" + sessionId + ".jsonl"),
+      [JSON.stringify({type: "session_meta", payload: {id: sessionId}}), tokens(1000, 800, 20), tokens(1000, 800, 20), tokens(2500, 2000, 60), "not json"].join("\n") + "\n");
+    const codexEngine = await createFolderEngine("codex", {});
+    const recovered = await codexEngine.recoverUsage({home: codexHome, session: sessionId, since: null});
+    const after = await codexEngine.recoverUsage({home: codexHome, session: sessionId, since: {input: 1000, cached: 800, output: 20}});
+    ok(recovered?.sessionTotals === true && recovered.input === 2500 && recovered.cached === 2000 && recovered.output === 60 && recovered.calls === 2 && after.calls === 1
+      && await codexEngine.recoverUsage({home: codexHome, session: "other", since: null}) === null,
+      "Codex: a launch stopped before turn.completed is counted from the session journal (token_count), calls after the last known totals");
   }
 
   // --- settings ---
@@ -350,8 +380,14 @@ try {
   const cancelAt = Date.now();
   await finished(r9, 8000);
   const stopMs = Date.now() - cancelAt;
+  // How fast the engine is killed is measured to its end in the journal (engine.ended): the stop request reaches the
+  // executor with the next heartbeat (1 s here) and the tree is killed at once. The commit and the finish that follow
+  // depend on the machine's load (4.1 s once under load) and are only bounded generously.
+  const ended = journal.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.event === "engine.ended" && e.run === 9);
+  const killMs = ended ? Date.parse(ended.time) - cancelAt : Infinity;
   await sleep(4500);
-  ok(r9.status === "canceled" && stopMs < 3500 && !existsSync(join(draft(3009), "late.txt")), "stop during the work: the engine process is killed (" + stopMs + " ms), nothing is written afterwards");
+  ok(r9.status === "canceled" && ended?.reason === "aborted" && killMs < 3000 && stopMs < 15000 && !existsSync(join(draft(3009), "late.txt")),
+    "stop during the work: the engine process is killed (" + killMs + " ms to its end, " + stopMs + " ms to the finish), nothing is written afterwards");
   ok(subjects(3009)[0].startsWith("Поручение №9 прервано") && committed(3009).includes("stop.txt"), "what the stopped engine did stays in the draft and is committed as interrupted");
 
   // --- deadline, a silent engine, a refusal, no answer ---
@@ -362,6 +398,24 @@ try {
   const r12 = await go(12, "#refuse", {chat: 3012});
   const r13 = await go(13, "#silent", {chat: 3012});
   ok(r12.status === "failed" && /поставщик отказал/.test(r12.finish.text) && r13.status === "failed" && /без ответа/.test(r13.finish.text), "a provider refusal and an engine that ended without an answer finish the run with the reason");
+  // The program started and failed by itself (Codex 20.12.2026: «failed», no code, «команда не запустилась в среде»).
+  const r20 = await go(20, "#fwrite=c.txt:1 #usage=5000 #crash", {chat: 3020});
+  const crashed = journal.map(l => { try { return JSON.parse(l); } catch { return null; } }).find(e => e?.event === "engine.failed" && e.run === 20);
+  ok(r20.status === "failed" && /^Движок «test» прервал работу через \d+ с: программа движка завершилась с ошибкой \(код 1\)\. Хвост вывода/.test(r20.finish.text) && !/не запустилась/.test(r20.finish.text),
+    "an engine that started and failed is told apart from one that did not start: a short honest reason for the employee");
+  ok(crashed && crashed.reason === "exit" && crashed.code === 1 && crashed.started === true && /bwrap: No permissions/.test(crashed.stderr) && /TEST-CRASH token=\[скрыто\]/.test(crashed.stderr)
+    && /panic: image too large/.test(crashed.stdout), "the journal keeps the tail of the program's stderr and stdout, the launch token masked");
+  ok(r20.finish.usage?.input === 5000 && r20.finish.usage.cached === 2500 && r20.finish.usage.output === 7 && r20.finish.usage.calls === 1 && committed(3020).includes("c.txt"),
+    "usage of the model calls before the failure reaches the service with the failed run");
+  // Tools of the environment: the general rule, Python packages only in the draft's .venv (excluded from Git), pip's cache in tmp.
+  const r21 = await go(21, "#prompthas=POV-Ray #prompthas=.venv/bin/pip #prompthas=предложи #envdump=env21.json #fwrite=.venv/lib/site.py:1 #fwrite=calc.py:1", {chat: 3021});
+  const env21 = JSON.parse(readFileSync(join(draft(3021), "env21.json"), "utf8"));
+  ok(/промт:POV-Ray=да/.test(r21.finish.text) && /промт:\.venv\/bin\/pip=да/.test(r21.finish.text) && /промт:предложи=да/.test(r21.finish.text),
+    "the engine's rules: no heavy programs or outside sites when something is missing — say so and propose; Python packages only into .venv");
+  ok(env21.PIP_REQUIRE_VIRTUALENV === "1" && env21.PIP_CACHE_DIR.startsWith(closed ? "/tmp/" : tmpdir()) && env21.PYTHONPYCACHEPREFIX.startsWith(closed ? "/tmp/" : tmpdir()),
+    "pip installs only into a virtual environment, its cache and the byte code stay in the launch's temporary folder");
+  ok(committed(3021).includes("calc.py") && !committed(3021).some(path => path.startsWith(".venv")) && existsSync(join(draft(3021), ".venv", "lib", "site.py"))
+    && !r21.index.changes.some(c => c.path.startsWith(".venv")), "the draft's .venv stays in the folder but is never committed nor reported to the service");
 
   // --- graceful restart: released, continued with the engine session ---
   const r14 = record(14, "Две части #fwrite=one.txt:1 #sleep=6 #fwrite=two.txt:2", {chat: 3014});
@@ -450,8 +504,9 @@ try {
 
   // --- nothing is left running; the journal has no secrets ---
   if (closed) {
-    const units = spawnSync("systemctl", ["--user", "list-units", "--no-legend", "--plain", "skai-run-*"], {encoding: "utf8"}).stdout.trim();
-    ok(units === "", "no launch unit is left running");
+    // The executor's own manager environment (managerEnvironment), not the scenario's: a foreign bus must not read as «no units».
+    const listed = spawnSync("systemctl", ["--user", "list-units", "--no-legend", "--plain", "skai-run-*"], {encoding: "utf8", env: managerEnvironment(process.env, process.getuid()).env});
+    ok(listed.status === 0 && listed.stdout.trim() === "", "no launch unit is left running" + (listed.status === 0 ? "" : ": " + listed.stderr.trim()));
   }
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes(MODEL_KEY) || l.includes("#fwrite") || l.includes("Тестовый ответ") || /skai-(mcp|run)-[A-Za-z0-9_-]{20}/.test(l));
   ok(journal.length > 20 && leaks.length === 0 && journal.filter(l => !l.startsWith("STDERR")).every(l => JSON.parse(l).level), "journal: no keys, launch tokens or message texts");

@@ -119,6 +119,11 @@ function folderEngine(id, raw, config, base, problems) {
     if (typeof auth.provider !== "string" || !config.sandbox.gateway.providers[auth.provider]) problems.push(label + ".auth.provider — имя поставщика из sandbox.gateway.providers");
     engine.auth = {type: "gateway", provider: auth.provider};
   } else engine.auth = {type: "none"};
+  // The program's own cost figure is its price list (Claude Code counts by the prices of Claude): true only for a program
+  // that talks to its own provider at that provider's prices. Through the gateway of another provider or by a subscription
+  // it is wrong — the service then counts by its model catalog or shows no cost.
+  if (raw.programCost !== undefined && typeof raw.programCost !== "boolean") problems.push(label + ".programCost — true или false (принимать ли цену, которую считает сама программа движка)");
+  engine.programCost = typeof raw.programCost === "boolean" ? raw.programCost : engine.auth?.type === "none";
   if (raw.network === false) engine.network = false;
   else {
     const allow = raw.network?.allow ?? [];

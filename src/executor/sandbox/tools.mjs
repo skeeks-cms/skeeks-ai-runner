@@ -1,0 +1,54 @@
+import {mkdirSync, mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+/**
+ * The ordinary tools engines are expected to have in the closed environment (README, «Средства движков»): Python with
+ * numpy and Pillow, its venv with pip for packages of the draft, ImageMagick. They are system packages of the machine
+ * (ops/install.sh) and are visible read-only through /usr; this probe launches the environment itself, so what it
+ * reports is what an engine sees, not what the machine has.
+ */
+export const ENGINE_TOOLS = [
+  {name: "python3", label: "Python 3", package: "python3"},
+  {name: "numpy", label: "numpy", package: "python3-numpy"},
+  {name: "PIL", label: "Pillow", package: "python3-pil"},
+  {name: "venv", label: "venv и pip (пакеты Python в .venv черновика)", package: "python3-venv"},
+  {name: "magick", label: "ImageMagick", package: "imagemagick"},
+];
+
+const SCRIPT = [
+  'if command -v python3 >/dev/null 2>&1; then echo "python3 $(python3 -c "import sys; print(sys.version.split()[0])")";',
+  '  python3 -c "import importlib.util as u; [print(m, 1 if u.find_spec(m) else 0) for m in (\'numpy\', \'PIL\')]";',
+  // Debian strips ensurepip from the standard library: without python3-venv `python3 -m venv` cannot put pip into .venv.
+  '  python3 -c "import ensurepip" >/dev/null 2>&1 && echo "venv 1" || echo "venv 0";',
+  "else echo 'python3 0'; fi",
+  "command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1 && echo 'magick 1' || echo 'magick 0'",
+].join("\n");
+
+/** {ok, found: {name: version|true|false}, missing: [{label, package}], text} — or {skipped} without isolation. */
+export async function probeTools(sandbox) {
+  if (!sandbox.isolated) return {skipped: true, text: "не проверяются: среда запуска выключена (команды видят программы машины как есть)"};
+  // The environment's own runtime folder, like its trial launch (a /tmp of another user may not be reachable).
+  mkdirSync(sandbox.runtimeRoot ?? tmpdir(), {recursive: true, mode: 0o700});
+  const dir = mkdtempSync(join(sandbox.runtimeRoot ?? tmpdir(), "tools-"));
+  try {
+    let stdout = "";
+    const launch = await sandbox.run({command: "/bin/sh", args: ["-c", SCRIPT], draftDir: dir, projectId: 1, runId: "tools", limits: {timeoutSeconds: 30}, network: false, gateway: false});
+    launch.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    launch.stderr.resume();
+    launch.stdin.end();
+    const done = await launch.done;
+    if (done.reason !== "exit") return {ok: false, found: {}, missing: [], text: "проверка не прошла: " + (done.error ?? done.reason)};
+    const found = {};
+    for (const line of stdout.split("\n")) {
+      const [name, value] = line.trim().split(/\s+/);
+      if (name) found[name] = value === "0" ? false : value === "1" ? true : value;
+    }
+    const missing = ENGINE_TOOLS.filter(tool => !found[tool.name]);
+    const text = ENGINE_TOOLS.map(tool => tool.label + (found[tool.name] ? (typeof found[tool.name] === "string" ? " " + found[tool.name] : "") : " — нет")).join(", ") +
+      (missing.length ? "; поставить на машине: " + missing.map(tool => tool.package).join(" ") + " (ops/install.sh)" : "");
+    return {ok: !missing.length, found, missing, text};
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}
