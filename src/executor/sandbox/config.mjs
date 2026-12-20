@@ -35,10 +35,11 @@ export function hostRule(text) {
 }
 
 /**
- * Package indexes an installation may open for its engines by name (sandbox.network.packageIndexes): their hosts get full
- * access like sandbox.network.allow. None by default — which outside services engines may reach is the owner's decision.
- * With internet «read» an index is often readable anyway (downloads are reads), within the read limits.
+ * Package indexes opened for the engines by name (sandbox.network.packageIndexes): their hosts get full access like
+ * sandbox.network.allow. Default — PyPI, so an engine can install Python packages into the draft's .venv (owner's
+ * decision 20.12.2026, question З0 closed: no list of allowed services for the trials); `[]` switches it off.
  */
+export const DEFAULT_PACKAGE_INDEXES = ["pypi"];
 export const PACKAGE_INDEXES = {
   pypi: ["pypi.org", "files.pythonhosted.org"],
   npm: ["registry.npmjs.org"],
@@ -63,7 +64,7 @@ export function normalizeSandbox(raw, base, problems) {
     return rule;
   }).filter(Boolean);
   if (network.internet !== undefined && !["read", "off"].includes(network.internet)) problems.push("sandbox.network.internet — read или off");
-  const indexes = strings(network.packageIndexes, "sandbox.network.packageIndexes", problems);
+  const indexes = network.packageIndexes === undefined ? DEFAULT_PACKAGE_INDEXES : strings(network.packageIndexes, "sandbox.network.packageIndexes", problems);
   for (const name of indexes) if (!PACKAGE_INDEXES[name]) problems.push("sandbox.network.packageIndexes: «" + name + "» — одно из " + Object.keys(PACKAGE_INDEXES).join(", "));
 
   const config = {

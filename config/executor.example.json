@@ -51,7 +51,7 @@
     "mode": "linux",
     "requireIsolation": true,
     "limits": {"timeoutSeconds": 3600, "memoryMb": 1024, "cpuPercent": 150, "tasks": 256, "diskMb": 2048, "fileMb": 50, "tmpMb": 256},
-    "network": {"allow": [], "deny": ["crm.example"], "internet": "read"},
+    "network": {"allow": [], "deny": ["crm.example"], "internet": "read", "packageIndexes": ["pypi"]},
     "gateway": {"providers": {"kimi": {"baseUrl": "https://api.provider.example/anthropic", "keyFile": "/etc/skeeks-ai-executor/keys/kimi.key", "auth": "bearer"}}},
     "linux": {"manager": "user", "readOnlyPaths": ["/opt/skeeks-ai/engines"]}
   },

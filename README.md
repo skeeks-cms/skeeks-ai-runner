@@ -263,7 +263,7 @@ const result = await launch.done;
 | `limits.diskMb`, `fileMb`, `tmpMb`, `diskCheckSeconds` | 2048, 50, 256, 5 | Место папки поручения, размер одного файла, размер `/tmp`, как часто проверять место |
 | `network.allow`, `network.deny` | `[]` | Узлы с полным доступом и запрещённые: `example.com`, `*.example.com`, `example.com:8443` |
 | `network.internet` | `read` | Остальные узлы: `read` — чтение, `off` — закрыты |
-| `network.packageIndexes` | `[]` | Открыть движкам реестр пакетов по имени, как узлы `allow`: `pypi` — `pypi.org`, `files.pythonhosted.org`; `npm` — `registry.npmjs.org`. По умолчанию ничего: какие сторонние службы доступны движкам — решение владельца (вопрос З0). При `internet: "read"` скачивание из реестра обычно и так проходит как чтение — в пределах `readUpload*` |
+| `network.packageIndexes` | `["pypi"]` | Реестры пакетов, открытые движкам с полным доступом, как узлы `allow`: `pypi` — `pypi.org`, `files.pythonhosted.org`; `npm` — `registry.npmjs.org`. По умолчанию открыт PyPI, чтобы движок ставил пакеты Python в `.venv` черновика (решение владельца 20.12.2026: вопрос З0 закрыт, списка разрешённых служб на время испытаний нет); `[]` — выключить |
 | `network.readUrlLength`, `readUploadBytesPerConnection`, `readUploadBytesPerRun`, `readPorts` | 2048, 65536, 2097152, `[443]` | Пределы чтения посторонних узлов |
 | `gateway.providers.<имя>` | — | `baseUrl` поставщика, `keyFile` — файл ключа (не значение), `auth`: `bearer` или `x-api-key`. Движок обращается к `<ctx.gateway.url>/<имя>/…` с маркером `ctx.gateway.token` |
 | `linux.manager`, `linux.helper` | `user`, — | Кто запускает службы (см. выше); для `system` — команда помощника |
@@ -284,7 +284,7 @@ const result = await launch.done;
 
 Пакеты Python движок ставит только в окружение черновика: `python3 -m venv --system-site-packages .venv`, затем `.venv/bin/pip install …`. Окружение движка (`homeEnv`, `src/folder/index.mjs`): `PIP_REQUIRE_VIRTUALENV=1` — pip отказывается ставить куда-либо ещё; кеш pip (`PIP_CACHE_DIR`) и байт-код (`PYTHONPYCACHEPREFIX`) — во временной папке запуска (`/tmp` среды, предел `tmpMb`). `.venv` исключён Git черновика (`info/exclude`, как `.attachments`): не коммитится, не показывается в файлах черновика, не переносится в проект, не попадает в резервные копии; архив давнего черновика его не хранит и сообщает следующему поручению, что окружение надо собрать заново. Место `.venv` считается в месте черновика.
 
-Сеть к реестру пакетов по умолчанию не открыта узлами с полным доступом: при `internet: "read"` pip скачивает пакеты как чтение (в пределах `readUpload*`), при `internet: "off"` — только если владелец назвал реестр в `sandbox.network.packageIndexes` (`pypi` — `pypi.org`, `files.pythonhosted.org`). Системные пакеты (`apt`, `sudo`) в среде не ставятся.
+Сеть к PyPI открыта по умолчанию (`sandbox.network.packageIndexes: ["pypi"]` — `pypi.org`, `files.pythonhosted.org` с полным доступом, так же в заготовке настроек `config/executor.example.json`). Выключить — `"packageIndexes": []`: тогда при `internet: "read"` pip может скачивать пакеты как чтение в пределах `readUpload*`, при `internet: "off"` — не может. Системные пакеты (`apt`, `sudo`) в среде не ставятся.
 
 `check` запускает среду и показывает, что из этого видит движок: «Средства движков в среде: есть — Python 3 3.12.3, numpy, Pillow, venv и pip, ImageMagick» или «не все — …; поставить на машине: …» (`src/executor/sandbox/tools.mjs`). Нехватка службу не останавливает.
 

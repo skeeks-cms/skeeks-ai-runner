@@ -56,10 +56,11 @@ process.env.SKAI_TEST_SECRET = "executor-environment-secret";
   ok(settings({mode: "linux", linux: {manager: "system"}}).problems.some(p => p.includes("helper")), "manager system без помощника — ошибка настроек");
   ok(settings({mode: "linux", network: {allow: ["bad host"]}}).problems.length === 1, "некорректный узел в списке сети — ошибка настроек");
   ok(settings({gateway: {providers: {x: {baseUrl: "ftp://x", keyFile: ""}}}}).problems.length === 2, "поставщик шлюза без адреса и файла ключа — ошибки настроек");
-  const indexes = settings({network: {packageIndexes: ["pypi"]}});
-  ok(!indexes.problems.length && indexes.config.network.allow.map(r => r.host).join(",") === "pypi.org,files.pythonhosted.org" && !settings({}).config.network.allow.length
+  const hosts = raw => settings(raw).config.network.allow.map(r => r.host).join(",");
+  ok(hosts({}) === "pypi.org,files.pythonhosted.org" && hosts({network: {packageIndexes: ["pypi"]}}) === hosts({}) && hosts({network: {packageIndexes: []}}) === ""
+    && hosts({network: {packageIndexes: ["npm"], allow: ["site.example"]}}) === "site.example,registry.npmjs.org"
     && settings({network: {packageIndexes: ["cpan"]}}).problems.length === 1,
-    "индекс пакетов открывается только настройкой (packageIndexes: pypi — pypi.org и files.pythonhosted.org), по умолчанию ничего");
+    "PyPI открыт движкам по умолчанию (pypi.org, files.pythonhosted.org), выключается packageIndexes: [], неизвестный реестр — ошибка настроек");
   // The user manager's environment: only this user's runtime folder and bus (a session of another user must not leak in).
   const owners = {"/run/user/1001": 1001, "/home/other/run": 1002};
   const own = managerEnvironment({PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1001/bus"}, 1001, p => owners[p] ?? null);
