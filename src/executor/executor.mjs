@@ -79,7 +79,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   const options = {
     maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
     browser: config.browser.enabled ? {playwright: config.browser.playwright, channel: config.browser.channel} : null,
-    // The launch environment for engine commands (sandbox/index.mjs); engines start through it from step З1в-4.
+    // The launch environment for engine commands (sandbox/index.mjs): engines in the folder mode start through it.
     sandbox,
   };
 

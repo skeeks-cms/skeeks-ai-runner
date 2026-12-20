@@ -26,7 +26,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         "--mcp-config", pathIn(ctx, home, "skeeks-mcp.json"), "--strict-mcp-config",
         // Settings of the draft itself (project, local) are not loaded: a hook in a project file must not run by itself.
         "--setting-sources", "user",
-        "--permission-mode", "dontAsk", "--allowedTools", ...tools, "mcp__skeeks",
+        // Only these built-in tools exist for the model; the executor's MCP tools are allowed as a whole server.
+        "--tools", tools.join(","), "--permission-mode", "dontAsk", "--allowedTools", ...tools, "mcp__skeeks",
         // The network of the environment is the executor's mediator; the built-in web tools would bypass the run's rules.
         "--disallowedTools", "WebFetch", "WebSearch"];
       if (model) args.push("--model", model);
@@ -36,7 +37,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         command: bin, args, stdin: prompt,
         files: {"skeeks-mcp.json": JSON.stringify(mcpConfig, null, 2) + "\n"},
         env: {...homeEnv(ctx, home), CLAUDE_CONFIG_DIR: home, SKEEKS_AI_MCP_TOKEN: mcp.token,
-          DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+          // The executor's tools are few: they are listed to the model directly, which every compatible provider understands.
+          ENABLE_TOOL_SEARCH: "false", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
           ...(gateway ? {ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token} : {}), ...extra},
       };
     },
@@ -57,7 +59,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
           const u = event.usage ?? {};
           out.push({type: "usage", input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
             cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, model: Object.keys(event.modelUsage ?? {})[0] || undefined,
-            costUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined, calls: Number(event.num_turns) || 1});
+            // The CLI reports the cost of the whole session, earlier runs of a resumed session included.
+            sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined, calls: Number(event.num_turns) || 1});
           if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});
           else if (typeof event.result === "string") out.push({type: "result", text: event.result});
           return out;

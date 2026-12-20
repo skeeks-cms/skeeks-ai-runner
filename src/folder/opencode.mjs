@@ -14,6 +14,7 @@ const ALLOW = ["read", "edit", "glob", "grep", "shell", "skill", "subagent", "qu
 const DENY = ["external_directory", "webfetch", "websearch", "generate_image"];
 
 export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "deepseek-v4.1-flash-free", agent = null, config: own = {}, env: extra = {}} = {}) {
+  let lastModel = null;
   return {
     loginFiles: ["data/opencode/auth.json"],
     capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: true},
@@ -21,6 +22,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
     versionCommand: [bin, ...binArgs, "--version"],
     launch({ctx, home, prompt, session, model, mcp, gateway}) {
       const chosen = typeof model === "string" && /^[a-z0-9][a-z0-9./#-]{0,119}$/i.test(model) ? model : defaultModel;
+      lastModel = chosen;
       const fill = value => typeof value === "string" ? value.replaceAll("{gateway.url}", gateway?.url ?? "").replaceAll("{gateway.token}", gateway?.token ?? "")
         : Array.isArray(value) ? value.map(fill) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v)])) : value;
       const config = {
@@ -66,7 +68,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
         if (tokens && typeof tokens === "object") {
           const read = Number(tokens.cache?.read) || 0, written = Number(tokens.cache?.write) || 0;
           out.push({type: "usage", input: (Number(tokens.input) || 0) + read + written, cached: read,
-            output: (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0), costUsd: typeof part.cost === "number" ? part.cost : undefined});
+            output: (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0), model: lastModel ?? undefined, costUsd: typeof part.cost === "number" ? part.cost : undefined});
         }
         return out;
       }, () => lastText ? [{type: "result", text: lastText}] : []);

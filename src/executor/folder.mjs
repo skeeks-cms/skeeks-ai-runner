@@ -108,7 +108,12 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   run.event("Обдумываю поручение", "thinking");
   const home = join(ws.engineDir, engine.home);
   await mkdir(home, {recursive: true, mode: 0o700});
-  let session = (await readPointer(home)).session ?? null;
+  const pointer = await readPointer(home);
+  let session = pointer.session ?? null;
+  // An engine that reports the cost of its whole session: what earlier runs spent is kept next to the session.
+  let sessionCost = Number(pointer.cost) || 0;
+  let sessionTotals = pointer.totals && typeof pointer.totals === "object" ? pointer.totals : null;
+  const savePointer = () => writeFile(join(home, POINTER), JSON.stringify({session, engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined}), {mode: 0o600});
   s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, model: "", costUsd: 0, costKnown: true};
   if (resumed?.pending && typeof resumed.pending === "object") s.pending = resumed.pending;
   let turns = 0;
@@ -148,7 +153,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         case "session":
           if (typeof event.id !== "string" || !SESSION.test(event.id) || event.id === session) break;
           session = event.id;
-          await writeFile(join(home, POINTER), JSON.stringify({session, engine: engine.id, run: run.id, at: Date.now()}), {mode: 0o600});
+          sessionCost = 0;
+          sessionTotals = null;
+          await savePointer();
           // The chat keeps the first session of its engine; a later id lives only next to the session itself.
           if (s.engineSession === null) {
             s.engineSession = session;
@@ -173,9 +180,21 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         case "usage": {
           const total = s.usage;
           total.calls += Math.max(1, Number(event.calls) || 1);
+          if (event.sessionTotals) {
+            // The engine counts from the start of its session: the run's part is the difference with the last report.
+            const now = {input: Number(event.input) || 0, cached: Number(event.cached) || 0, output: Number(event.output) || 0};
+            const before = sessionTotals && now.input >= sessionTotals.input && now.output >= sessionTotals.output ? sessionTotals : {input: 0, cached: 0, output: 0};
+            event = {...event, input: now.input - before.input, cached: Math.max(0, now.cached - before.cached), output: now.output - before.output};
+            sessionTotals = now;
+            await savePointer();
+          }
           for (const key of ["input", "cached", "output"]) total[key] += Math.max(0, Number(event[key]) || 0);
           if (typeof event.model === "string" && event.model) total.model = event.model.slice(0, 100);
-          if (typeof event.costUsd === "number") total.costUsd += event.costUsd; else total.costKnown = false;
+          if (typeof event.sessionCostUsd === "number") {
+            total.costUsd += Math.max(0, event.sessionCostUsd - sessionCost);
+            sessionCost = event.sessionCostUsd;
+            await savePointer();
+          } else if (typeof event.costUsd === "number") total.costUsd += event.costUsd; else total.costKnown = false;
           s.lastCall = {input: Math.max(0, event.input | 0), cached: Math.max(0, event.cached | 0)};
           break;
         }

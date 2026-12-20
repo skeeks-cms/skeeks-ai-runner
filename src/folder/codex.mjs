@@ -12,23 +12,28 @@ import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 const toml = value => JSON.stringify(String(value));
 
 export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}} = {}) {
+  let lastModel = null;
   return {
     loginFiles: ["auth.json"],
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
     launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+      lastModel = model ?? null;
       const mode = ownSandbox ?? (ctx.isolated ? "off" : "workspace-write");
       const config = ["# Written by the SkeekS AI executor before every launch; edits are lost.",
         'approval_policy = "never"', ...(mode === "off" ? [] : ["sandbox_mode = " + toml(mode)])];
       if (model) config.push("model = " + toml(model));
       if (effort) config.push("model_reasoning_effort = " + toml(effort));
       if (gateway) config.push('model_provider = "skeeks"');
-      config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 300");
+      config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 300",
+        // The executor's tools are never held for Codex's own approval: what they may do is decided by the service
+        // (a write becomes a confirmation of the employee). The turn waits for the server instead of starting without it.
+        'default_tools_approval_mode = "approve"', "required = true");
       if (gateway) config.push("", "[model_providers.skeeks]", 'name = "SkeekS AI"', "base_url = " + toml(gateway.url), 'env_key = "SKEEKS_AI_MODEL_TOKEN"', 'wire_api = "responses"');
       if (mode === "workspace-write") config.push("", "[sandbox_workspace_write]", "network_access = true");
       const args = [...binArgs, "exec", "--json", "--skip-git-repo-check", "-C", ctx.workDir];
-      if (mode === "off") args.push("--dangerously-bypass-approvals-and-sandbox");
+      if (mode === "off") args.push("--dangerously-bypass-approvals-and-sandbox"); else args.push("-s", mode);
       if (session) args.push("resume", session);
       args.push("-");
       return {
@@ -45,6 +50,10 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             return typeof event.thread_id === "string" ? [{type: "session", id: event.thread_id}] : [];
           case "item.started":
             if (item.type === "command_execution") return [{type: "tool", label: "Выполняю команду: " + brief(item.command)}];
+            // Newer versions report their own tools as tool_call items (exec, apply_patch, …).
+            if (item.type === "tool_call" && typeof item.tool === "string" && !item.tool.startsWith("mcp")) {
+              return [{type: "tool", label: item.tool === "exec" ? "Выполняю команду" + (item.command ? ": " + brief(item.command) : "") : item.tool === "apply_patch" ? "Правлю файлы" : "Использую инструмент " + brief(item.tool, 60)}];
+            }
             if (item.type === "web_search") return [{type: "tool", label: "Ищу в интернете" + (item.query ? ": " + brief(item.query, 100) : "")}];
             return [];
           case "item.completed":
@@ -57,8 +66,9 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             return [];
           case "turn.completed": {
             const u = event.usage ?? {};
-            return [{type: "usage", input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
-              output: (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0)}];
+            // Codex reports the totals of the whole session: the executor counts the run's part (folder.mjs).
+            return [{type: "usage", sessionTotals: true, input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
+              output: (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0), model: lastModel ?? undefined}];
           }
           case "turn.failed":
             return [{type: "error", message: refusal(event.error?.message)}];

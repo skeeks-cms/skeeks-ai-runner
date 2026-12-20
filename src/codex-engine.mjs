@@ -5,7 +5,7 @@ import {killOnAbort} from "./engine.mjs";
 const sdkSource = await readFile(new URL("./catalog-turn.mjs", import.meta.url), "base64");
 
 /**
- * Codex SDK on the engine server over SSH (pilot scheme until З1в-4 runs engines on the executor machine).
+ * Codex SDK on the engine server over SSH: the step mode (the fallback). The folder mode is src/folder/codex.mjs.
  * options.ssh: {host, identityFile, hostKeyAlias}; options.stepTimeoutSeconds (default 95).
  */
 export function createCodexEngine({ssh = {}, remote = {}, stepTimeoutSeconds = 95} = {}) {

@@ -16,21 +16,24 @@
   "engines": {
     "codex": {
       "enabled": false,
-      "ssh": {"host": "<user>@<engine server>", "identityFile": "/etc/skeeks-ai-executor/ssh/engines", "hostKeyAlias": "<host key alias>"},
-      "remote": {"dir": "/opt/skeeks-ai", "user": "codex", "node": "/usr/local/bin/node"}
+      "mode": "folder",
+      "bin": "/opt/skeeks-ai/engines/codex",
+      "auth": {"type": "subscription", "dir": "/var/lib/skeeks-ai-executor/login/codex"},
+      "network": {"allow": ["<узлы поставщика>"]}
     },
-    "claude": {
+    "claude-kimi": {
       "enabled": false,
-      "profile": "vclaude",
-      "ownerUserIds": [],
-      "ssh": {"host": "<user>@<engine server>", "identityFile": "/etc/skeeks-ai-executor/ssh/engines", "hostKeyAlias": "<host key alias>"},
-      "remote": {"user": "skeeks-claude", "node": "/usr/local/bin/node", "script": "/opt/skeeks-ai/claude/claude-turn.mjs"}
+      "mode": "folder",
+      "bin": "/opt/skeeks-ai/engines/claude",
+      "auth": {"type": "gateway", "provider": "kimi"},
+      "defaultModel": "<модель>"
     },
     "opencode": {
       "enabled": true,
+      "mode": "folder",
       "bin": "/usr/local/bin/opencode",
-      "home": "/var/lib/skeeks-ai-executor/opencode",
-      "defaultModel": "deepseek-v4.1-flash-free"
+      "defaultModel": "deepseek-v4.1-flash-free",
+      "network": {"allow": ["opencode.ai", "*.opencode.ai"]}
     },
     "test": {"enabled": false}
   },
@@ -42,8 +45,8 @@
     "requireIsolation": true,
     "limits": {"timeoutSeconds": 3600, "memoryMb": 1024, "cpuPercent": 150, "tasks": 256, "diskMb": 2048, "fileMb": 50, "tmpMb": 256},
     "network": {"allow": [], "deny": ["crm.example"], "internet": "read"},
-    "gateway": {"providers": {}},
-    "linux": {"manager": "user", "readOnlyPaths": []}
+    "gateway": {"providers": {"kimi": {"baseUrl": "https://api.provider.example/anthropic", "keyFile": "/etc/skeeks-ai-executor/keys/kimi.key", "auth": "bearer"}}},
+    "linux": {"manager": "user", "readOnlyPaths": ["/opt/skeeks-ai/engines"]}
   },
   "log": {"level": "info"}
 }
