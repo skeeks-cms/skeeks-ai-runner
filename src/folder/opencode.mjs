@@ -20,6 +20,13 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
     capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: true},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
+    // `run --standalone`, `permissions` as a rule list and `mcp.servers` are OpenCode 2; the npm package
+    // opencode-ai is still 1.x, and with it the engine fails within a second with exit code 1.
+    versionProblem(line) {
+      const major = Number(/(\d+)\.\d+/.exec(String(line))?.[1]);
+      if (!Number.isInteger(major)) return null;
+      return major < 2 ? "программа OpenCode версии " + brief(line, 40) + ", адаптер рассчитан на OpenCode 2 (run --standalone; проверено на 2.4.6). Поставьте OpenCode 2 из выпусков издателя на GitHub (README, «Что нужно на машине исполнения»): пакет opencode-ai из npm — версия 1" : null;
+    },
     launch({ctx, home, prompt, session, model, mcp, gateway}) {
       const chosen = typeof model === "string" && /^[a-z0-9][a-z0-9./#-]{0,119}$/i.test(model) ? model : defaultModel;
       lastModel = chosen;

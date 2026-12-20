@@ -1,5 +1,5 @@
 import {spawn} from "node:child_process";
-import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, watch, writeFileSync} from "node:fs";
+import {chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, watch, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -42,14 +42,46 @@ function exec(command, args, {timeout = 15000, env} = {}) {
   });
 }
 
+/**
+ * The environment for `systemctl --user` / `systemd-run --user`: the runtime folder and the bus of THIS user.
+ * Started through runuser or sudo -u from another user's session, the process inherits that user's XDG_RUNTIME_DIR
+ * and DBUS_SESSION_BUS_ADDRESS: the manager then answers «Failed to connect to bus: Permission denied». A runtime
+ * folder that is not this user's (/run/user/<another uid>, or owned by another user) is replaced by /run/user/<uid>;
+ * a bus address is kept only when it points into the runtime folder in use, otherwise the tools find <runtime>/bus.
+ */
+export function managerEnvironment(env, uid, owner = path => { try { return statSync(path).uid; } catch { return null; } }) {
+  const own = "/run/user/" + uid;
+  let runtime = env.XDG_RUNTIME_DIR;
+  const foreign = runtime && (/^\/run\/user\/\d+\/?$/.test(runtime) ? runtime.replace(/\/$/, "") !== own : owner(runtime) !== uid);
+  if (!runtime || foreign) runtime = own;
+  const result = {PATH: env.PATH ?? "/usr/bin:/bin", XDG_RUNTIME_DIR: runtime};
+  const bus = env.DBUS_SESSION_BUS_ADDRESS;
+  if (bus && bus === "unix:path=" + runtime.replace(/\/$/, "") + "/bus") result.DBUS_SESSION_BUS_ADDRESS = bus;
+  return {env: result, replaced: [...(foreign ? ["XDG_RUNTIME_DIR"] : []), ...(bus && !result.DBUS_SESSION_BUS_ADDRESS ? ["DBUS_SESSION_BUS_ADDRESS"] : [])]};
+}
+
+/** A hint for a failed call of the user manager: which of the two «permission denied» it is. */
+export function managerHint(text, uid) {
+  if (/Failed to connect to (user scope )?bus|connect to bus|\$DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR/i.test(text)) {
+    return " — не удалось связаться с менеджером systemd пользователя по его шине /run/user/" + uid + "/bus: " +
+      (/Permission denied/i.test(text) ? "адрес шины или XDG_RUNTIME_DIR достались от другого пользователя (запуск через runuser/sudo -u из чужого сеанса); запускать с XDG_RUNTIME_DIR=/run/user/" + uid + " без DBUS_SESSION_BUS_ADDRESS"
+        : "шина не отвечает (сокета нет или его никто не слушает: менеджер запущен без dbus-user-session) — нужен пакет dbus-user-session и перезапуск user@" + uid + ".service (ops/sandbox/install.sh)");
+  }
+  if (/uid map|Permission denied|RTM_NEWADDR|Operation not permitted|user namespace/i.test(text)) {
+    return " — похоже, пространства имён пользователя закрыты для bwrap (AppArmor: установить профиль ops/apparmor/skeeks-ai-bwrap)";
+  }
+  return "";
+}
+
 export function createLinuxSandbox(config, {log} = {}) {
   const cfg = config.linux;
   const uid = process.getuid?.() ?? 0;
   const system = cfg.manager === "system";
+  const manager = managerEnvironment(process.env, uid);
+  const managerEnv = manager.env;
+  if (manager.replaced.length && !system) log?.warn?.("sandbox.environment", {ignored: manager.replaced, runtime: managerEnv.XDG_RUNTIME_DIR});
   const runtimeRoot = cfg.runtimeDir || (process.env.RUNTIME_DIRECTORY ? join(process.env.RUNTIME_DIRECTORY.split(":")[0], "sandbox")
-    : process.env.XDG_RUNTIME_DIR ? join(process.env.XDG_RUNTIME_DIR, "skeeks-ai-sandbox") : join(tmpdir(), "skeeks-ai-sandbox-" + uid));
-  const managerEnv = {PATH: process.env.PATH ?? "/usr/bin:/bin", XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? "/run/user/" + uid,
-    ...(process.env.DBUS_SESSION_BUS_ADDRESS ? {DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS} : {})};
+    : process.env.XDG_RUNTIME_DIR && existsSync(managerEnv.XDG_RUNTIME_DIR) ? join(managerEnv.XDG_RUNTIME_DIR, "skeeks-ai-sandbox") : join(tmpdir(), "skeeks-ai-sandbox-" + uid));
   const cgroupBase = system ? "/sys/fs/cgroup/" + cfg.slice + ".slice"
     : "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service/" + cfg.slice + ".slice";
   let features = null, prepared = false;
@@ -265,7 +297,7 @@ export function createLinuxSandbox(config, {log} = {}) {
           if (!reason && !exceeded) {
             if (result === "oom-kill") found.reason = "memory";
             else if (result === "timeout") found.reason = "timeout";
-            else if (/^LoadState=not-found$/m.test(show.stdout) || show.code !== 0) { found.reason = "failed"; found.detail = lastError.trim().split("\n").pop() ?? ""; }
+            else if (/^LoadState=not-found$/m.test(show.stdout) || show.code !== 0) { found.reason = "failed"; found.detail = (lastError.trim().split("\n").pop() ?? "") + managerHint(lastError, uid); }
             else if (/^bwrap: /m.test(lastError) && code === 1) { found.reason = "failed"; found.detail = /^bwrap: (.*)$/m.exec(lastError)[1]; }
             else if (recorded === null) { found.reason = "aborted"; found.detail = "служба запуска остановлена"; }
           }
@@ -305,8 +337,15 @@ export function createLinuxSandbox(config, {log} = {}) {
     try { if (readFileSync("/sys/fs/cgroup/cgroup.controllers", "utf8").trim() === "") throw Error(); } catch { problems.push("нет cgroup v2 (/sys/fs/cgroup/cgroup.controllers): пределы памяти и числа процессов не работают"); }
     if (!system) {
       const controllers = (() => { try { return readFileSync("/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service/cgroup.controllers", "utf8"); } catch { return null; } })();
-      if (controllers === null) problems.push("у пользователя службы нет своего менеджера systemd (нужно: loginctl enable-linger и XDG_RUNTIME_DIR=/run/user/" + uid + " в окружении службы)");
-      else for (const name of ["memory", "pids"]) if (!controllers.split(/\s+/).includes(name)) problems.push("менеджеру systemd пользователя не передан контроллер " + name);
+      if (controllers === null) problems.push("у пользователя службы нет своего менеджера systemd (нужно: loginctl enable-linger и XDG_RUNTIME_DIR=/run/user/" + uid + " в окружении службы; ops/sandbox/install.sh)");
+      else {
+        for (const name of ["memory", "pids"]) if (!controllers.split(/\s+/).includes(name)) problems.push("менеджеру systemd пользователя не передан контроллер " + name);
+        // The manager runs, but without dbus-user-session (a minimal image) it has no bus, and systemctl --user cannot reach it.
+        const bus = join(managerEnv.XDG_RUNTIME_DIR, "bus");
+        if (!existsSync(bus)) problems.push("менеджер systemd пользователя запущен, но его шины " + bus + " нет: нужен пакет dbus-user-session и перезапуск user@" + uid +
+          ".service (ops/sandbox/install.sh)" + (managerEnv.XDG_RUNTIME_DIR !== "/run/user/" + uid ? "; или XDG_RUNTIME_DIR службы не /run/user/" + uid : ""));
+      }
+      if (manager.replaced.length) warnings.push("в окружении был чужой " + manager.replaced.join(" и ") + " (запуск через runuser/sudo -u из другого сеанса) — не используется, взята шина /run/user/" + uid + "/bus");
     }
     if (problems.length) return {problems, warnings, details};
     prepare();
@@ -319,12 +358,11 @@ export function createLinuxSandbox(config, {log} = {}) {
       const result = await launch.done;
       if (!result.ok) {
         const text = (result.error ?? "код " + result.code) + " " + stderr.trim().slice(-300);
-        problems.push("пробный запуск в среде не прошёл: " + text.trim() +
-          (/uid map|Permission denied|RTM_NEWADDR|Operation not permitted|user namespace/i.test(text)
-            ? " — похоже, пространства имён пользователя закрыты для " + cfg.bwrap + " (AppArmor: установить профиль ops/apparmor/skeeks-ai-bwrap)" : ""));
+        // The launch's own error may already carry the hint (launch failed before bwrap): not twice.
+        problems.push("пробный запуск в среде не прошёл: " + text.trim() + (text.includes(" — ") ? "" : managerHint(text, uid)));
       }
     } catch (error) {
-      problems.push("пробный запуск в среде не прошёл: " + error.message);
+      problems.push("пробный запуск в среде не прошёл: " + error.message + managerHint(error.message, uid));
     } finally {
       rmSync(dir, {recursive: true, force: true});
     }

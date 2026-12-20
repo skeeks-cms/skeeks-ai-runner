@@ -15,6 +15,7 @@ import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import {homedir, tmpdir} from "node:os";
 import {join} from "node:path";
 import {createSandbox, normalizeSandbox, startSandbox} from "../src/executor/sandbox/index.mjs";
+import {managerEnvironment, managerHint} from "../src/executor/sandbox/linux.mjs";
 
 const LINUX = process.platform === "linux";
 let checks = 0;
@@ -41,6 +42,8 @@ async function launch(sandbox, spec) {
 }
 
 const root = mkdtempSync(join(LINUX ? homedir() : tmpdir(), LINUX ? ".skeeks-ai-sandbox-test-" : "skeeks-ai-sandbox-test-"));
+// The folder goes away on any end: a failed check or a failed start of the environment throws out of the scenario.
+process.on("exit", () => { try { rmSync(root, {recursive: true, force: true}); } catch {} });
 const made = name => { const dir = join(root, name); mkdirSync(dir, {recursive: true}); return dir; };
 process.env.SKAI_TEST_SECRET = "executor-environment-secret";
 
@@ -53,6 +56,20 @@ process.env.SKAI_TEST_SECRET = "executor-environment-secret";
   ok(settings({mode: "linux", linux: {manager: "system"}}).problems.some(p => p.includes("helper")), "manager system без помощника — ошибка настроек");
   ok(settings({mode: "linux", network: {allow: ["bad host"]}}).problems.length === 1, "некорректный узел в списке сети — ошибка настроек");
   ok(settings({gateway: {providers: {x: {baseUrl: "ftp://x", keyFile: ""}}}}).problems.length === 2, "поставщик шлюза без адреса и файла ключа — ошибки настроек");
+  // The user manager's environment: only this user's runtime folder and bus (a session of another user must not leak in).
+  const owners = {"/run/user/1001": 1001, "/home/other/run": 1002};
+  const own = managerEnvironment({PATH: "/usr/bin", XDG_RUNTIME_DIR: "/run/user/1001", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1001/bus"}, 1001, p => owners[p] ?? null);
+  const foreign = managerEnvironment({XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus"}, 1001, p => owners[p] ?? null);
+  const strayBus = managerEnvironment({XDG_RUNTIME_DIR: "/run/user/1001", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus"}, 1001, p => owners[p] ?? null);
+  const notOwned = managerEnvironment({XDG_RUNTIME_DIR: "/home/other/run"}, 1001, p => owners[p] ?? null);
+  ok(own.env.DBUS_SESSION_BUS_ADDRESS === "unix:path=/run/user/1001/bus" && !own.replaced.length
+    && foreign.env.XDG_RUNTIME_DIR === "/run/user/1001" && !foreign.env.DBUS_SESSION_BUS_ADDRESS && foreign.replaced.length === 2
+    && strayBus.env.XDG_RUNTIME_DIR === "/run/user/1001" && !strayBus.env.DBUS_SESSION_BUS_ADDRESS
+    && notOwned.env.XDG_RUNTIME_DIR === "/run/user/1001" && managerEnvironment({}, 1001).env.XDG_RUNTIME_DIR === "/run/user/1001",
+    "менеджер пользователя: своя шина остаётся, чужие XDG_RUNTIME_DIR и адрес шины (runuser/sudo -u из другого сеанса) не передаются");
+  ok(/от другого пользователя/.test(managerHint("Failed to connect to bus: Permission denied", 1001)) && /dbus-user-session/.test(managerHint("Failed to connect to bus: No such file or directory", 1001))
+    && /AppArmor/.test(managerHint("bwrap: setting up uid map: Permission denied", 1001)),
+    "подсказка различает чужую шину, отсутствие шины и закрытые пространства имён");
   const started = await startSandbox(settings({mode: "none"}).config, {log});
   ok(started.mode === "none" && events.some(e => e.level === "warn" && e.event === "sandbox.none"), "запуск службы со средой none пишет предупреждение в журнал");
 }
@@ -128,6 +145,21 @@ if (LINUX) {
   ok(!problems.length, "настройки закрытой среды принимаются", problems.join("; "));
   const sandbox = await startSandbox(config, {log});
   ok(sandbox.isolated && events.some(e => e.event === "sandbox.ready" && e.mode === "linux"), "проверка среды при запуске службы проходит (пробный запуск /usr/bin/true)");
+  {
+    // Started through runuser/sudo -u from another user's session: that user's runtime folder and bus are in the environment.
+    const saved = {XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS};
+    const other = process.getuid() + 4242;
+    Object.assign(process.env, {XDG_RUNTIME_DIR: "/run/user/" + other, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/" + other + "/bus"});
+    const stray = [];
+    let checked;
+    try {
+      checked = await createSandbox(config, {log: {...log, warn: (event, fields) => stray.push({event, ...fields})}}).check();
+    } finally {
+      for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    ok(!checked.problems.length && stray.some(e => e.event === "sandbox.environment") && checked.warnings.some(w => w.includes("чужой")),
+      "чужие XDG_RUNTIME_DIR и шина в окружении: среда берёт шину своего пользователя, пробный запуск проходит, в журнале и check — предупреждение", checked.problems.join("; "));
+  }
 
   const base = {draftDir: a.draft, projectDir: a.project, engineDir: a.engine, projectId: 1, runId: "t", resolveHost};
   const sh = (script, extra = {}) => launch(sandbox, {...base, command: "/bin/sh", args: ["-c", script], ...extra});

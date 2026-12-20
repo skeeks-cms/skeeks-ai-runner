@@ -3,6 +3,7 @@ import {join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {folderBytes} from "../sandbox/launch.mjs";
 import {WorkspaceError} from "./paths.mjs";
+import {ENGINE_CACHES} from "../../folder/index.mjs";
 
 /**
  * Storage of the working folders (technical project ai-workspaces.md, sections 2.7, 3.4 and 6; step З1в-6):
@@ -23,6 +24,23 @@ const KB = 1024, MB = 1024 * KB, GB = 1024 * MB, HOUR = 3600000, DAY = 24 * HOUR
 const SHA = /^[0-9a-f]{64}$/;
 /** The folder of the chat's attachments inside a draft (store.mjs ATTACHMENTS): put back before every run. */
 const ATTACHMENTS_DIR = ".attachments";
+
+/** Removes ENGINE_CACHES (src/folder/index.mjs) from a chat's engine folder; a «*» is one folder level. */
+export async function removeEngineCaches(engineDir) {
+  for (const pattern of ENGINE_CACHES) {
+    let dirs = [engineDir];
+    for (const part of pattern.split("/")) {
+      const next = [];
+      for (const dir of dirs) {
+        if (part !== "*") { next.push(join(dir, part)); continue; }
+        try { for (const entry of await fs.readdir(dir, {withFileTypes: true})) if (entry.isDirectory()) next.push(join(dir, entry.name)); } catch {}
+      }
+      dirs = next;
+    }
+    // A link is removed as a link: rm does not follow it.
+    for (const dir of dirs) await fs.rm(dir, {recursive: true, force: true});
+  }
+}
 
 /** «2 ГБ», «512 МБ», «3,1 МБ», «120 КБ». */
 export function human(bytes) {
@@ -296,7 +314,11 @@ export class Storage {
         await fs.rename(temp, join(dir, "draft.bundle"));
         await writeAtomic(join(dir, "state.json"), JSON.stringify({project, chat, head: await ws.rev(p.d, "HEAD"), archivedAt: Date.now(), usedAt,
           ...(dropped.entries.length ? {dropped} : {})}));
-        if (existsSync(p.engine)) await fs.rename(p.engine, join(dir, "engine"));
+        if (existsSync(p.engine)) {
+          // Caches the engine program rebuilds by itself are not kept in the archive; its sessions are.
+          await removeEngineCaches(p.engine);
+          await fs.rename(p.engine, join(dir, "engine"));
+        }
         // Links an agent left are removed first: the removal of the draft never walks through one.
         await ws.removeLinks(p.draft);
         await fs.rm(p.chatDir, {recursive: true, force: true});

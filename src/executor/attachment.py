@@ -23,7 +23,10 @@ def extract(name, data):
             image.convert("RGB").save(out, format="JPEG", quality=85)
             return {"image": base64.b64encode(out.getvalue()).decode()}
     if suffix == ".pdf":
-        import pymupdf
+        try:
+            import pymupdf
+        except ImportError:  # PyMuPDF before 1.24 is imported as fitz
+            import fitz as pymupdf
         with pymupdf.open(stream=data, filetype="pdf") as doc:
             chunks = []
             size = 0
@@ -74,6 +77,10 @@ def extract(name, data):
 try:
     payload = json.load(sys.stdin)
     result = extract(payload["name"],base64.b64decode(payload["base64"],validate=True))
+except ImportError as error:
+    # The machine lacks a module for this format (README, «Разбор вложений»): say which, the file stays downloadable.
+    module = {"PIL": "Pillow", "pymupdf": "PyMuPDF", "fitz": "PyMuPDF", "openpyxl": "openpyxl"}.get(error.name or "", error.name or "?")
+    result = {"notice": "На исполнителе не установлен модуль Python " + module + " для этого формата: содержимое не прочитано, файл доступен для скачивания."}
 except Exception:
     result = {"notice": "Не удалось прочитать содержимое вложения. Проверьте формат и кодировку."}
 print(json.dumps(result,ensure_ascii=True))

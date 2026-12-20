@@ -1,0 +1,14 @@
+# SkeekS AI executor — hourly backup of the working folders (skeeks-ai-backup.service). Persistent: a backup missed
+# while the machine was off runs after the start. Installed by ops/install.sh with the service.
+
+[Unit]
+Description=SkeekS AI executor backup, hourly
+Documentation=https://github.com/skeeks-cms/skeeks-ai-runner
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

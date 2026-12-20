@@ -56,6 +56,14 @@ export async function createFolderEngine(kind, options = {}) {
   };
 }
 
+/**
+ * What engine programs keep in a chat's engine folder that they rebuild by themselves, relative to the engine folder:
+ * the XDG cache of every engine (homeEnv), Codex's own cache and temporary folders, OpenCode's TEMP. Not needed to
+ * continue a session (Codex — sessions/ and state_*.sqlite, Claude — projects/, OpenCode — data/opencode/): these
+ * are left out of the backups (backup.mjs) and removed when a draft is archived (storage.mjs).
+ */
+export const ENGINE_CACHES = ["*/cache", "codex/plugins/cache", "codex/.tmp", "codex/tmp", "opencode/tmp"];
+
 /** Path helpers of the launch environment: POSIX inside the closed one, the machine's own without isolation. */
 export const pathsOf = ctx => ctx.isolated ? path.posix : path;
 

@@ -27,7 +27,10 @@ const MODE = arg("mode") ?? (process.platform === "linux" ? "linux" : "none");
 const BIN = fileURLToPath(new URL("../bin/skeeks-ai-executor.mjs", import.meta.url));
 const keep = arg("keep") ? resolve(arg("keep")) : null;
 if (keep) mkdirSync(keep, {recursive: true});
+// In the closed environment the folders lie in ~/tmp (not on a tmpfs of another user), created when missing.
+if (!keep && MODE === "linux") mkdirSync(join(homedir(), "tmp"), {recursive: true, mode: 0o700});
 const dir = keep ?? mkdtempSync(join(MODE === "linux" ? join(homedir(), "tmp") : tmpdir(), "skeeks-ai-real-"));
+if (!keep) process.on("exit", () => { try { rmSync(dir, {recursive: true, force: true}); } catch {} });
 const KEY = randomBytes(24).toString("hex"), TOKEN = randomBytes(24).toString("hex");
 const {sandbox: sandboxExtra = {}, ...engineSettings} = JSON.parse(readFileSync(settingsFile, "utf8"));
 const sleep = ms => new Promise(r => setTimeout(r, ms));

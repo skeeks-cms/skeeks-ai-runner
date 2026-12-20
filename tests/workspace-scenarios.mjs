@@ -417,6 +417,13 @@ try {
 
   // Archive of a draft not used for a long time, and its return on the next use.
   writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "сессия движка");
+  // Caches the engine program rebuilds by itself (src/folder/index.mjs ENGINE_CACHES) do not go into the archive.
+  mkdirSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "plugins", "cache", "remote"), {recursive: true});
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "plugins", "cache", "remote", "SKILL.md"), "кеш дополнений");
+  mkdirSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "sessions"), {recursive: true});
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "sessions", "rollout.jsonl"), "сессия");
+  mkdirSync(join(ROOT, "projects", "6", "chats", "1", "engine", "opencode", "cache"), {recursive: true});
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "opencode", "cache", "models.json"), "кеш");
   const filesBefore = (await api("GET", "/workspaces/6/chats/1/index")).data.files.map(f => f.path + ":" + f.sha).sort().join();
   const commitsBefore = subjects(draftGit(1)).length;
   const long = new Date(Date.now() - 40 * 86400000);
@@ -432,6 +439,8 @@ try {
   ok(hk.status === 200 && hk.data.archived === 1 && !existsSync(join(ROOT, "projects", "6", "chats", "1")) && existsSync(join(ROOT, "archive", "6", "1", "state.json"))
     && existsSync(join(ROOT, "archive", "6", "1", "draft.bundle")), "housekeeping: a draft unused for 40 days is packed into the archive and taken off the disk");
   ok(existsSync(join(OUTSIDE, "secret.txt")), "the agent's link in that draft was removed, not walked through: the folder outside is intact");
+  ok(existsSync(join(ROOT, "archive", "6", "1", "engine", "codex", "sessions", "rollout.jsonl")) && !existsSync(join(ROOT, "archive", "6", "1", "engine", "codex", "plugins", "cache"))
+    && !existsSync(join(ROOT, "archive", "6", "1", "engine", "opencode", "cache")), "the archive keeps the engine's sessions and drops the caches its program rebuilds by itself");
   ok(hk.data.unfinishedArchives === 1 && !existsSync(join(ROOT, "archive", "6", "999")) && hk.data.temporary >= 1 && !existsSync(join(ROOT, "projects", "6", "tmp", "upload-old"))
     && existsSync(join(ROOT, "projects", "6", "tmp", "upload-fresh")), "housekeeping: an unfinished archive and old temporary files are removed, fresh ones kept");
   ok(hk.data.gc >= 1 && existsSync(join(ROOT, "projects", "6", ".gc")) && (await api("POST", "/control/housekeeping")).data.gc === 0, "housekeeping: git gc of the repository and drafts, then not again before gcDays");

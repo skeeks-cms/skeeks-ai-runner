@@ -1,0 +1,25 @@
+# SkeekS AI executor — one backup of the working folders with restic (README, «Резервные копии»), started by
+# skeeks-ai-backup.timer. Installed by ops/install.sh only when the settings have a «backup» section; the paths,
+# the user and the Node program are put in by it, like in skeeks-ai-executor.service.
+# By hand: systemctl start skeeks-ai-backup; journalctl -u skeeks-ai-backup (no password, keys or repository address).
+# Check of the copies: runuser -u skai-exec -- node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs backup-check --restore-test --config /etc/skeeks-ai-executor/executor.json
+
+[Unit]
+Description=SkeekS AI executor backup (restic)
+Documentation=https://github.com/skeeks-cms/skeeks-ai-runner
+After=network-online.target skeeks-ai-executor.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=skai-exec
+Group=skai-exec
+# restic keeps its settings under HOME; the service user's home is its data folder.
+Environment=HOME=/var/lib/skeeks-ai-executor
+WorkingDirectory=/opt/skeeks-ai-executor
+ExecStart=/usr/bin/node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs backup --config /etc/skeeks-ai-executor/executor.json
+# The machine is shared and the service keeps working during a backup: low priority, own memory limit.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=512M
+UMask=0077

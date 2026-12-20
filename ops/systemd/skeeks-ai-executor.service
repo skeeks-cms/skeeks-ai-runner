@@ -1,9 +1,10 @@
 # SkeekS AI executor — sample unit for Ubuntu 24.04 (systemd 255) on a machine shared with other services.
-# Installation (step З1б) — README, «Установка на машину исполнения». Own user and own folders only:
+# Installation (step З1б) — ops/install.sh, README «Установка на машину исполнения». Own user and own folders only:
 #   program   /opt/skeeks-ai-executor        (root:root, read-only for the service)
 #   settings  /etc/skeeks-ai-executor/       (executor.json 0640 root:skai-exec, bridge.key 0640 root:skai-exec)
 #   data      /var/lib/skeeks-ai-executor/   (StateDirectory, 0700 skai-exec)
-#   check:    sudo -u skai-exec node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai-executor/executor.json
+#   check:    runuser -u skai-exec -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/lib/skeeks-ai-executor XDG_RUNTIME_DIR=/run/user/<uid> \
+#               node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs check --config /etc/skeeks-ai-executor/executor.json
 #   journal:  journalctl -u skeeks-ai-executor -f   (JSON lines: level, event, run, chat; no texts, no keys)
 #
 # Stop: SIGTERM; the executor stops taking runs, lets each running run finish its engine step (up to
@@ -21,6 +22,8 @@ Type=simple
 User=skai-exec
 Group=skai-exec
 WorkingDirectory=/opt/skeeks-ai-executor
+# The path of Node.js on this machine (`command -v node`): /usr/bin/node for a package, /usr/local/bin/node for the
+# publisher's archive. ops/install.sh puts in the one it finds, together with MemoryHigh/MemoryMax below.
 ExecStart=/usr/bin/node /opt/skeeks-ai-executor/bin/skeeks-ai-executor.mjs serve --config /etc/skeeks-ai-executor/executor.json
 Restart=always
 RestartSec=5
@@ -30,7 +33,8 @@ KillSignal=SIGTERM
 TimeoutStopSec=150
 
 # Limits of the service itself (the machine is shared): the executor, the engine processes it starts
-# and the browser together. With 2 cores and ~4 GB of memory: runs.maxConcurrent 1–2.
+# and the browser together. With 2 cores and ~4 GB of memory: runs.maxConcurrent 1–2 (ops/install.sh: SKAI_MEMORY_HIGH,
+# SKAI_MEMORY_MAX; the first installation used 800M and 1G). Engine launches are outside this unit (ops/sandbox/install.sh).
 MemoryHigh=1200M
 MemoryMax=1500M
 CPUQuota=150%

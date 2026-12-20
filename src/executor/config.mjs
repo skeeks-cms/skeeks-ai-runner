@@ -44,14 +44,29 @@ function expand(value, base) {
   return isAbsolute(value) ? value : resolve(base, value);
 }
 
-/** A secret file must exist, be readable and, on POSIX, closed to group and others. */
+/** Groups of this process: the primary one and the supplementary ones (POSIX). */
+export const processGroups = () => process.platform === "win32" ? [] : [...new Set([process.getgid?.(), ...(process.getgroups?.() ?? [])].filter(Number.isInteger))];
+
+/**
+ * What is wrong with the permissions of a secret file (POSIX), or null. Allowed: 600 — the owner only; 640 — and
+ * reading by the file's group, when that group is one of the service's own (root:skai-exec 0640). Never: writing by
+ * the group, any access of others, reading by a group the service is not in.
+ */
+export function secretModeProblem({mode, gid}, groups = processGroups()) {
+  const perm = mode & 0o777;
+  if (perm & 0o007) return "открыт другим пользователям (права " + perm.toString(8).padStart(3, "0") + "; нужно chmod 600 или 640 с группой службы)";
+  if (perm & 0o030) return "группа может его менять (права " + perm.toString(8).padStart(3, "0") + "; нужно chmod 600 или 640)";
+  if ((perm & 0o040) && !groups.includes(gid)) return "читать его может группа " + gid + ", в которой служба не состоит (нужно chmod 600 или chgrp на группу службы и chmod 640)";
+  return null;
+}
+
+/** A secret file must exist, be readable and, on POSIX, closed to others (secretModeProblem). */
 export function secretFile(path, label, problems) {
   try {
     const info = statSync(path);
     if (!info.isFile()) { problems.push(label + ": " + path + " не файл"); return null; }
-    if (process.platform !== "win32" && (info.mode & 0o077) !== 0) {
-      problems.push(label + ": " + path + " доступен группе или другим пользователям (нужно chmod 600 или 640 для группы службы)");
-    }
+    const mode = process.platform === "win32" ? null : secretModeProblem(info);
+    if (mode) problems.push(label + ": " + path + " " + mode);
     const value = readFileSync(path, "utf8").trim();
     if (!value) { problems.push(label + ": " + path + " пуст"); return null; }
     return value;

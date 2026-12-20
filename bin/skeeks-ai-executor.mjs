@@ -33,6 +33,24 @@ function fail(error) {
   process.exit(1);
 }
 
+/**
+ * Modules of src/executor/attachment.py and what each one reads. Used by the attachment_read tool and the step mode;
+ * an engine in the folder mode reads the chat's files in .attachments of its draft by itself and needs none of them.
+ */
+const ATTACHMENT_MODULES = [["Pillow", "PIL", "изображения"], ["PyMuPDF", "pymupdf|fitz", "PDF"], ["openpyxl", "openpyxl", "таблицы XLSX"]];
+
+function attachmentsProbe(python) {
+  const script = "import importlib.util as u\nfor names in " + JSON.stringify(ATTACHMENT_MODULES.map(m => m[1])) + ":\n" +
+    "    print('1' if any(u.find_spec(n) for n in names.split('|')) else '0')";
+  const probe = spawnSync(python, ["-c", script], {encoding: "utf8", timeout: 15000, windowsHide: true});
+  if (probe.error || probe.status !== 0) return "недоступен — не запускается " + python + " (attachments.python); текст, DOCX и прочие файлы вложений движку недоступны через attachment_read";
+  const found = String(probe.stdout).trim().split(/\s+/);
+  const missing = ATTACHMENT_MODULES.filter((_, index) => found[index] !== "1");
+  if (!missing.length) return "готов (" + python + ")";
+  return "частично — у " + python + " нет модуля " + missing.map(([name, , what]) => name + " (не читаются " + what + ")").join(", ") +
+    "; текст и DOCX читаются, файлы этих форматов доступны для скачивания; движки в режиме папки читают вложения из .attachments сами (README, «Разбор вложений»)";
+}
+
 async function check() {
   const config = loadConfig(path);
   const out = line => process.stdout.write(line + "\n");
@@ -49,6 +67,9 @@ async function check() {
       const engine = [...loaded.values()].find(entry => entry.options === options)?.engine;
       const version = engine?.version();
       if (!version) { out("Движок " + id + " (в папке): недоступен — программа " + (options.bin || options.kind) + " не запускается"); continue; }
+      // An adapter knows which versions of its program it speaks to (flags and output change between them).
+      const unsupported = engine.versionProblem?.(version);
+      if (unsupported) { out("Движок " + id + " (в папке): не готов — " + unsupported); continue; }
       const login = options.auth.type === "subscription" ? "вход по подписке из " + options.auth.dir + (engine.loginFiles.some(name => existsSync(join(options.auth.dir, ...name.split("/")))) ? "" : " — файла входа там нет")
         : options.auth.type === "gateway" ? "ключ через шлюз, поставщик " + options.auth.provider : "без входа";
       out("Движок " + id + " (в папке): готов (" + version + "; " + login + ")" + (options.kind === "test" ? " — тестовый, не для рабочей установки" : ""));
@@ -89,8 +110,7 @@ async function check() {
     out("Резервные копии: " + (probe.restic ? probe.restic : "restic недоступен — " + (probe.problem || "нет программы")) + "; файл пароля " + (probe.passwordFile ? "на месте" : "не найден") +
       "; хранение " + config.backup.keep.hourly + " ежечасных, " + config.backup.keep.daily + " ежедневных, " + config.backup.keep.monthly + " ежемесячных");
   } else out("Резервные копии: не настроены (раздел backup)");
-  const python = spawnSync(config.attachments.python, ["-c", "import PIL, fitz"], {encoding: "utf8", timeout: 15000, windowsHide: true});
-  out("Разбор вложений: " + (python.error ? "недоступен — нет " + config.attachments.python : python.status === 0 ? "готов" : "частично — нет Pillow или PyMuPDF у " + config.attachments.python));
+  out("Разбор вложений: " + attachmentsProbe(config.attachments.python));
   const sandbox = await createSandbox(config.sandbox).check();
   out("Среда запуска (" + config.sandbox.mode + "): " + (sandbox.problems.length ? "не работает — " + sandbox.problems.join("; ")
     : config.sandbox.mode === "none" ? "выключена — команды движков без изоляции, только для стенда и разработки" : "готова (" + Object.values(sandbox.details).join(", ") + ")"));

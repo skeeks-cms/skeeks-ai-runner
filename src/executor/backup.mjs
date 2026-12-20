@@ -2,6 +2,7 @@ import {spawn} from "node:child_process";
 import {promises as fs, existsSync, mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, join} from "node:path";
+import {ENGINE_CACHES} from "../folder/index.mjs";
 
 /**
  * Backups of the working folders with restic (technical project ai-workspaces.md, sections 3.1–3.3; step З1в-6).
@@ -13,7 +14,7 @@ import {basename, join} from "node:path";
  *
  * What goes in: projects/ (repo.git, drafts with their git, engine folders), store/, archive/, chats/ (which
  * project a chat belongs to). What does not: current/ (it is main of repo.git and comes back from it), temporary
- * folders, the executor's own .executor/ (git settings, the restic cache).
+ * folders, the executor's own .executor/ (git settings, the restic cache), caches of engine programs (ENGINE_CACHES).
  *
  * Secrets: the repository password is a file (backup.passwordFile, given to restic as RESTIC_PASSWORD_FILE), the
  * keys of the storage are a file of NAME=value lines (backup.envFile: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, …)
@@ -101,7 +102,9 @@ export function selection(root) {
   // the root's own folder name keeps them off files of a draft.
   const name = basename(root);
   const excludes = [name + "/projects/*/current", name + "/projects/*/tmp", name + "/projects/*/chats/*/tmp",
-    "skeeks-ai-index-*", "*.tmp-*", "*.bundle.tmp"];
+    "skeeks-ai-index-*", "*.tmp-*", "*.bundle.tmp",
+    // What engine programs rebuild by themselves (src/folder/index.mjs): sessions stay, caches do not.
+    ...ENGINE_CACHES.flatMap(cache => [name + "/projects/*/chats/*/engine/" + cache, name + "/archive/*/*/engine/" + cache])];
   return {paths, excludes};
 }
 
@@ -162,7 +165,8 @@ export async function checkBackup({backup, root, log, restoreTest = false, git =
   try { snapshots = JSON.parse(listed.stdout); } catch {}
   const latest = Array.isArray(snapshots) ? snapshots.sort((a, b) => String(b.time).localeCompare(String(a.time)))[0] : null;
   if (!latest) throw new Error("в хранилище нет ни одной копии");
-  const report = {ok: true, snapshot: latest.short_id ?? latest.id, time: latest.time, checked: backup.checkSubset};
+  // snapshotTime, not time: the journal line has its own time (log.mjs), a field must not replace it.
+  const report = {ok: true, snapshot: latest.short_id ?? latest.id, snapshotTime: latest.time, checked: backup.checkSubset};
   if (restoreTest) {
     const target = mkdtempSync(join(tmpdir(), "skeeks-ai-restore-test-"));
     try {

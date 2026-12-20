@@ -10,6 +10,8 @@ import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
  *       {type: "gateway", provider} — requests go to the key gateway of the executor with the launch token.
  */
 const toml = value => JSON.stringify(String(value));
+/** Codex features switched off in every launch (`codex features list` names them; checked on 0.145 and 0.179). */
+export const DISABLED_FEATURES = ["plugins", "remote_plugin", "apps"];
 
 export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}} = {}) {
   let lastModel = null;
@@ -26,6 +28,10 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       if (model) config.push("model = " + toml(model));
       if (effort) config.push("model_reasoning_effort = " + toml(effort));
       if (gateway) config.push('model_provider = "skeeks"');
+      // Plugins and apps of the ChatGPT account are not for an engine of the executor: CRM and sites come through its
+      // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
+      // cache/codex_apps_tools — about 45 MB) in CODEX_HOME, that is in every chat's engine folder.
+      config.push("", "[features]", ...DISABLED_FEATURES.map(name => name + " = false"));
       config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 300",
         // The executor's tools are never held for Codex's own approval: what they may do is decided by the service
         // (a write becomes a confirmation of the employee). The turn waits for the server instead of starting without it.

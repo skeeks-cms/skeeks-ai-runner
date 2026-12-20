@@ -50,6 +50,14 @@ writeFileSync(join(ROOT, "store", "6", sha.slice(0, 2), sha), "вложение"
 writeFileSync(join(ROOT, "store", "6", sha.slice(0, 2), sha + ".tmp-abc"), "недописанный");
 mkdirSync(join(ROOT, "chats"), {recursive: true});
 writeFileSync(join(ROOT, "chats", "7.json"), JSON.stringify({project: 6}));
+// The chat's engine folder: a session to keep, caches the programs rebuild by themselves (src/folder/index.mjs ENGINE_CACHES).
+const engineDir = join(ROOT, "projects", "6", "chats", "7", "engine");
+for (const [path, text] of [["codex/sessions/2026/12/20/rollout-1.jsonl", "сессия"], ["codex/state_5.sqlite", "указатель"], ["codex/plugins/cache/openai-curated-remote/x/1.0/SKILL.md", "кеш"],
+  ["codex/cache/remote_plugin_catalog/a.json", "кеш"], ["codex/.tmp/plugins/x", "кеш"], ["claude/projects/-work/s.jsonl", "сессия"], ["claude/cache/x", "кеш"],
+  ["opencode/data/opencode/opencode.db", "сессия"], ["opencode/tmp/x", "временный"]]) {
+  mkdirSync(join(engineDir, ...path.split("/").slice(0, -1)), {recursive: true});
+  writeFileSync(join(engineDir, ...path.split("/")), text);
+}
 
 const passwordFile = join(dir, "restic.password"), envFile = join(dir, "restic.env"), keyFile = join(dir, "bridge.key");
 writeFileSync(passwordFile, PASSWORD + "\n");
@@ -72,6 +80,24 @@ const run = (command, overrides = {}, extra = []) => {
 const secretFree = text => !text.includes(PASSWORD) && !text.includes(SECRET) && !text.includes(REPO) && !text.includes(REPO.replace(/\\/g, "\\\\"));
 
 try {
+  // --- permissions of secret files (config.mjs) ---
+  const {secretModeProblem} = await import("../src/executor/config.mjs");
+  ok(secretModeProblem({mode: 0o100600, gid: 5}, [7]) === null && secretModeProblem({mode: 0o100640, gid: 7}, [3, 7]) === null && secretModeProblem({mode: 0o100400, gid: 5}, [7]) === null,
+    "secret files: 600, 400 and 640 with a group of the service (primary or supplementary) are accepted");
+  ok(/в которой служба не состоит/.test(secretModeProblem({mode: 0o100640, gid: 9}, [7])) && /менять/.test(secretModeProblem({mode: 0o100660, gid: 7}, [7]))
+    && /другим пользователям/.test(secretModeProblem({mode: 0o100644, gid: 7}, [7])) && /другим пользователям/.test(secretModeProblem({mode: 0o100604, gid: 7}, [7])),
+    "secret files: reading by a foreign group, writing by the group and any access of others are refused with a precise text");
+  if (process.platform !== "win32") {
+    const groupRead = join(dir, "group.key");
+    writeFileSync(groupRead, "ключ\n");
+    chmodSync(groupRead, 0o640);
+    const accepted = run("check", {service: {...base.service, bridgeKeyFile: groupRead}});
+    chmodSync(groupRead, 0o660);
+    const refused = run("check", {service: {...base.service, bridgeKeyFile: groupRead}});
+    ok(!/bridgeKeyFile/.test(accepted.stderr) && refused.status === 78 && /группа может его менять/.test(refused.stderr),
+      "the service's key file: 640 with the service's group starts the executor, 660 is a settings error (78)");
+  }
+
   // --- settings ---
   const noPassword = run("check", {backup: {...base.backup, passwordFile: undefined}});
   ok(noPassword.status === 78 && /backup\.passwordFile/.test(noPassword.stderr), "settings: a backup without the password file is refused (78)");
@@ -100,6 +126,12 @@ try {
     "a snapshot holds the project's repository, the drafts, the store and the chat mapping");
   ok(!inSnap("projects", "6", "current") && !inSnap("projects", "6", "tmp") && !inSnap("store", "6", sha.slice(0, 2), sha + ".tmp-abc") && !inSnap(".executor"),
     "a snapshot leaves out current/ (it comes from repo.git), temporary files and the executor's own folder");
+  ok(inSnap("projects", "6", "chats", "7", "engine", "codex", "sessions", "2026", "12", "20", "rollout-1.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "codex", "state_5.sqlite")
+    && inSnap("projects", "6", "chats", "7", "engine", "claude", "projects", "-work", "s.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "opencode", "data", "opencode", "opencode.db"),
+    "a snapshot holds the engines' sessions: without them a chat does not continue");
+  ok(!inSnap("projects", "6", "chats", "7", "engine", "codex", "plugins", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "codex", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "codex", ".tmp")
+    && !inSnap("projects", "6", "chats", "7", "engine", "claude", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "opencode", "tmp") && inSnap("projects", "6", "chats", "7", "engine", "codex", "plugins"),
+    "a snapshot leaves out the caches engine programs rebuild by themselves (Codex plugins/cache, cache, .tmp; XDG caches; OpenCode tmp)");
   const calls = readFileSync(join(REPO, "calls.log"), "utf8").trim().split("\n").map(l => JSON.parse(l));
   ok(calls.every(c => !c.args.join(" ").includes(PASSWORD) && !c.args.join(" ").includes(SECRET) && !c.args.join(" ").includes(passwordFile)) && calls.every(c => c.env.includes("RESTIC_PASSWORD_FILE") && c.env.includes("RESTIC_REPOSITORY")),
     "the password and the storage keys never travel on the command line: restic gets the password file and the repository by environment");
@@ -118,6 +150,9 @@ try {
   const verdict = JSON.parse(verify.stdout.trim().split("\n").pop().replace(/^Копия в порядке: /, ""));
   ok(verify.status === 0 && verdict.ok && verdict.checked === "5%" && verdict.restored.length === 1 && verdict.restored[0].project === 6 && verdict.restored[0].fsck === true,
     "backup-check --restore-test: the repository checked, every repo.git of the last snapshot restored and git fsck passed");
+  const checkedLine = verify.stdout.split("\n").map(l => { try { return JSON.parse(l); } catch { return null; } }).find(l => l?.event === "backup.checked");
+  ok(checkedLine && checkedLine.snapshotTime === verdict.snapshotTime && verdict.snapshotTime && verdict.time === undefined && Math.abs(Date.parse(checkedLine.time) - Date.now()) < 120000,
+    "backup.checked: the snapshot's time is snapshotTime, the journal line keeps its own time");
   writeFileSync(join(REPO, "broken"), "");
   const broken = run("backup-check");
   ok(broken.status === 1 && /проверка хранилища копий не прошла/.test(broken.stderr) && secretFree(broken.stdout + broken.stderr), "a damaged repository: backup-check fails with a clear text, no secrets");

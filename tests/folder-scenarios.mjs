@@ -23,8 +23,12 @@ const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const BIN = join(PACKAGE, "bin", "skeeks-ai-executor.mjs");
 const MODE = process.argv.find(a => a.startsWith("--mode="))?.slice(7) ?? (process.platform === "linux" ? "linux" : "none");
 const closed = MODE === "linux";
-// The closed environment hides /tmp of the machine from nothing here, but folders must not lie on a tmpfs of another user.
+// The closed environment hides /tmp of the machine from nothing here, but folders must not lie on a tmpfs of another user:
+// ~/tmp, created when missing (the service user of the execution machine has none).
+if (closed) mkdirSync(join(homedir(), "tmp"), {recursive: true, mode: 0o700});
 const dir = mkdtempSync(join(closed ? join(homedir(), "tmp") : tmpdir(), "skeeks-ai-folder-test-"));
+// The folders go away whatever happens, a failure before the scenarios included.
+process.on("exit", () => { try { rmSync(dir, {recursive: true, force: true}); } catch {} });
 const ROOT = join(dir, "workspaces");
 const KEY = randomBytes(24).toString("hex");
 const TOKEN = randomBytes(24).toString("hex");
@@ -207,6 +211,19 @@ try {
     await mcp.service.close();
   }
 
+  // --- adapters of real programs: what they are given (no program is started here) ---
+  {
+    const {createFolderEngine} = await import("../src/folder/index.mjs");
+    const ctx = {isolated: true, workDir: "/work", engineDir: "/engine"};
+    const codex = (await createFolderEngine("codex", {})).launch({ctx, home: "/engine/codex", prompt: "", mcp: {url: "http://127.0.0.1:3130/mcp", token: "t"}});
+    const toml = codex.files["config.toml"];
+    ok(/\n\[features\]\nplugins = false\nremote_plugin = false\napps = false\n/.test(toml) && toml.indexOf("[features]") > toml.indexOf("approval_policy") && toml.indexOf("[features]") < toml.indexOf("[mcp_servers.skeeks]"),
+      "Codex: plugins and apps of the account are switched off in config.toml (no plugin cache in every chat's engine folder)");
+    const opencode = await createFolderEngine("opencode", {});
+    ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
+      "OpenCode: a 1.x program (the npm package) is «not ready» with the reason, 2.x is accepted");
+  }
+
   // --- settings ---
   const check = overrides => {
     const file = join(dir, "check-" + randomBytes(4).toString("hex") + ".json");
@@ -220,6 +237,12 @@ try {
   const good = check({});
   ok(good.status === 0 && /Движок test \(в папке\): готов/.test(good.stdout) && /Движок test-gw \(в папке\): готов \(.*ключ через шлюз, поставщик fake/.test(good.stdout)
     && /Движок test-steps: готов/.test(good.stdout) && !good.stdout.includes(MODEL_KEY), "check: engines in the folder mode and the step fallback listed, keys not printed");
+  const oldOpencode = join(dir, "opencode-1.mjs");
+  writeFileSync(oldOpencode, "process.stdout.write('1.19.3\\n');\n");
+  const old = check({engines: {...config.engines, opencode: {enabled: true, mode: "folder", bin: process.execPath, binArgs: [oldOpencode]}}});
+  ok(/Движок opencode \(в папке\): не готов — программа OpenCode версии 1\.19\.3, адаптер рассчитан на OpenCode 2/.test(old.stdout) && !/Движок opencode \(в папке\): готов/.test(old.stdout),
+    "check: OpenCode 1.x (the npm package) is «not ready» with the reason, not «ready»");
+  ok(/Разбор вложений: (готов|частично — у .* нет модуля .*\(не читаются |недоступен — не запускается )/.test(good.stdout), "check: the attachment parser names exactly what is missing");
 
   await startExecutor();
 

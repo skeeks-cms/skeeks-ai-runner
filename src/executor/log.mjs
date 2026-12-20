@@ -11,7 +11,8 @@ export function createLog(level = "info", write = line => process.stdout.write(l
     if (LEVELS[lvl] < threshold) return;
     const record = {time: new Date().toISOString(), level: lvl, event};
     for (const [key, value] of Object.entries(fields)) {
-      if (value === undefined) continue;
+      // time, level and event belong to the line: a field of the same name never replaces them.
+      if (value === undefined || key in record) continue;
       record[key] = value instanceof Error ? value.message.slice(0, 300) : value;
     }
     try { write(JSON.stringify(record)); } catch {}
