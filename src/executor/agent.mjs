@@ -466,6 +466,8 @@ export async function work(run, {engines, options, workspaces = null}) {
     }
     s.workspace = folder.descriptor;
     run.workspace = folder.descriptor;
+    s.imagesBefore = folder.images ?? 0;
+    s.imageMade = folder.imageMade;
     if (folder.restored?.dropped?.entries?.length) {
       const names = folder.restored.dropped.entries.slice(0, 5).join(", ");
       run.event("Черновик чата возвращён из архива. Файлы, которые Git не хранит (" + names + "), не сохранялись — при необходимости соберите их заново.", "step");

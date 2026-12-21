@@ -99,12 +99,17 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
      *    `token_count` (the same totals) only after the tools the call started — a launch stopped during a long command or
      *    tool has the first only (checked on 0.179). The last totals and the calls after `since` are returned;
      *  - the model: Codex by a subscription names it neither on its command line nor in its output, the journal does
-     *    (`token_usage_record.model`, `turn_context.model`).
+     *    (`token_usage_record.model`, `turn_context.model`);
+     *  - the number of model calls of the launch (`calls`, counted after `launchSince`, the session's totals when the launch
+     *    started): `turn.completed` gives the totals of a whole turn — one or many calls (one per round of tools) — so the
+     *    output alone counts a turn as one call. A call is a growth of the thread's input totals (both records of one call
+     *    carry the same totals).
      */
-    async journal({home, session, since}) {
+    async journal({home, session, since, launchSince = since}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
       let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
+      let launchCalls = 0, launchPrevious = launchSince?.input ?? 0;
       const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
       for await (const line of lines) {
         if (!/"(token_usage_record|token_count|turn_context)"/.test(line)) continue;
@@ -130,11 +135,12 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         if (!t || typeof t !== "object") continue;
         const input = Number(t.input_tokens) || 0;
         if (input > previous) { calls++; previous = input; }
+        if (input > launchPrevious) { launchCalls++; launchPrevious = input; }
         last = {input, cached: Number(t.cached_input_tokens) || 0, output: Number(t.output_tokens) || 0};
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: lastModel ?? model ?? undefined};
-      return {usage, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
+      return {usage, calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";

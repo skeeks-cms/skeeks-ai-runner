@@ -80,7 +80,8 @@ out({type: "turn.completed", usage});
  * 0.179 writes it — every model call is a `token_usage_record` (the thread's totals and the model) as soon as the answer
  * comes and a `token_count` (the same totals) only after the call's tools; the output names no model (a subscription).
  * The model is FAKE_MODEL. Words of the request: FAKE:longtool — the second call starts a command that never ends (a stop
- * or the deadline finds no token_count of it); otherwise one call and an answer. The session continues after `resume <id>`.
+ * or the deadline finds no token_count of it); FAKE:calls=N — a turn of N calls; otherwise one call and an answer. The session
+ * continues after `resume <id>`.
  */
 async function folderEngine() {
   const FAKE_MODEL = "gpt-fake-5";
@@ -109,6 +110,15 @@ async function folderEngine() {
   out({type: "item.started", item: {id: "item_1", type: "command_execution", command: "echo один"}});
   out({type: "item.completed", item: {id: "item_1", type: "command_execution", command: "echo один", exit_code: 0}});
   counted();
+  // FAKE:calls=N — a turn of N model calls, a command after each but the last (as a real Codex works: one call per round of
+  // tools); the output reports the turn once, in turn.completed.
+  const rounds = Number(/FAKE:calls=(\d+)/.exec(prompt)?.[1]) || 0;
+  for (let round = 2; round <= rounds; round++) {
+    call(1000 + round, 800, 20);
+    out({type: "item.started", item: {id: "item_r" + round, type: "command_execution", command: "echo " + round}});
+    out({type: "item.completed", item: {id: "item_r" + round, type: "command_execution", command: "echo " + round, exit_code: 0}});
+    counted();
+  }
   if (/FAKE:longtool/.test(prompt)) {
     call(1500, 1200, 40);
     out({type: "item.started", item: {id: "item_2", type: "command_execution", command: "sleep 3600"}});

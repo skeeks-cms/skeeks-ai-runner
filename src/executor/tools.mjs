@@ -207,7 +207,10 @@ export function runTools(s) {
         await writeFile(abs, made.content, {flag: "wx"});
         const tokens = made.usage ? "; токены генератора: " + made.usage.input + " вх. / " + made.usage.output + " вых." : "";
         run.event("Картинка готова за " + made.seconds + " с: " + free + " · " + made.width + "×" + made.height + " · " + human(made.bytes) + tokens, "tool");
-        if (s.usage) s.usage.tools++;
+        // A picture made is counted for the service (agentFinish.usage.images; the generator's tokens are not the engine's).
+        // A refusal above is not a picture and is not counted.
+        if (s.usage) { s.usage.tools++; s.usage.images = (Number(s.usage.images) | 0) + 1; }
+        try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }
         return shrink({path: free, format: made.format, width: made.width, height: made.height, bytes: made.bytes, seconds: made.seconds,
           next: "Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path."});
       },

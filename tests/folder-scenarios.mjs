@@ -98,6 +98,9 @@ const fake = http.createServer(async (req, res) => {
         r.lease = null;
         return send(200, {released: true});
       case "agentFinish":
+        // The service could not save the answer (RunBridge): the run stays open, the executor hands the same answer over again.
+        (r.finishes ??= []).push(data);
+        if (r.finishRefuse > 0) { r.finishRefuse--; return send(200, {accepted: false, retry: true}); }
         r.finish = data;
         r.status = data.canceled ? "canceled" : data.failed ? "failed" : "succeeded";
         return send(200, {done: true});
@@ -165,7 +168,7 @@ const SQLITE = await import("node:sqlite").then(() => true, () => false);
 const config = {
   listen: {host: "127.0.0.1", port: PORT},
   service: {url: SERVICE, bridgeKeyFile: keyFile},
-  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3},
+  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3, finishRetrySeconds: [0.3, 0.3]},
   engines: {
     test: {enabled: true, mode: "folder", network: false, idleSeconds: 60},
     "test-idle": {enabled: true, mode: "folder", network: false, idleSeconds: 5},
@@ -390,6 +393,50 @@ try {
   ok(/image_generate=ошибка:Образец «ref\.txt» — не картинка PNG, JPEG или WebP/.test(r50.finish.text) && /pics\/room-2\.png/.test(r50.finish.text) && existsSync(join(draft(3050), "pics", "room-2.png")),
     "image_generate: a reference that is not a picture is refused; an existing file is never overwritten");
   ok(/промт:Blender=да/.test(r50.finish.text) && /промт:image_generate=да/.test(r50.finish.text), "the engine's rules say: pictures only by image_generate, no Blender, no outside generators");
+  ok(r50.finish.usage?.images === 2 && r50.finish.usage.calls === 1, "image_generate: the pictures made are counted in the run's usage (agentFinish.usage.images = 2), the generator's refusal and the refused reference are not");
+  const r56 = await go(56, "#fwrite=a.txt:1", {chat: 3056});
+  ok(r56.finish.usage?.images === 0, "a run without pictures reports images: 0");
+
+  // --- the count of pictures survives a stop, a repeated answer, a graceful restart and a crash, never twice ---
+  {
+    const picture = '#mcp=image_generate:{"prompt":"Кот_FAKE:ok"}';
+    const r51 = record(51, picture + " #hang", {chat: 3051});
+    await deliver(r51);
+    await waitFor(() => r51.events.some(e => /^tool: Картинка готова/.test(e)), 15000, "the picture of run 51");
+    r51.cancel = true;
+    await finished(r51);
+    ok(r51.status === "canceled" && r51.finish.usage?.images === 1, "a run stopped after its picture reports it (agentFinish.usage.images = 1 of the stopped run)");
+
+    const r52 = record(52, picture, {chat: 3052});
+    r52.finishRefuse = 2;
+    await deliver(r52);
+    await finished(r52);
+    ok(r52.finishes.length === 3 && r52.finishes.every(f => f.usage?.images === 1) && r52.finish.usage.images === 1,
+      "an answer the service did not take is handed over again with the same count (3 deliveries, images = 1 in each)");
+
+    const r53 = record(53, picture + " #sleep=6 #fwrite=after.txt:1", {chat: 3053});
+    await deliver(r53);
+    await waitFor(() => r53.events.some(e => /^tool: Картинка готова/.test(e)), 15000, "the picture of run 53");
+    await fetch(EXEC + "/control/drain", {method: "POST", headers: {"x-skeeks-ai-bridge": KEY}});
+    await exited(executor);
+    await startExecutor();
+    ok(r53.release?.usage?.images === 1 && !r53.finish, "graceful restart after a picture: the checkpoint keeps the count");
+    await deliver(r53);
+    await finished(r53);
+    ok(r53.status === "succeeded" && r53.finish.usage?.images === 1 && existsSync(join(draft(3053), "after.txt")), "the continued run reports the picture once (not lost, not twice)");
+
+    const r54 = record(54, picture + " #sleep=3 #fwrite=after.txt:1", {chat: 3054});
+    await deliver(r54);
+    await waitFor(() => r54.events.some(e => /^tool: Картинка готова/.test(e)), 15000, "the picture of run 54");
+    executor.kill("SIGKILL");
+    await exited(executor);
+    await startExecutor();
+    r54.redelivered = true;
+    await deliver(r54);
+    await finished(r54);
+    ok(r54.status === "succeeded" && r54.starts === 2 && r54.finish.usage?.images === 1 && existsSync(join(draft(3054), "after.txt")),
+      "crash after a picture: the redelivered run reports it from the run's marker (no checkpoint), once");
+  }
   ok(!readdirSync(join(ROOT, "projects", "6", "tmp")).some(name => name.startsWith("image-")), "no temporary folder of the generator is left in the project");
 
   // --- a write waits for the confirmation and runs once ---
@@ -460,6 +507,9 @@ try {
   const r64 = await go(64, "Продолжи", {chat: 3062, engine: "codex-fake"});
   ok(r64.status === "succeeded" && r64.finish.usage?.input === 1000 && r64.finish.usage.calls === 1 && r64.finish.usage.model === "gpt-fake-5",
     "Codex by a subscription: the next run of the chat counts only its own call (nothing of the stopped run twice) and names the model from the journal");
+  const r65 = await go(65, "Три обращения FAKE:calls=3", {chat: 3062, engine: "codex-fake"});
+  ok(r65.status === "succeeded" && r65.finish.usage?.calls === 3 && r65.finish.usage.tools === 3 && r65.finish.usage.input === 3005,
+    "Codex: a turn of three model calls is three calls, not one (turn.completed gives the turn's totals once; the calls come from the session journal)");
   ok(r64.finish.usage.context?.lastInput === 1000 && r64.finish.usage.context.lastCached === 800 && r64.finish.usage.context.window === 258400,
     "Codex: the context is the size of the last model call and the model's window from the session journal, not the turn's sum of calls");
   if (SQLITE) {

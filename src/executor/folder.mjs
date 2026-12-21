@@ -111,7 +111,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   let sessionCost = Number(pointer.cost) || 0;
   let sessionTotals = pointer.totals && typeof pointer.totals === "object" ? pointer.totals : null;
   const savePointer = () => writeFile(join(home, POINTER), JSON.stringify({session, engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined}), {mode: 0o600});
-  s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, model: "", costUsd: 0, costKnown: true};
+  s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, images: 0, model: "", costUsd: 0, costKnown: true};
+  // Pictures made before a restart: the checkpoint's count or the run's marker (after a crash there is no checkpoint) —
+  // the larger one, never their sum: both count the same pictures.
+  s.usage.images = Math.max(Number(s.usage.images) | 0, s.imagesBefore | 0);
   if (resumed?.pending && typeof resumed.pending === "object") s.pending = resumed.pending;
   if (Array.isArray(resumed?.attachments)) s.attachments = resumed.attachments.slice(0, 4);
   if (resumed?.transfer && typeof resumed.transfer === "object") s.transferProposal = resumed.transfer;
@@ -149,6 +152,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     let answer = null, last = null, held = null, failure = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token], launchStartedAt = Date.now();
     // What the program's output reported in this launch (compared with its journal afterwards).
     const launchSeen = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};
+    // The session's totals when this launch started: the journal counts the launch's model calls after them.
+    let launchSince = sessionTotals;
     const flush = () => { if (held) { emit(held.replace(/\s+/g, " ").trim().slice(0, 400), "thinking"); held = null; } };
     const onEvent = async event => {
       switch (event.type) {
@@ -157,6 +162,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           session = event.id;
           sessionCost = 0;
           sessionTotals = null;
+          launchSince = null;
           await savePointer();
           // The chat keeps the first session of its engine; a later id lives only next to the session itself.
           if (s.engineSession === null) {
@@ -282,7 +288,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         // does not name its model in the output; the journal does.
         if (session && engine.journal) {
           try {
-            const found = await engine.journal({home, session, since: sessionTotals, startedAt: launchStartedAt});
+            const found = await engine.journal({home, session, since: sessionTotals, launchSince, startedAt: launchStartedAt});
             let extra = found?.usage ?? null;
             if (extra?.launchTotals) {
               // The totals of this launch: only what the output did not show.
@@ -294,6 +300,12 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             if (extra) {
               await onEvent({type: "usage", ...extra});
               run.log.info("engine.usage.recovered", {run: run.id, engine: engine.id, calls: extra.calls, input: extra.input, output: extra.output});
+            }
+            // Model calls of the launch the journal counted and the output did not (Codex: a turn of many calls reports its
+            // totals once, in turn.completed, which the output counts as one call). Added, never subtracted.
+            if (Number.isInteger(found?.calls) && found.calls > launchSeen.calls) {
+              s.usage.calls += found.calls - launchSeen.calls;
+              launchSeen.calls = found.calls;
             }
             if (typeof found?.model === "string" && found.model && !s.usage.model) s.usage.model = found.model.slice(0, 100);
             if (Number(found?.context?.input) > 0) s.lastCall = {input: found.context.input | 0, cached: Math.max(0, found.context.cached | 0)};

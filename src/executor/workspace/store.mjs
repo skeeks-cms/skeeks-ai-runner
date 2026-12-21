@@ -436,7 +436,7 @@ export class Workspaces {
       // The project must have room; the draft gets its limit for this run (the launch environment watches it).
       const room = await this.storage.runRoom(project, chat);
       await this.storage.stamp(p);
-      let refreshed = false, interrupted = null, restored = null;
+      let refreshed = false, interrupted = null, restored = null, images = 0;
       await this.lock("c" + chat, async () => {
         await this.recoverDraft(p);
         // Back from the archive: what Git did not keep (node_modules, dist…) is told to the run once.
@@ -457,7 +457,9 @@ export class Workspaces {
             refreshed = true;
           }
         }
-        await fs.writeFile(p.marker, JSON.stringify({run, user: user ?? null, at: Date.now()}));
+        // Pictures the run made before a crash or a restart (the same run delivered again) stay counted (imageMade).
+        if (marker && marker.run === run) images = Math.max(0, Number(marker.images) | 0);
+        await fs.writeFile(p.marker, JSON.stringify({run, user: user ?? null, at: Date.now(), ...(images ? {images} : {})}));
       });
       this.log?.info("workspace.prepared", {project, chat, run, refreshed: refreshed || undefined, interrupted: interrupted?.run});
       let closed = false;
@@ -466,6 +468,20 @@ export class Workspaces {
         descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit, tmpDir: p.tmp,
           limits: room.limits, quota: room.quota},
         refreshed, interrupted, restored,
+        /** Pictures of the shared generator this run already made in an earlier delivery (README, «Картинки», the count). */
+        images,
+        /**
+         * One more picture of the run, kept in the run's marker (the draft's git folder: the executor's, read-only for the
+         * engine), so a crash or a restart neither loses it nor counts it twice. Returns the run's count, null without a marker.
+         */
+        imageMade: async () => closed ? null : this.lock("c" + chat, async () => {
+          let marker;
+          try { marker = JSON.parse(await fs.readFile(p.marker, "utf8")); } catch { return null; }
+          if (marker?.run !== run) return null;
+          marker.images = Math.max(0, Number(marker.images) | 0) + 1;
+          await fs.writeFile(p.marker, JSON.stringify(marker));
+          return marker.images;
+        }),
         /** Commits the run's changes («Поручение №N — …», «прервано» for a stopped run); returns the summary for the service. */
         finish: async ({message: text, stopped: halted = false} = {}) => {
           if (closed) return null;
