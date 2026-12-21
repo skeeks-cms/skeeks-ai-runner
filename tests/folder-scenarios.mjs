@@ -120,6 +120,10 @@ const fake = http.createServer(async (req, res) => {
     }
     const name = url.pathname.slice("/cms/rest-api/tools/".length);
     if (req.method === "GET") return send(200, {success: true, tool: {name, inputSchema: {type: "object", properties: {name: {type: "string"}}}}});
+    // A refusal of the CRM as cms-mcp answers it: 422 with the message (field errors in some tools), nothing written.
+    const refusal = message => send(422, {success: false, tool: name, error: message, errors: {company_id: ["Укажите компанию или услугу"]}, trace: "/app/vendor/x.php:12"});
+    if (name === "cms_task_create" && service.refuseWrite) return refusal("Некорректные данные задачи. Bearer " + TOKEN);
+    if (name === "cms_task_list" && text.includes('"bad"')) return refusal("Неизвестный параметр bad.");
     if (name === "cms_task_create") {
       service.writes++;
       if (service.writeDelay) await sleep(service.writeDelay);
@@ -152,9 +156,12 @@ try { chmodSync(keyFile, 0o600); chmodSync(modelKeyFile, 0o600); } catch {}
 const imageLogin = join(dir, "image-login");
 mkdirSync(imageLogin, {recursive: true});
 writeFileSync(join(imageLogin, "auth.json"), "{}", {mode: 0o600});
-const FAKE_CODEX = process.platform === "win32" ? process.execPath : join(PACKAGE, "tests", "fake-codex");
-const FAKE_CODEX_ARGS = process.platform === "win32" ? [join(PACKAGE, "tests", "fake-codex.mjs")] : [];
-if (process.platform !== "win32") chmodSync(FAKE_CODEX, 0o755);
+// Test doubles of programs are started by an interpreter, never as programs of their own: on the execution machine the
+// package folder belongs to root and the service user may not chmod there (tests/fake-node finds node inside the environment).
+const fakeProgram = name => process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", name + ".mjs")]}
+  : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", name + ".mjs")]};
+const FAKE_CODEX = fakeProgram("fake-codex").bin, FAKE_CODEX_ARGS = fakeProgram("fake-codex").binArgs;
+const SQLITE = await import("node:sqlite").then(() => true, () => false);
 const config = {
   listen: {host: "127.0.0.1", port: PORT},
   service: {url: SERVICE, bridgeKeyFile: keyFile},
@@ -164,6 +171,9 @@ const config = {
     "test-idle": {enabled: true, mode: "folder", network: false, idleSeconds: 5},
     "test-gw": {enabled: true, mode: "folder", network: false, auth: {type: "gateway", provider: "fake"}},
     "test-steps": {enabled: true},
+    // Codex by a subscription and OpenCode as test doubles: what a stopped launch spent comes from their own journals.
+    "codex-fake": {enabled: true, mode: "folder", ...fakeProgram("fake-codex"), network: false, auth: {type: "subscription", dir: imageLogin}},
+    ...(SQLITE ? {"opencode-fake": {enabled: true, mode: "folder", ...fakeProgram("fake-opencode"), network: false}} : {}),
   },
   // A browser whose sandbox is refused (a test double of playwright): browser_check refuses with the reason.
   browser: {enabled: true, playwright: fileURLToPath(new URL("./fake-playwright", import.meta.url))},
@@ -250,18 +260,46 @@ try {
       && (await createFolderEngine("opencode", {})).programCost === true && (await createFolderEngine("claude", {auth: {type: "gateway", provider: "a"}, programCost: true})).programCost === true,
       "the program's own price is taken only from a program at its own provider (not through another provider's gateway, not by a subscription)");
 
-    // Codex reports usage only at the end of its turn: a stopped launch is counted from its session journal.
+    // Codex reports a model call only after its tools: a stopped launch is counted from its session journal (0.179 format).
     const codexHome = join(dir, "codex-home"), sessionId = "019b-test-session";
     mkdirSync(join(codexHome, "sessions", "2026", "12", "20"), {recursive: true});
-    const tokens = (input, cached, output) => JSON.stringify({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: 3, total_tokens: input + output}}}});
+    const totals = (input, cached, output) => ({input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: 3, total_tokens: input + output});
+    const tokens = (input, cached, output) => JSON.stringify({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: totals(input, cached, output)}}});
+    const record = (input, cached, output, thread = sessionId, model = "gpt-test-1") => JSON.stringify({type: "token_usage_record", payload: {thread_id: thread, model, usage: totals(1, 0, 1), thread_token_usage: totals(input, cached, output)}});
     writeFileSync(join(codexHome, "sessions", "2026", "12", "20", "rollout-2026-12-20T10-00-00-" + sessionId + ".jsonl"),
-      [JSON.stringify({type: "session_meta", payload: {id: sessionId}}), tokens(1000, 800, 20), tokens(1000, 800, 20), tokens(2500, 2000, 60), "not json"].join("\n") + "\n");
+      [JSON.stringify({type: "session_meta", payload: {id: sessionId}}), JSON.stringify({type: "turn_context", payload: {model: "gpt-test-1"}}),
+        record(1000, 800, 20), tokens(1000, 800, 20), record(90000, 0, 900, "another-thread", "codex-auto-review"), tokens(1000, 800, 20),
+        record(2500, 2000, 60), "not json"].join("\n") + "\n");
     const codexEngine = await createFolderEngine("codex", {});
-    const recovered = await codexEngine.recoverUsage({home: codexHome, session: sessionId, since: null});
-    const after = await codexEngine.recoverUsage({home: codexHome, session: sessionId, since: {input: 1000, cached: 800, output: 20}});
-    ok(recovered?.sessionTotals === true && recovered.input === 2500 && recovered.cached === 2000 && recovered.output === 60 && recovered.calls === 2 && after.calls === 1
-      && await codexEngine.recoverUsage({home: codexHome, session: "other", since: null}) === null,
-      "Codex: a launch stopped before turn.completed is counted from the session journal (token_count), calls after the last known totals");
+    const recovered = (await codexEngine.journal({home: codexHome, session: sessionId, since: null}))?.usage;
+    const after = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 1000, cached: 800, output: 20}});
+    const done = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 2500, cached: 2000, output: 60}});
+    ok(recovered?.sessionTotals === true && recovered.input === 2500 && recovered.cached === 2000 && recovered.output === 60 && recovered.calls === 2 && after.usage.calls === 1
+      && done.usage === null && done.model === "gpt-test-1" && recovered.model === "gpt-test-1"
+      && await codexEngine.journal({home: codexHome, session: "other", since: null}) === null,
+      "Codex: a launch stopped during a tool is counted from the session journal (token_usage_record before token_count, another thread's record skipped), calls after the last known totals; the model comes from the journal");
+
+    // OpenCode: the calls of the launch from its session database (assistant and compaction messages of the session and its subagents).
+    if (await import("node:sqlite").then(() => true, () => false)) {
+      const {DatabaseSync} = await import("node:sqlite");
+      const ocHome = join(dir, "opencode-home");
+      mkdirSync(join(ocHome, "data", "opencode"), {recursive: true});
+      const db = new DatabaseSync(join(ocHome, "data", "opencode", "opencode.db"));
+      db.exec("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text); CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, time_created integer, data text);");
+      const now = Date.now(), msg = (id, session, type, at, input, read, output, cost) => db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(id, session, type, at,
+        JSON.stringify({tokens: {input, output, reasoning: 1, cache: {read, write: 0}}, cost, model: {id: "free-model", providerID: "opencode"}}));
+      for (const [id, parent] of [["ses_main", null], ["ses_child", "ses_main"], ["ses_other", null]]) db.prepare("INSERT INTO session_v2 VALUES (?, ?)").run(id, parent);
+      msg("m0", "ses_main", "assistant", now - 600000, 5000, 0, 50, 0.5);
+      msg("m1", "ses_main", "assistant", now, 100, 900, 20, 0.01);
+      msg("m2", "ses_child", "compaction", now + 10, 50, 0, 9, 0.02);
+      msg("m3", "ses_main", "user", now + 20, 7, 0, 7, 0);
+      msg("m4", "ses_other", "assistant", now + 30, 7000, 0, 70, 1);
+      db.close();
+      const oc = await (await createFolderEngine("opencode", {})).journal({home: ocHome, session: "ses_main", startedAt: now - 1000});
+      ok(oc.usage?.launchTotals === true && oc.usage.calls === 2 && oc.usage.input === 1050 && oc.usage.cached === 900 && oc.usage.output === 31 && Math.abs(oc.usage.costUsd - 0.03) < 1e-9
+        && (await (await createFolderEngine("opencode", {})).journal({home: join(dir, "nowhere"), session: "ses_main", startedAt: now})) === null,
+        "OpenCode: the calls of this launch come from its session database (the session and its subagents; earlier runs and other sessions skipped)");
+    } else ok(true, "OpenCode: node:sqlite is absent on this Node — the database is not read");
   }
 
   // --- settings ---
@@ -372,6 +410,20 @@ try {
   const r8 = await go(8, r6.message.replace(/#mcp\S+/g, ""), {chat: 3006, confirmed: r6.finish.pending});
   ok(service.writes === 2 && r8.status === "succeeded" && /Действие выполнено/.test(r8.finish.text) && /сессия продолжена/.test(r8.finish.text), "a confirmed write runs once (agentClaimWrite) and the engine continues its session with the outcome");
 
+  // --- the CRM refuses a confirmed write: the employee and the engine learn why, nothing is written, the run is not «failed» ---
+  service.refuseWrite = true;
+  const r61 = await go(61, 'Создай задачу #prompthas=Некорректные #prompthas=company_id #mcp=crm_call:{"name":"cms_task_list","arguments":{"bad":1}}',
+    {chat: 3061, confirmed: {id: "p61", tool: "cms_task_create", args: {name: "Без компании"}, messageId: 1}});
+  service.refuseWrite = false;
+  const refusedEvent = r61.events.find(e => e.startsWith("tool: CRM не выполнила действие «cms_task_create»")) ?? "";
+  ok(r61.status === "succeeded" && service.writes === 2 && /: Некорректные данные задачи\./.test(refusedEvent) && /\. Поля: company_id — Укажите компанию или услугу$/.test(refusedEvent)
+    && /HTTP 422/.test(r61.state.outcome?.refused ?? "") && !/Действие выполнено/.test(r61.finish.text),
+    "a confirmed write refused by the CRM: the reason (message and field errors) is in the chat's progress and the run's outcome, not «HTTP 422» alone");
+  ok(/промт:Некорректные=да/.test(r61.finish.text) && /промт:company_id=да/.test(r61.finish.text) && /Bearer \[скрыто\]/.test(refusedEvent)
+    && !JSON.stringify(r61).includes(TOKEN) && !JSON.stringify(r61).includes("/app/vendor"),
+    "the engine gets the reason to correct the data; the run's token and the rest of the CRM's answer are not passed on");
+  ok(/mcp:crm_call=ошибка:.*HTTP 422\): Неизвестный параметр bad\. Поля: company_id/.test(r61.finish.text), "a refused CRM read through MCP gives the engine the CRM's reason");
+
   // --- stop during the engine's work ---
   const r9 = record(9, "Долгая работа #fwrite=stop.txt:1 #sleep=4 #fwrite=late.txt:1", {chat: 3009});
   await deliver(r9);
@@ -389,6 +441,30 @@ try {
   ok(r9.status === "canceled" && ended?.reason === "aborted" && killMs < 3000 && stopMs < 15000 && !existsSync(join(draft(3009), "late.txt")),
     "stop during the work: the engine process is killed (" + killMs + " ms to its end, " + stopMs + " ms to the finish), nothing is written afterwards");
   ok(subjects(3009)[0].startsWith("Поручение №9 прервано") && committed(3009).includes("stop.txt"), "what the stopped engine did stays in the draft and is committed as interrupted");
+
+  // --- a stopped Codex or OpenCode is not «0 tokens»: a model call reaches their output only after its tools, the rest of the
+  // launch comes from the program's own journal (Codex — the session journal, OpenCode — its session database) ---
+  const stopDuringTool = async (run, engine, chat) => {
+    const r = record(run, "Долгая работа FAKE:longtool", {chat, engine});
+    await deliver(r);
+    await waitFor(() => r.events.some(e => /sleep 3600/.test(e)), 15000, engine + " runs its long tool");
+    r.cancel = true;
+    await finished(r);
+    return r;
+  };
+  const r62 = await stopDuringTool(62, "codex-fake", 3062);
+  const u62 = r62.finish.usage ?? {};
+  ok(r62.status === "canceled" && u62.input === 2500 && u62.cached === 2000 && u62.output === 60 && u62.calls === 2 && u62.model === "gpt-fake-5" && u62.costKnown === false,
+    "Codex stopped during a tool: both calls from the session journal (the second has no token_count yet), the model from the journal, no program price by a subscription");
+  const r64 = await go(64, "Продолжи", {chat: 3062, engine: "codex-fake"});
+  ok(r64.status === "succeeded" && r64.finish.usage?.input === 1000 && r64.finish.usage.calls === 1 && r64.finish.usage.model === "gpt-fake-5",
+    "Codex by a subscription: the next run of the chat counts only its own call (nothing of the stopped run twice) and names the model from the journal");
+  if (SQLITE) {
+    const r63 = await stopDuringTool(63, "opencode-fake", 3063);
+    const u63 = r63.finish.usage ?? {};
+    ok(r63.status === "canceled" && u63.input === 2500 && u63.cached === 2000 && u63.output === 40 && u63.calls === 2 && Math.abs(u63.costUsd - 0.003) < 1e-9 && u63.costKnown === true,
+      "OpenCode stopped during a tool: the first call from its output, the second from its session database, nothing twice");
+  } else ok(true, "OpenCode stopped during a tool: node:sqlite is absent on this Node, not checked");
 
   // --- deadline, a silent engine, a refusal, no answer ---
   const r10 = await go(10, "#fwrite=d.txt:1 #sleep=30", {chat: 3010}, {timeLimitSeconds: 3});

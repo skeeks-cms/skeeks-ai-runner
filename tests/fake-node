@@ -1,0 +1,7 @@
+#!/bin/sh
+# Starts a test double (tests/fake-*.mjs) with the node seen here: the executor's own inside the closed environment, else
+# the one on PATH. Scenarios run it as `/bin/sh tests/fake-node tests/fake-<program>.mjs …`, so neither file needs the
+# executable bit: the package folder on the execution machine belongs to root and the service user cannot chmod there.
+node=node
+[ -x /run/skai/node ] && node=/run/skai/node
+exec "$node" "$@"

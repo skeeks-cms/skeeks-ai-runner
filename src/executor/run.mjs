@@ -1,3 +1,5 @@
+import {masked} from "./mask.mjs";
+
 /**
  * One accepted run inside the executor: its lease, token, deadline and the guards around every call.
  *
@@ -16,6 +18,43 @@ export class Stop extends Error {
 }
 
 const ACCEPTS_NOTES = {acceptsNotes: true};
+
+/**
+ * Why the CRM refused a REST call, in a short line for the employee and the engine: the message and the field errors of
+ * the answer ({success: false, error}, a Yii error {message}, validation [{field, message}] or {errors: {field: [..]}}),
+ * nothing else of the body. A body that is not JSON (an HTML error page) gives nothing; known secrets and anything that
+ * looks like a token are masked.
+ */
+export function crmRefusal(body, secrets = []) {
+  let data;
+  try { data = JSON.parse(String(body ?? "")); } catch { return ""; }
+  const text = value => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() : "";
+  const fields = [];
+  const addFields = errors => {
+    if (Array.isArray(errors)) {
+      for (const item of errors) {
+        if (typeof item === "string") fields.push(text(item));
+        else if (item && typeof item === "object") fields.push([text(item.field ?? item.attribute ?? item.name), text(item.message ?? item.error)].filter(Boolean).join(" — "));
+      }
+    } else if (errors && typeof errors === "object") {
+      for (const [field, list] of Object.entries(errors)) {
+        const messages = (Array.isArray(list) ? list : [list]).map(text).filter(Boolean);
+        if (messages.length) fields.push(text(field) + " — " + messages.join("; "));
+      }
+    }
+  };
+  let message = "";
+  if (Array.isArray(data)) addFields(data);
+  else if (data && typeof data === "object") {
+    const error = data.error;
+    message = text(error) || text(error?.message) || text(data.message);
+    addFields(error?.errors ?? error?.details ?? data.errors ?? data.details);
+  }
+  const list = fields.filter(field => field && field !== message).slice(0, 8);
+  let reason = message && list.length ? message.replace(/[.\s]*$/, ".") + " Поля: " + list.join("; ") : message || list.join("; ");
+  reason = masked(reason, secrets);
+  return reason.length > 500 ? reason.slice(0, 499) + "…" : reason;
+}
 
 export class Run {
   constructor({delivery, token, config, log, service = config.service}) {
@@ -172,15 +211,19 @@ export class Run {
     const response = await fetch(url, {headers: {...headers, authorization: "Bearer " + this.token, "content-type": "application/json"},
       ...(args === undefined ? {} : {method: "POST", body: JSON.stringify(args)}), redirect: "error", signal: AbortSignal.timeout(20000)});
     if (!response.ok) {
-      const error = new Error("CRM отклонила запрос (HTTP " + response.status + ").");
+      const body = await response.text().catch(() => "");
+      const reason = crmRefusal(body, [this.token, this.bridgeKey]);
+      const error = new Error("CRM отклонила запрос (HTTP " + response.status + ")" + (reason ? ": " + reason : "."));
       error.status = response.status;
-      if (response.status === 422 && path.startsWith("/tools/cms_tree_resolve")) {
-        error.treeMissing = (await response.text()).includes("cms_tree not found");
-      }
+      error.reason = reason;
+      if (response.status === 422 && path.startsWith("/tools/cms_tree_resolve")) error.treeMissing = body.includes("cms_tree not found");
       throw error;
     }
     const data = await response.json();
-    if (!data.success) throw new Error("Операция отклонена CRM.");
+    if (!data.success) {
+      const reason = crmRefusal(JSON.stringify(data), [this.token, this.bridgeKey]);
+      throw Object.assign(new Error("Операция отклонена CRM" + (reason ? ": " + reason : ".")), {reason});
+    }
     return data;
   }
 

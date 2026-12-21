@@ -15,7 +15,7 @@
  * promise is an error line and exit 2 (the scenario then sees «Codex завершился с ошибкой»). The picture's width is
  * the number of references + 1, so a scenario sees that they arrived.
  */
-import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from "node:fs";
+import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {deflateSync} from "node:zlib";
 
@@ -39,6 +39,7 @@ let prompt = "";
 for await (const part of process.stdin) prompt += part;
 const dir = args[args.indexOf("-C") + 1];
 const home = process.env.CODEX_HOME;
+if (home && existsSync(join(home, "config.toml")) && readFileSync(join(home, "config.toml"), "utf8").includes("[mcp_servers.skeeks]")) await folderEngine();
 const refs = args.flatMap((a, i) => a === "-i" ? [args[i + 1]] : []);
 const mode = /FAKE:(\w+)(?:=(\d+))?/.exec(prompt) ?? [null, "ok"];
 
@@ -73,3 +74,47 @@ else if (mode[1] === "home") { mkdirSync(join(home, "generated_images", "s1"), {
 else writeFileSync(join(dir, "result.png"), png(...size));
 if (!["refused", "nofile"].includes(mode[1])) out({type: "item.completed", item: {type: "agent_message", text: "result.png " + size.join("x")}});
 out({type: "turn.completed", usage});
+
+/**
+ * Codex as an engine in the folder mode (the executor wrote config.toml with its MCP server): the session journal as Codex
+ * 0.179 writes it — every model call is a `token_usage_record` (the thread's totals and the model) as soon as the answer
+ * comes and a `token_count` (the same totals) only after the call's tools; the output names no model (a subscription).
+ * The model is FAKE_MODEL. Words of the request: FAKE:longtool — the second call starts a command that never ends (a stop
+ * or the deadline finds no token_count of it); otherwise one call and an answer. The session continues after `resume <id>`.
+ */
+async function folderEngine() {
+  const FAKE_MODEL = "gpt-fake-5";
+  const resumeAt = args.indexOf("resume");
+  const session = resumeAt >= 0 ? args[resumeAt + 1] : "01fa4e00-0000-4000-8000-" + String(Date.now()).slice(-12).padStart(12, "0");
+  const day = new Date().toISOString().slice(0, 10).split("-");
+  const folder = join(home, "sessions", ...day);
+  mkdirSync(folder, {recursive: true});
+  const existing = readdirSync(folder).find(name => name.endsWith("-" + session + ".jsonl"));
+  const journal = join(folder, existing ?? "rollout-" + new Date().toISOString().slice(0, 19).replaceAll(":", "-") + "-" + session + ".jsonl");
+  const totals = {input_tokens: 0, cached_input_tokens: 0, output_tokens: 0};
+  if (existing) for (const line of readFileSync(journal, "utf8").split("\n")) {
+    try { const t = JSON.parse(line).payload?.thread_token_usage; if (t) Object.assign(totals, t); } catch {}
+  }
+  const write = record => appendFileSync(journal, JSON.stringify({timestamp: new Date().toISOString(), ...record}) + "\n");
+  if (!existing) write({type: "session_meta", payload: {id: session}});
+  write({type: "turn_context", payload: {model: FAKE_MODEL}});
+  out({type: "thread.started", thread_id: session});
+  out({type: "turn.started"});
+  const call = (input, cached, output) => {
+    totals.input_tokens += input; totals.cached_input_tokens += cached; totals.output_tokens += output;
+    write({type: "token_usage_record", payload: {thread_id: session, model: FAKE_MODEL, usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output}, thread_token_usage: {...totals}}});
+  };
+  const counted = () => write({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {...totals}}}});
+  call(1000, 800, 20);
+  out({type: "item.started", item: {id: "item_1", type: "command_execution", command: "echo один"}});
+  out({type: "item.completed", item: {id: "item_1", type: "command_execution", command: "echo один", exit_code: 0}});
+  counted();
+  if (/FAKE:longtool/.test(prompt)) {
+    call(1500, 1200, 40);
+    out({type: "item.started", item: {id: "item_2", type: "command_execution", command: "sleep 3600"}});
+    await sleep(3600);
+  }
+  out({type: "item.completed", item: {id: "item_3", type: "agent_message", text: "Подставной Codex: готово."}});
+  out({type: "turn.completed", usage: {input_tokens: totals.input_tokens, cached_input_tokens: totals.cached_input_tokens, output_tokens: totals.output_tokens}});
+  process.exit(0);
+}

@@ -1,3 +1,5 @@
+import {existsSync} from "node:fs";
+import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 
 /**
@@ -79,6 +81,42 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
         }
         return out;
       }, () => lastText ? [{type: "result", text: lastText}] : []);
+    },
+    /**
+     * Usage of the launch from OpenCode's own session database (XDG_DATA_HOME/opencode/opencode.db, OpenCode 2): every
+     * model call is an `assistant` message (a summary — `compaction`) with its tokens and cost, saved when the call ends
+     * (the format seen in a 2.x database on 2026-12-21). The output of a launch stopped on the stand (2.4.6) brought no
+     * step's tokens at all, like Codex, whose call is reported only after its tools. The totals of the messages this launch created
+     * (`launchTotals`: the executor adds only what the output did not show). Only the session's message rows are read;
+     * the database's sign-in tables are never touched. Without node:sqlite (Node 22 before 22.13) — nothing.
+     */
+    async journal({home, session, startedAt}) {
+      const file = join(home, "data", "opencode", "opencode.db");
+      if (!session || !existsSync(file)) return null;
+      let DatabaseSync;
+      try { ({DatabaseSync} = await import("node:sqlite")); } catch { return null; }
+      const db = new DatabaseSync(file, {readOnly: true});
+      try {
+        const rows = db.prepare("SELECT data FROM session_message WHERE type IN ('assistant', 'compaction') AND time_created >= ? AND " +
+          "session_id IN (SELECT id FROM session_v2 WHERE id = ? OR parent_id = ?)").all(Math.floor(startedAt) - 1000, session, session);
+        const total = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};
+        let model = null;
+        for (const row of rows) {
+          let data;
+          try { data = JSON.parse(row.data); } catch { continue; }
+          const tokens = data?.tokens;
+          if (!tokens || typeof tokens !== "object") continue;
+          const read = Number(tokens.cache?.read) || 0, written = Number(tokens.cache?.write) || 0;
+          total.input += (Number(tokens.input) || 0) + read + written;
+          total.cached += read;
+          total.output += (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0);
+          total.costUsd += typeof data.cost === "number" ? data.cost : 0;
+          total.calls++;
+          if (typeof data.model?.id === "string") model = data.model.id;
+        }
+        if (!total.calls) return {usage: null, model: null};
+        return {usage: {launchTotals: true, ...total, model: lastModel ?? model ?? undefined}, model: lastModel ?? model};
+      } finally { db.close(); }
     },
   };
 }

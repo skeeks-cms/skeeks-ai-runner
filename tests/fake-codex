@@ -1,5 +1,0 @@
-#!/bin/sh
-# tests/fake-codex.mjs with the node seen here: the executor's own inside the closed environment, else the one on PATH.
-node=node
-[ -x /run/skai/node ] && node=/run/skai/node
-exec "$node" "$(dirname "$0")/fake-codex.mjs" "$@"

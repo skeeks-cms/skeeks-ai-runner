@@ -90,7 +90,10 @@ function instructions(ctx, s, {currentUser, site, skills, policy, outcome, messa
   if (s.files?.length) lines.push("- Вложения чата (файлы сотрудника — в папке .attachments черновика, только для чтения; их не переносят в проект; ещё их можно прочитать через attachment_read): "
     + JSON.stringify(s.files.map(f => ({id: f.id, name: f.name, ...(f.path ? {path: f.path} : {})}))).slice(0, 2000));
   if (policy) lines.push("", "## Продолжение", policy);
-  if (outcome) lines.push("", "## Сотрудник подтвердил действие", "Действие «" + outcome.tool + "» выполнено, не повторяй его. Результат: " + JSON.stringify(outcome.result ?? null).slice(0, 6000));
+  if (outcome?.refused) {
+    lines.push("", "## Подтверждённое действие не выполнено", "Действие «" + outcome.tool + "» сотрудник подтвердил, но CRM его не выполнила, ничего не изменено. " + String(outcome.refused).slice(0, 1000),
+      "Объясни сотруднику причину. Если её можно устранить (данные, параметры — crm_schema покажет их), исправь и снова поставь действие на подтверждение через crm_call.");
+  } else if (outcome) lines.push("", "## Сотрудник подтвердил действие", "Действие «" + outcome.tool + "» выполнено, не повторяй его. Результат: " + JSON.stringify(outcome.result ?? null).slice(0, 6000));
   lines.push("", "## Поручение сотрудника", String(message ?? ""));
   return lines.filter(line => line !== null).join("\n");
 }
@@ -143,7 +146,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
 
   async function turn(text, continuing) {
     const mcp = createMcpServer({tools, log: run.log, run: run.id, instructions: MCP_INSTRUCTIONS});
-    let answer = null, last = null, held = null, failure = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token], seenUsage = false;
+    let answer = null, last = null, held = null, failure = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token], launchStartedAt = Date.now();
+    // What the program's output reported in this launch (compared with its journal afterwards).
+    const launchSeen = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};
     const flush = () => { if (held) { emit(held.replace(/\s+/g, " ").trim().slice(0, 400), "thinking"); held = null; } };
     const onEvent = async event => {
       switch (event.type) {
@@ -178,8 +183,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         case "usage": {
           const total = s.usage;
           // A call reported in parts (Claude: usage per model call, then the launch's result) says how many calls it adds; 0 is allowed.
-          total.calls += Number.isFinite(event.calls) ? Math.max(0, event.calls) : 1;
-          seenUsage = true;
+          const calls = Number.isFinite(event.calls) ? Math.max(0, event.calls) : 1;
+          total.calls += calls;
+          launchSeen.calls += calls;
           if (event.sessionTotals) {
             // The engine counts from the start of its session: the run's part is the difference with the last report.
             const now = {input: Number(event.input) || 0, cached: Number(event.cached) || 0, output: Number(event.output) || 0};
@@ -188,7 +194,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             sessionTotals = now;
             await savePointer();
           }
-          for (const key of ["input", "cached", "output"]) total[key] += Math.max(0, Number(event[key]) || 0);
+          for (const key of ["input", "cached", "output"]) { const value = Math.max(0, Number(event[key]) || 0); total[key] += value; launchSeen[key] += value; }
+          if (typeof event.costUsd === "number") launchSeen.costUsd += Math.max(0, event.costUsd);
           if (typeof event.model === "string" && event.model) total.model = event.model.slice(0, 100);
           if (!engine.programCost) {
             // The program's price is not this provider's or this sign-in's (config.mjs, programCost): no engine cost.
@@ -220,6 +227,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     let copied = [];
     try {
       const result = await run.step(async signal => {
+        launchStartedAt = Date.now();
         copied = await loginIn(engine, home);
         let built;
         const launch = await sandbox.run({
@@ -263,13 +271,27 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         await chain;
         for (const event of reader.end()) await onEvent(event);
         clearTimeout(idleTimer);
-        // A program that reports usage only at the end of its turn (Codex) and was stopped before it: what its own
-        // session journal recorded is counted, so a stopped, expired, killed or crashed run is not «0 tokens».
-        if (!seenUsage && session && engine.recoverUsage) {
+        // What the program's own session journal recorded (engine.journal): a program reports a model call in its output
+        // only after the call's tools (Codex, OpenCode), so a launch stopped, expired, killed or crashed during a tool showed
+        // nothing — the journal's part the output did not show is counted, never «0 tokens». A program by a subscription
+        // does not name its model in the output; the journal does.
+        if (session && engine.journal) {
           try {
-            const found = await engine.recoverUsage({home, session, since: sessionTotals});
-            if (found) { await onEvent({type: "usage", ...found}); run.log.info("engine.usage.recovered", {run: run.id, engine: engine.id, calls: found.calls, input: found.input, output: found.output}); }
-          } catch (error) { run.log.warn("engine.usage.recover", {run: run.id, error}); }
+            const found = await engine.journal({home, session, since: sessionTotals, startedAt: launchStartedAt});
+            let extra = found?.usage ?? null;
+            if (extra?.launchTotals) {
+              // The totals of this launch: only what the output did not show.
+              const rest = {calls: Math.max(0, (extra.calls | 0) - launchSeen.calls)};
+              for (const key of ["input", "cached", "output"]) rest[key] = Math.max(0, (Number(extra[key]) || 0) - launchSeen[key]);
+              const cost = Math.max(0, (Number(extra.costUsd) || 0) - launchSeen.costUsd);
+              extra = rest.calls || rest.input || rest.output ? {...rest, model: extra.model, costUsd: cost} : null;
+            }
+            if (extra) {
+              await onEvent({type: "usage", ...extra});
+              run.log.info("engine.usage.recovered", {run: run.id, engine: engine.id, calls: extra.calls, input: extra.input, output: extra.output});
+            }
+            if (typeof found?.model === "string" && found.model && !s.usage.model) s.usage.model = found.model.slice(0, 100);
+          } catch (error) { run.log.warn("engine.journal", {run: run.id, engine: engine.id, error}); }
         }
         run.log.info("engine.ended", {run: run.id, engine: engine.id, reason: done.reason, code: done.code, seconds: Math.round(done.seconds), tools: mcp.stats.calls});
         // A stop from the chat, the deadline or a drain is not a failure of the program; its silence is (idleSeconds).

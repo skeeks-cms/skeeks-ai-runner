@@ -164,6 +164,8 @@ export async function templateExamples(s, parent) {
 }
 export const styleTool = {name: "page_css_update", required_scope: "cms.tree.write", description: "Изменить только CSS в HTML-описании раздела, сохранить весь текст и цену. Требует подтверждения.",
   inputSchema: {type: "object", required: ["id", "css"], additionalProperties: false, properties: {id: {type: "integer", minimum: 1}, css: {type: "string", maxLength: 12000}}}};
+/** Answers of the CRM that refuse a call without changing anything (the data, the rights, the record). */
+const REFUSED = [400, 403, 404, 409, 422];
 async function confirmedTool(s, p, headers) {
   if (p.tool !== styleTool.name) return (await s.run.api("/tools/" + p.tool, p.args, headers)).data;
   const {id, css} = p.args;
@@ -266,10 +268,10 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
     : interrupted ? " Поручение было прервано перезапуском исполнителя: часть шагов уже выполнялась, их результаты потеряны. Записи без подтверждения сотрудника невозможны." : "";
   // Unchanging parts first and the request last: a common start of the message lets the prompt cache cover it.
   const request = {...(catalogKnown ? {catalogNote: "Каталог операций прежний, он есть выше в этой сессии."} : {catalog: directory}), globalRules: site.globalRules, projectRules: site.projectRules, skills,
-    executionPolicy: "Поручение выполняется в фоне, сотрудник видит ход работы. outcome содержит уже выполненное действие, не повторяй его. Короткий запрос выполни сразу. Когда цель достигнута, верни answer с результатом." + resumePolicy,
+    executionPolicy: "Поручение выполняется в фоне, сотрудник видит ход работы. outcome содержит уже выполненное действие, не повторяй его; если в outcome есть refused, действие НЕ выполнено — CRM отказала по указанной причине: объясни её сотруднику и, если можешь, исправь данные и снова предложи действие. Короткий запрос выполни сразу. Когда цель достигнута, верни answer с результатом." + resumePolicy,
     protocol: (gateway ? "Результат чтения записей показывает сама CMS. Для запроса количества добавь display=count к шагу execute, для списка display=list. Когда схема использует по умолчанию текущего сотрудника или дату, оставь эти аргументы пустыми. " : "") + "Учитывай назначение сущностей: оформление, страница или черновик в контексте сайта относятся к опубликованным материалам и разделам CMS; оказание услуги конкретному клиенту относится к CRM. Для оформления в стиле сайта самостоятельно найди похожие опубликованные страницы, даже если ссылок в переписке нет. Сравни несколько соседних страниц: структуру их контента, повторно используемые шаблоны и фактический вид в браузере. Выбирай шаблон по увиденному, учитывая, пригоден ли он для нового содержимого. Проверь созданный результат в браузере на телефоне и компьютере, приложи снимки. Перед выводом о содержимом страницы проверь ключевые фразы и цену из поручения через expected_text. Если textFound=false, исправь страницу и повтори проверку. Используй уже указанные в переписке страницы как примеры. Когда ответ можно установить осмотром примера, сначала осмотри его доступными инструментами, включая browser_preview для оформления и эффектов. Затем выполни поручение. Вопрос пользователю нужен, только если после проверки остаётся существенный выбор. Если объект запроса вообще не указан и в переписке его нет, уточни объект. Заново запроси схему перед первым вызовом каждого инструмента в этом поручении.",
     today: new Intl.DateTimeFormat("sv-SE", {timeZone: "Europe/Moscow"}).format(new Date()), currentUser, companyId: s.company, attachments: gateway ? [] : s.files,
-    worker: true, outcome: gateway && outcome ? {tool: outcome.tool, result: gatewayTreeResult(outcome.result || {})} : outcome, message};
+    worker: true, outcome: gateway && outcome && !outcome.refused ? {tool: outcome.tool, result: gatewayTreeResult(outcome.result || {})} : outcome, message};
   // Composition of what the executor itself puts into the context, in characters (an estimate for the panel).
   const size = v => JSON.stringify(v ?? "").length;
   s.contextParts = {rules: size(site.globalRules) + size(site.projectRules) + size(request.protocol) + size(request.executionPolicy),
@@ -496,7 +498,12 @@ async function steps(s, run, job, options, folder) {
       if (Number.isSafeInteger(recordId) && recordId > 0) outcome.record = {tool: p.tool, id: recordId};
     } catch (error) {
       if (error instanceof Stop) throw error;
-      return run.finish({text: "Не удалось подтвердить результат действия " + p.tool + ". " + error.message, failed: true});
+      // A refusal of the CRM (the data, the rights, the record) changed nothing: the employee sees why in the progress,
+      // the engine gets it as the outcome and may correct the data and propose the action again (a new confirmation).
+      if (!REFUSED.includes(error.status)) return run.finish({text: "Не удалось подтвердить результат действия " + p.tool + ". " + error.message, failed: true});
+      const reason = error.reason || "без объяснения (HTTP " + error.status + ")";
+      outcome = {tool: p.tool, refused: "CRM отказала (HTTP " + error.status + "): " + reason};
+      run.event("CRM не выполнила действие «" + p.tool + "»: " + reason, "tool");
     }
     await run.bridge("agentWriteResult", {outcome});
   }

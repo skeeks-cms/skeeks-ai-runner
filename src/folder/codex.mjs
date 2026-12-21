@@ -1,4 +1,6 @@
-import {readdir, readFile} from "node:fs/promises";
+import {createReadStream} from "node:fs";
+import {readdir} from "node:fs/promises";
+import {createInterface} from "node:readline";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 
@@ -90,26 +92,42 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       });
     },
     /**
-     * Usage of a launch stopped before turn.completed (a stop, the deadline, the memory limit, a crash): Codex writes
-     * every model call into its session journal (CODEX_HOME/sessions/…/rollout-…-<session>.jsonl) as a token_count
-     * event with the session's totals (checked on 0.145–0.179). The last totals and the calls after `since` are returned.
+     * What the session journal (CODEX_HOME/sessions/…/rollout-…-<session>.jsonl) knows after a launch, read after every
+     * launch (folder.mjs):
+     *  - usage of a launch broken before turn.completed (a stop, the deadline, the memory limit, a crash). A model call is
+     *    recorded twice: `token_usage_record` (the thread's totals and the model) as soon as the answer came, and
+     *    `token_count` (the same totals) only after the tools the call started — a launch stopped during a long command or
+     *    tool has the first only (checked on 0.179). The last totals and the calls after `since` are returned;
+     *  - the model: Codex by a subscription names it neither on its command line nor in its output, the journal does
+     *    (`token_usage_record.model`, `turn_context.model`).
      */
-    async recoverUsage({home, session, since}) {
+    async journal({home, session, since}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
-      let last = null, calls = 0, previous = since?.input ?? 0;
-      for (const line of (await readFile(file, "utf8")).split("\n")) {
-        if (!line.includes('"token_count"')) continue;
+      let last = null, calls = 0, previous = since?.input ?? 0, model = null;
+      const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
+      for await (const line of lines) {
+        if (!/"(token_usage_record|token_count|turn_context)"/.test(line)) continue;
         let event;
         try { event = JSON.parse(line); } catch { continue; }
-        const t = event?.payload?.type === "token_count" ? event.payload.info?.total_token_usage : null;
+        const payload = event?.payload ?? {};
+        let t = null;
+        if (event.type === "token_usage_record") {
+          // A record of another thread (a review or a helper of the session) is not this session's call.
+          if (payload.thread_id && payload.thread_id !== session) continue;
+          t = payload.thread_token_usage;
+          if (typeof payload.model === "string" && payload.model) model = payload.model;
+        } else if (event.type === "turn_context") {
+          if (typeof payload.model === "string" && payload.model) model = payload.model;
+        } else if (payload.type === "token_count") t = payload.info?.total_token_usage;
         if (!t || typeof t !== "object") continue;
         const input = Number(t.input_tokens) || 0;
         if (input > previous) { calls++; previous = input; }
         last = {input, cached: Number(t.cached_input_tokens) || 0, output: Number(t.output_tokens) || 0};
       }
-      if (!last || (since && last.input <= since.input && last.output <= since.output)) return null;
-      return {sessionTotals: true, ...last, calls, model: lastModel ?? undefined};
+      const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
+        : {sessionTotals: true, ...last, calls, model: lastModel ?? model ?? undefined};
+      return {usage, model: (model ?? "").slice(0, 100) || null};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";

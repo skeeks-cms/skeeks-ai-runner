@@ -35,11 +35,12 @@ const ok = (condition, label) => {
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// The double: node with the script on Windows; on Linux the shell wrapper, which finds the node seen inside the environment.
+// The double is started by an interpreter, never as a program of its own (the package folder on the execution machine belongs
+// to root, no chmod there): node with the script on Windows; on Linux /bin/sh with tests/fake-node, which finds the node seen
+// inside the environment.
 const FAKE = join(PACKAGE, "tests", "fake-codex.mjs");
-const bin = process.platform === "win32" ? process.execPath : join(PACKAGE, "tests", "fake-codex");
-const binArgs = process.platform === "win32" ? [FAKE] : [];
-if (process.platform !== "win32") chmodSync(bin, 0o755);
+const bin = process.platform === "win32" ? process.execPath : "/bin/sh";
+const binArgs = process.platform === "win32" ? [FAKE] : [join(PACKAGE, "tests", "fake-node"), FAKE];
 const login = join(dir, "login"), tmpRoot = join(dir, "tmp");
 mkdirSync(login, {recursive: true}); mkdirSync(tmpRoot, {recursive: true});
 writeFileSync(join(login, "auth.json"), JSON.stringify({auth_mode: "chatgpt", tokens: {access_token: "secret-" + randomBytes(8).toString("hex")}}), {mode: 0o600});
