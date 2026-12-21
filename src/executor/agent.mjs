@@ -535,7 +535,7 @@ async function steps(s, run, job, options, folder) {
   if (s.usage) delete s.usage.costOpen;
   if (s.usage && s.lastCall) {
     if (s.contextParts && s.contextHistory) s.contextParts.tools = JSON.stringify(s.contextHistory).length;
-    s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}};
+    s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}, ...(s.contextWindow ? {window: s.contextWindow} : {})};
   }
   if (folder) {
     // The run's changes become one commit of the draft; the service gets the paths, never the folder.

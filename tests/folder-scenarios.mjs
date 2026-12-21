@@ -250,12 +250,13 @@ try {
     const call = (id, output) => ({type: "assistant", message: {id, model: "k3", usage: {input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0, output_tokens: output}, content: [{type: "text", text: "…"}]}});
     const seen = [...usage(call("m1", 5)), ...usage(call("m1", 40)), ...usage(call("m2", 10))];
     const sum = key => seen.reduce((n, e) => n + e[key], 0);
-    ok(sum("input") === 2000 && sum("cached") === 1800 && sum("output") === 50 && sum("calls") === 2 && seen.every(e => e.partial),
+    ok(sum("input") === 2000 && sum("cached") === 1800 && sum("output") === 50 && sum("calls") === 2 && seen.every(e => e.partial) && seen.every(e => e.context.input === 1000 && e.context.cached === 900),
       "Claude: usage is counted per model call while it works (a call in several messages counted once) — a killed launch is not «0 tokens»");
     const last = usage({type: "result", subtype: "success", session_id: "s", result: "ok", num_turns: 3, total_cost_usd: 0.55,
-      usage: {input_tokens: 300, cache_read_input_tokens: 2700, cache_creation_input_tokens: 0, output_tokens: 80}});
-    ok(last.length === 1 && last[0].input === 1000 && last[0].cached === 900 && last[0].output === 30 && last[0].calls === 1 && last[0].sessionCostUsd === 0.55,
-      "Claude: the result adds only the rest of the launch's totals, nothing twice");
+      usage: {input_tokens: 300, cache_read_input_tokens: 2700, cache_creation_input_tokens: 0, output_tokens: 80}, modelUsage: {k3: {contextWindow: 262144}}});
+    ok(last.length === 1 && last[0].input === 1000 && last[0].cached === 900 && last[0].output === 30 && last[0].calls === 1 && last[0].sessionCostUsd === 0.55
+      && last[0].rest === true && last[0].contextWindow === 262144,
+      "Claude: the result adds only the rest of the launch's totals, nothing twice; it is marked a rest (not the size of a call) and names the model's window");
     ok((await createFolderEngine("claude", {auth: {type: "gateway", provider: "kimi"}})).programCost === false && (await createFolderEngine("codex", {auth: {type: "subscription", dir: "x"}})).programCost === false
       && (await createFolderEngine("opencode", {})).programCost === true && (await createFolderEngine("claude", {auth: {type: "gateway", provider: "a"}, programCost: true})).programCost === true,
       "the program's own price is taken only from a program at its own provider (not through another provider's gateway, not by a subscription)");
@@ -264,8 +265,8 @@ try {
     const codexHome = join(dir, "codex-home"), sessionId = "019b-test-session";
     mkdirSync(join(codexHome, "sessions", "2026", "12", "20"), {recursive: true});
     const totals = (input, cached, output) => ({input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: 3, total_tokens: input + output});
-    const tokens = (input, cached, output) => JSON.stringify({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: totals(input, cached, output)}}});
-    const record = (input, cached, output, thread = sessionId, model = "gpt-test-1") => JSON.stringify({type: "token_usage_record", payload: {thread_id: thread, model, usage: totals(1, 0, 1), thread_token_usage: totals(input, cached, output)}});
+    const tokens = (input, cached, output) => JSON.stringify({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: totals(input, cached, output), last_token_usage: totals(900, 700, 9), model_context_window: 272000}}});
+    const record = (input, cached, output, thread = sessionId, model = "gpt-test-1") => JSON.stringify({type: "token_usage_record", payload: {thread_id: thread, model, usage: totals(thread === sessionId ? 1500 : 77, 1200, 1), thread_token_usage: totals(input, cached, output)}});
     writeFileSync(join(codexHome, "sessions", "2026", "12", "20", "rollout-2026-12-20T10-00-00-" + sessionId + ".jsonl"),
       [JSON.stringify({type: "session_meta", payload: {id: sessionId}}), JSON.stringify({type: "turn_context", payload: {model: "gpt-test-1"}}),
         record(1000, 800, 20), tokens(1000, 800, 20), record(90000, 0, 900, "another-thread", "codex-auto-review"), tokens(1000, 800, 20),
@@ -275,7 +276,7 @@ try {
     const after = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 1000, cached: 800, output: 20}});
     const done = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 2500, cached: 2000, output: 60}});
     ok(recovered?.sessionTotals === true && recovered.input === 2500 && recovered.cached === 2000 && recovered.output === 60 && recovered.calls === 2 && after.usage.calls === 1
-      && done.usage === null && done.model === "gpt-test-1" && recovered.model === "gpt-test-1"
+      && done.usage === null && done.model === "gpt-test-1" && recovered.model === "gpt-test-1" && done.context?.input === 1500 && done.context.cached === 1200 && done.context.window === 272000
       && await codexEngine.journal({home: codexHome, session: "other", since: null}) === null,
       "Codex: a launch stopped during a tool is counted from the session journal (token_usage_record before token_count, another thread's record skipped), calls after the last known totals; the model comes from the journal");
 
@@ -459,6 +460,8 @@ try {
   const r64 = await go(64, "Продолжи", {chat: 3062, engine: "codex-fake"});
   ok(r64.status === "succeeded" && r64.finish.usage?.input === 1000 && r64.finish.usage.calls === 1 && r64.finish.usage.model === "gpt-fake-5",
     "Codex by a subscription: the next run of the chat counts only its own call (nothing of the stopped run twice) and names the model from the journal");
+  ok(r64.finish.usage.context?.lastInput === 1000 && r64.finish.usage.context.lastCached === 800 && r64.finish.usage.context.window === 258400,
+    "Codex: the context is the size of the last model call and the model's window from the session journal, not the turn's sum of calls");
   if (SQLITE) {
     const r63 = await stopDuringTool(63, "opencode-fake", 3063);
     const u63 = r63.finish.usage ?? {};

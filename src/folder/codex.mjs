@@ -104,7 +104,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
     async journal({home, session, since}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
-      let last = null, calls = 0, previous = since?.input ?? 0, model = null;
+      let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
       const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
       for await (const line of lines) {
         if (!/"(token_usage_record|token_count|turn_context)"/.test(line)) continue;
@@ -117,9 +117,16 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
           if (payload.thread_id && payload.thread_id !== session) continue;
           t = payload.thread_token_usage;
           if (typeof payload.model === "string" && payload.model) model = payload.model;
+          // The last model call itself (the panel «Контекст»), not the thread's totals.
+          if (Number(payload.usage?.input_tokens) > 0) context = {input: Number(payload.usage.input_tokens), cached: Number(payload.usage.cached_input_tokens) || 0};
         } else if (event.type === "turn_context") {
           if (typeof payload.model === "string" && payload.model) model = payload.model;
-        } else if (payload.type === "token_count") t = payload.info?.total_token_usage;
+        } else if (payload.type === "token_count") {
+          t = payload.info?.total_token_usage;
+          const one = payload.info?.last_token_usage;
+          if (Number(one?.input_tokens) > 0) context = {input: Number(one.input_tokens), cached: Number(one.cached_input_tokens) || 0};
+          if (Number(payload.info?.model_context_window) > 0) window = Number(payload.info.model_context_window);
+        }
         if (!t || typeof t !== "object") continue;
         const input = Number(t.input_tokens) || 0;
         if (input > previous) { calls++; previous = input; }
@@ -127,7 +134,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: lastModel ?? model ?? undefined};
-      return {usage, model: (model ?? "").slice(0, 100) || null};
+      return {usage, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";

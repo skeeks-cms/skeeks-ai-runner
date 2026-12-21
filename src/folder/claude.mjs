@@ -60,7 +60,10 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         if (!before) shown.calls++;
         for (const key of ["input", "cached", "output"]) shown[key] += delta[key];
         if (before && !delta.input && !delta.cached && !delta.output) return [];
-        return [{type: "usage", ...delta, calls: before ? 0 : 1, model: typeof message.model === "string" && message.model ? message.model : undefined, partial: true}];
+        // context: the whole call (its size for the panel «Контекст»), whatever part of it this message adds.
+        const call = calls.get(id);
+        return [{type: "usage", ...delta, calls: before ? 0 : 1, model: typeof message.model === "string" && message.model ? message.model : undefined, partial: true,
+          context: {input: call.input, cached: call.cached}}];
       };
       return jsonLines(event => {
         if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{type: "session", id: event.session_id}];
@@ -79,8 +82,13 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
           const total = {input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
             cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, calls: Number(event.num_turns) || 1};
           // The result holds the totals of this launch: what the calls already reported is not counted twice.
-          out.push({type: "usage", input: Math.max(0, total.input - shown.input), cached: Math.max(0, total.cached - shown.cached),
-            output: Math.max(0, total.output - shown.output), calls: Math.max(0, total.calls - shown.calls), model: Object.keys(event.modelUsage ?? {})[0] || undefined,
+          // The window of the model as Claude Code knows it (modelUsage.<model>.contextWindow; through another provider's
+          // gateway — Claude Code's own figure for that model name).
+          const models = Object.entries(event.modelUsage ?? {});
+          const window = Math.max(0, ...models.map(([, m]) => Number(m?.contextWindow) || 0));
+          out.push({type: "usage", rest: true, input: Math.max(0, total.input - shown.input), cached: Math.max(0, total.cached - shown.cached),
+            output: Math.max(0, total.output - shown.output), calls: Math.max(0, total.calls - shown.calls), model: models[0]?.[0] || undefined,
+            contextWindow: window || undefined,
             // The CLI reports the cost of the whole session, earlier runs of a resumed session included.
             sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined});
           if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});

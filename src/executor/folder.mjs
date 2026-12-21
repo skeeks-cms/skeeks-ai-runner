@@ -209,7 +209,12 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           // A call reported before its cost (Claude: the cost comes with the launch's result): unknown until it comes.
           else if (event.partial) total.costOpen = true;
           else total.costKnown = false;
-          s.lastCall = {input: Math.max(0, event.input | 0), cached: Math.max(0, event.cached | 0)};
+          // The size of the last model call (the panel «Контекст»): what the adapter names as such, else a report of one
+          // call. Not a rest of the launch's totals (Claude's result: 0 when the calls showed everything) nor a turn's
+          // sum of calls (Codex's session totals) — those once made Kimi's context «0» and Codex's the whole turn.
+          if (event.context && Number(event.context.input) > 0) s.lastCall = {input: event.context.input | 0, cached: Math.max(0, event.context.cached | 0)};
+          else if (!event.rest && !event.sessionTotals && !event.launchTotals && Number(event.input) > 0) s.lastCall = {input: event.input | 0, cached: Math.max(0, event.cached | 0)};
+          if (Number(event.contextWindow) > 0) s.contextWindow = event.contextWindow | 0;
           break;
         }
         case "result":
@@ -291,6 +296,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
               run.log.info("engine.usage.recovered", {run: run.id, engine: engine.id, calls: extra.calls, input: extra.input, output: extra.output});
             }
             if (typeof found?.model === "string" && found.model && !s.usage.model) s.usage.model = found.model.slice(0, 100);
+            if (Number(found?.context?.input) > 0) s.lastCall = {input: found.context.input | 0, cached: Math.max(0, found.context.cached | 0)};
+            if (Number(found?.context?.window) > 0) s.contextWindow = found.context.window | 0;
           } catch (error) { run.log.warn("engine.journal", {run: run.id, engine: engine.id, error}); }
         }
         run.log.info("engine.ended", {run: run.id, engine: engine.id, reason: done.reason, code: done.code, seconds: Math.round(done.seconds), tools: mcp.stats.calls});

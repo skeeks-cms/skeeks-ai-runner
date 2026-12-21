@@ -104,7 +104,7 @@ async function folderEngine() {
     totals.input_tokens += input; totals.cached_input_tokens += cached; totals.output_tokens += output;
     write({type: "token_usage_record", payload: {thread_id: session, model: FAKE_MODEL, usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output}, thread_token_usage: {...totals}}});
   };
-  const counted = () => write({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {...totals}}}});
+  const counted = () => write({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {...totals}, model_context_window: 258400}}});
   call(1000, 800, 20);
   out({type: "item.started", item: {id: "item_1", type: "command_execution", command: "echo один"}});
   out({type: "item.completed", item: {id: "item_1", type: "command_execution", command: "echo один", exit_code: 0}});
