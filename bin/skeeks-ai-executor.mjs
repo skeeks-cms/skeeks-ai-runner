@@ -22,6 +22,7 @@ import {backupProbe, checkBackup, makeBackup} from "../src/executor/backup.mjs";
 import {probeBrowser} from "../src/executor/browser-worker.mjs";
 import {createImages} from "../src/executor/images.mjs";
 import {human} from "../src/executor/workspace/storage.mjs";
+import {codeRevision, PROGRAM_DIR} from "../src/executor/revision.mjs";
 
 const command = process.argv[2];
 const path = configPath(process.argv.slice(3));
@@ -57,6 +58,9 @@ async function check() {
   const config = loadConfig(path);
   const out = line => process.stdout.write(line + "\n");
   out("Настройки: " + path + " — в порядке.");
+  // The code in the program folder; the running service shows its own in /health/ready («code»).
+  const code = codeRevision();
+  out("Программа: " + PROGRAM_DIR + " — версия " + (code.version ?? "?") + (code.commit ? ", коммит " + code.short + (code.ref ? " (" + code.ref + ")" : "") : ", не из git: коммит не известен") + ".");
   if (config.services.length === 1) out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервис: " + config.service.url + "; ключ связи: прочитан.");
   else {
     // Several services (README «Несколько сервисов»): each with its CRM, its share of the runs and its folders; keys are never printed.

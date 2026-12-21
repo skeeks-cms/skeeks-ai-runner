@@ -10,6 +10,7 @@ import {storeRoute, trashRoute, workspaceRoute} from "./workspace/http.mjs";
 import {startSandbox} from "./sandbox/index.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
 import {createImages} from "./images.mjs";
+import {codeRevision} from "./revision.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -95,6 +96,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   const key = (service, id) => service.id + ":" + id;
   const runsOf = service => [...runs.values()].filter(run => run.service === service).length;
   let draining = false, drained = null;
+  // The code this process runs, read once at start: a checkout moved on later does not change it (ops/install.sh compares).
+  const code = {...codeRevision(), startedAt: new Date().toISOString()};
 
   /** The chat's engine profile: an enabled adapter with the same id (claude-<profile>) and, for Claude, its owners. */
   function engineFor(id, owner) {
@@ -189,7 +192,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       disk: main?.storage.disk ? {percent: main.storage.disk.percent, limit: main.storage.disk.limit} : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
-      images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem};
+      images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem,
+      code: {version: code.version, commit: code.commit, short: code.short, startedAt: code.startedAt}};
   }
 
   /** Stops taking runs; running ones finish their step and are released (or stopped after drainSeconds). */
@@ -265,7 +269,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     })().catch(error => send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя."}));
   }
 
-  return {accept, status, readiness, drain, handler, runs, services, get draining() { return draining; }};
+  return {accept, status, readiness, drain, handler, runs, services, code, get draining() { return draining; }};
 }
 
 /**
@@ -312,7 +316,7 @@ export async function serve({config, log}) {
   server.requestTimeout = 30000;
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
   log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()], workspaces: workspaces.size > 0,
-    services: config.services.map(s => s.id),
+    services: config.services.map(s => s.id), version: executor.code.version, commit: executor.code.short ?? undefined,
     unavailable: Object.keys(problems).length ? Object.keys(problems) : undefined});
   // HTTPS for the CRM on another machine: the same handler, so listen.allowFrom sees the CRM's real address and the
   // local-only /control/* points stay local (a TLS proxy in front would make every caller 127.0.0.1).
