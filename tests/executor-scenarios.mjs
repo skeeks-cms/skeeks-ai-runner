@@ -277,6 +277,11 @@ try {
   await startExecutor();
   const ready = await (await fetch(EXEC + "/health/ready")).json();
   ok(ready.status === "ready" && ready.engines.test === "готов" && ready.browser === "выключен" && ready.images === "выключено", "health/ready lists the engines, the browser's and the image generator's state");
+  // The code the process runs, read at its start: the commit of the program folder (ops/install.sh compares it with the checkout).
+  const head = spawnSync("git", ["rev-parse", "HEAD"], {cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8"});
+  const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+  ok(ready.code?.version === pkg.version && (head.status !== 0 || ready.code.commit === head.stdout.trim()) && ready.code.short === (ready.code.commit?.slice(0, 7) ?? null) && !isNaN(Date.parse(ready.code.startedAt)),
+    "health/ready shows the code of the running program: version, commit, start time");
   ok((await fetch(EXEC + "/runs/1")).status === 403, "run status needs the bridge key");
 
   // --- accepted at once, result by events ---

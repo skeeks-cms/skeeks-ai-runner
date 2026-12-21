@@ -20,7 +20,9 @@
 #   7. the unit from ops/systemd/skeeks-ai-executor.service: the path of Node and the memory limits put in;
 #   8. the launch environment: ops/sandbox/install.sh;
 #   9. backups, only when the settings have a «backup» section: ops/systemd/skeeks-ai-backup.service and .timer;
-#  10. the service enabled and (re)started when the settings and the key are in place; then `check` as the service user.
+#  10. the service enabled and (re)started when the settings and the key are in place — restarted also when the
+#      checkout moved on to another commit than the running service's (ops/service-code.sh); then `check` as the
+#      service user.
 # Optional (--browser or SKAI_BROWSER=1): Playwright of a pinned version in its own folder owned by root, Chromium and
 # its system libraries, the AppArmor profile ops/apparmor/skeeks-ai-chromium with that folder, the unit's drop-in
 # browser.conf (PLAYWRIGHT_BROWSERS_PATH, memory limits for the service with the browser). Chromium always runs with
@@ -319,12 +321,17 @@ EXEC_UID="$(id -u "$EXEC_USER" 2>/dev/null || echo 0)"
 # The service's own environment from the unit's drop-ins (the browser folder): the check sees what the service sees.
 UNIT_ENV=(); for var in $(sed -n 's/^Environment=\(PLAYWRIGHT_BROWSERS_PATH=.*\)$/\1/p' "$SYSTEMD/$UNIT.service.d/"*.conf 2>/dev/null); do UNIT_ENV+=("$var"); done
 as_service() { runuser -u "$EXEC_USER" -- env -i PATH="$NODE_DIR:/usr/local/bin:/usr/bin:/bin" HOME="$STATE" XDG_RUNTIME_DIR="/run/user/$EXEC_UID" LANG=C.UTF-8 "${UNIT_ENV[@]}" "$@"; }
-if [ "$CHECK" = 0 ] && [ "$missing" = 0 ]; then
+# The code the service runs: its own answer in /health/ready, else the commit remembered at its last (re)start.
+CODE_FILE="$STATE/running-code"
+READY_HOST="$(setting listen.host)"
+case "$READY_HOST" in ""|0.0.0.0) READY_HOST=127.0.0.1;; ::) READY_HOST="[::1]";; *:*) READY_HOST="[$READY_HOST]";; esac
+READY_PORT="$(setting listen.port)"
+READY_URL="http://$READY_HOST:${READY_PORT:-18764}/health/ready"
+. "$HERE/service-code.sh"
+if [ "$CHECK" = 1 ]; then service_code_check
+elif [ "$missing" = 0 ]; then
   systemctl enable "$UNIT" >/dev/null 2>&1
-  if [ "$SETTINGS_READY" = 1 ]; then
-    if ! systemctl is-active --quiet "$UNIT"; then systemctl start "$UNIT"; have "служба $UNIT запущена"
-    elif [ "$changed" = 1 ]; then systemctl restart "$UNIT"; have "служба $UNIT перезапущена (идущие поручения отданы сервису и продолжатся)"
-    else have "служба $UNIT работает"; fi
+  if [ "$SETTINGS_READY" = 1 ]; then service_up
   else say "служба $UNIT включена, но не запускается: сначала настройки и ключ (ниже)"; fi
 fi
 if [ "$ROOT" = 1 ] && [ -r "$CONFIG" ] && id "$EXEC_USER" >/dev/null 2>&1; then
