@@ -3,7 +3,7 @@
  * commands, options, environment and exit codes the executor relies on (backup.mjs). Not a backup program.
  *
  *   version | cat config | init | backup --json --tag T --host H [--exclude P]… PATHS | forget … | check …
- *   snapshots --json --tag T --latest 1 | restore ID --target DIR --include PATTERN
+ *   snapshots --json --tag T --latest 1 | restore ID --target DIR --include PATTERN…
  *
  * Every call is appended to <repository>/calls.log (arguments and the names of the RESTIC_/AWS_ variables), so the
  * scenarios can see that no secret travels on the command line.
@@ -78,13 +78,13 @@ switch (args[0]) {
   }
   case "restore": {
     opened();
-    const dir = join(snapshots, args[1], "data"), target = flag("--target"), include = glob(plain(flag("--include")));
+    const dir = join(snapshots, args[1], "data"), target = flag("--target"), includes = flags("--include").map(p => glob(plain(p)));
     if (!existsSync(dir)) fail(1, "no matching ID found for prefix " + args[1]);
     const walk = (src, rel) => {
       if (statSync(src).isDirectory()) {
         for (const n of readdirSync(src)) {
           const child = rel + "/" + n;
-          if (include.test(child)) cpSync(join(src, n), join(target, ...child.split("/").filter(Boolean)), {recursive: true});
+          if (includes.some(include => include.test(child))) cpSync(join(src, n), join(target, ...child.split("/").filter(Boolean)), {recursive: true});
           else walk(join(src, n), child);
         }
       }

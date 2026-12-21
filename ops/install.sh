@@ -181,14 +181,21 @@ setting() { # a value from the settings file, or nothing
   "$NODE" -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const v = process.argv[2].split(".").reduce((o, k) => o == null ? o : o[k], c);
     if (v !== undefined && v !== null && v !== false && v?.enabled !== false) process.stdout.write(typeof v === "object" ? "yes" : String(v));' "$CONFIG" "$1" 2>/dev/null || true
 }
-KEY="$(setting service.bridgeKeyFile)"; KEY="${KEY:-$ETC/bridge.key}"
-case "$KEY" in /*) ;; *) KEY="$ETC/$KEY";; esac
-if [ -f "$KEY" ]; then
-  if secret_ok "$KEY"; then have "ключ связи $KEY"; else need "ключ связи $KEY: права $(stat -c '%a %U:%G' "$KEY"), нужно 640 root:$EXEC_USER или 600 $EXEC_USER"; SETTINGS_READY=0; fi
-else
-  hand "положите ключ связи с CRM в $KEY (тот же, что у сервиса), chown root:$EXEC_USER, chmod 640"
-  SETTINGS_READY=0
-fi
+bridge_keys() { # the bridge key file of every service: service.bridgeKeyFile and services[].bridgeKeyFile, one per line
+  [ -r "$CONFIG" ] || return 0
+  "$NODE" -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    for (const s of [c.service, ...(Array.isArray(c.services) ? c.services : [])]) if (s && typeof s.bridgeKeyFile === "string" && s.bridgeKeyFile) console.log(s.bridgeKeyFile);' "$CONFIG" 2>/dev/null || true
+}
+KEYS="$(bridge_keys)"; [ -n "$KEYS" ] || KEYS="$ETC/bridge.key"
+while IFS= read -r KEY; do
+  case "$KEY" in /*) ;; *) KEY="$ETC/$KEY";; esac
+  if [ -f "$KEY" ]; then
+    if secret_ok "$KEY"; then have "ключ связи $KEY"; else need "ключ связи $KEY: права $(stat -c '%a %U:%G' "$KEY"), нужно 640 root:$EXEC_USER или 600 $EXEC_USER"; SETTINGS_READY=0; fi
+  else
+    hand "положите ключ связи с CRM в $KEY (тот же, что у сервиса), chown root:$EXEC_USER, chmod 640"
+    SETTINGS_READY=0
+  fi
+done <<< "$KEYS"
 
 # --- 7. the unit ---
 render_unit() { # sample memory-high memory-max → stdout with this machine's paths, user, Node and the unit's own limits

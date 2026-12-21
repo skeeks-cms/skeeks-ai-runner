@@ -1,5 +1,5 @@
 import {spawn} from "node:child_process";
-import {promises as fs, existsSync, mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {promises as fs, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, join} from "node:path";
 import {ENGINE_CACHES} from "../folder/index.mjs";
@@ -13,7 +13,8 @@ import {ENGINE_CACHES} from "../folder/index.mjs";
  *                                     folder and runs git fsck on it
  *
  * What goes in: projects/ (repo.git, drafts with their git, engine folders), store/, archive/, chats/ (which
- * project a chat belongs to). What does not: current/ (it is main of repo.git and comes back from it), temporary
+ * project a chat belongs to) — of the main service and of every other one in services/<id>/ (README «Несколько
+ * сервисов»): one snapshot of the root. What does not: current/ (it is main of repo.git and comes back from it), temporary
  * folders, the executor's own .executor/ (git settings, the restic cache), caches of engine programs (ENGINE_CACHES).
  *
  * Secrets: the repository password is a file (backup.passwordFile, given to restic as RESTIC_PASSWORD_FILE), the
@@ -95,18 +96,28 @@ function reason(result, backup, root) {
 
 const jsonLines = text => text.split(/\r?\n/).map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
 
-/** What a snapshot holds: the root's folders that exist; what it leaves out. */
+/** The roots of the services' folders: the root itself (the main service) and services/<id> of every other one. */
+export function serviceRoots(root) {
+  const dir = join(root, "services");
+  let names = [];
+  try { names = readdirSync(dir, {withFileTypes: true}).filter(e => e.isDirectory() && /^[a-z][a-z0-9-]{0,23}$/.test(e.name)).map(e => e.name).sort(); } catch {}
+  return [{id: null, root}, ...names.map(id => ({id, root: join(dir, id)}))];
+}
+
+/** What a snapshot holds: the root's folders that exist (and those of every service); what it leaves out. */
 export function selection(root) {
-  const paths = ["projects", "store", "archive", "chats"].map(name => join(root, name)).filter(path => existsSync(path));
+  const paths = serviceRoots(root).flatMap(r => ["projects", "store", "archive", "chats"].map(name => join(r.root, name))).filter(path => existsSync(path));
   // restic patterns without a leading separator match the trailing part of a path, the same on Linux and Windows;
   // the root's own folder name keeps them off files of a draft.
   const name = basename(root);
-  const excludes = [name + "/projects/*/current", name + "/projects/*/tmp", name + "/projects/*/chats/*/tmp",
-    "skeeks-ai-index-*", "*.tmp-*", "*.bundle.tmp",
-    // The drafts' Python environments (store.mjs PYTHON_ENV): rebuilt from the packages' names.
-    name + "/projects/*/chats/*/work/.venv",
-    // What engine programs rebuild by themselves (src/folder/index.mjs): sessions stay, caches do not.
-    ...ENGINE_CACHES.flatMap(cache => [name + "/projects/*/chats/*/engine/" + cache, name + "/archive/*/*/engine/" + cache])];
+  const excludes = ["skeeks-ai-index-*", "*.tmp-*", "*.bundle.tmp"];
+  for (const prefix of [name, name + "/services/*"]) {
+    excludes.push(prefix + "/projects/*/current", prefix + "/projects/*/tmp", prefix + "/projects/*/chats/*/tmp",
+      // The drafts' Python environments (store.mjs PYTHON_ENV): rebuilt from the packages' names.
+      prefix + "/projects/*/chats/*/work/.venv",
+      // What engine programs rebuild by themselves (src/folder/index.mjs): sessions stay, caches do not.
+      ...ENGINE_CACHES.flatMap(cache => [prefix + "/projects/*/chats/*/engine/" + cache, prefix + "/archive/*/*/engine/" + cache]));
+  }
   return {paths, excludes};
 }
 
@@ -172,21 +183,25 @@ export async function checkBackup({backup, root, log, restoreTest = false, git =
   if (restoreTest) {
     const target = mkdtempSync(join(tmpdir(), "skeeks-ai-restore-test-"));
     try {
-      const restore = await restic(backup, root, ["restore", latest.id, "--target", target, "--include", join(root, "projects", "*", "repo.git")]);
+      const restore = await restic(backup, root, ["restore", latest.id, "--target", target, "--include", join(root, "projects", "*", "repo.git"),
+        "--include", join(root, "services", "*", "projects", "*", "repo.git")]);
       if (restore.code !== 0) throw new Error("восстановление из копии не удалось: " + reason(restore, backup, root));
-      const base = join(target, ...root.replace(/^[A-Za-z]:/, m => m[0]).split(/[\\/]/).filter(Boolean), "projects");
-      const projects = existsSync(base) ? await fs.readdir(base) : [];
+      const restored = join(target, ...root.replace(/^[A-Za-z]:/, m => m[0]).split(/[\\/]/).filter(Boolean));
       const results = [];
-      for (const name of projects) {
-        const repo = join(base, name, "repo.git");
-        if (!existsSync(join(repo, "HEAD"))) continue;
-        const fsck = await new Promise(resolve => {
-          const child = spawn(git, ["-c", "safe.directory=*", "--git-dir=" + repo, "fsck", "--no-progress", "--no-dangling"], {windowsHide: true, stdio: "ignore",
-            env: {...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(target, ".gitconfig-empty")}});
-          child.on("error", () => resolve(-1));
-          child.on("close", resolve);
-        });
-        results.push({project: Number(name) || name, fsck: fsck === 0});
+      // Every service's projects: the main one's as before, another one's named «<service>/<project>».
+      for (const {id, root: base} of serviceRoots(restored).map(r => ({...r, root: join(r.root, "projects")}))) {
+        const projects = existsSync(base) ? await fs.readdir(base) : [];
+        for (const name of projects) {
+          const repo = join(base, name, "repo.git");
+          if (!existsSync(join(repo, "HEAD"))) continue;
+          const fsck = await new Promise(resolve => {
+            const child = spawn(git, ["-c", "safe.directory=*", "--git-dir=" + repo, "fsck", "--no-progress", "--no-dangling"], {windowsHide: true, stdio: "ignore",
+              env: {...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(target, ".gitconfig-empty")}});
+            child.on("error", () => resolve(-1));
+            child.on("close", resolve);
+          });
+          results.push({project: id ? id + "/" + name : Number(name) || name, fsck: fsck === 0});
+        }
       }
       report.restored = results;
       report.ok = results.length > 0 && results.every(r => r.fsck);

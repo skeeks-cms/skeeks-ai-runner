@@ -44,8 +44,8 @@ async function body(req, limit = 256000) {
   try { return JSON.parse(text); } catch { throw Object.assign(Error("Запрос не в формате JSON."), {status: 400}); }
 }
 
-/** Checks a delivery and returns its normalized form or throws {status, message}. */
-export function validateDelivery(d, config) {
+/** Checks a delivery of `service` (the one whose key it carries) and returns its normalized form or throws {status, message}. */
+export function validateDelivery(d, service) {
   const bad = message => Object.assign(Error(message), {status: 400});
   if (!d || typeof d !== "object") throw bad("Пустое поручение.");
   if (d.version !== PROTOCOL) throw bad("Неподдерживаемая версия договора: " + d.version);
@@ -60,15 +60,40 @@ export function validateDelivery(d, config) {
   let origin;
   try { origin = new URL(target.url).origin; } catch { throw bad("Некорректная цель поручения."); }
   if (target.kind !== "crm") throw Object.assign(Error("Цель вида «" + target.kind + "» пока не поддерживается."), {status: 422});
-  if (!config.service.allowedTargets.includes(origin)) throw Object.assign(Error("Цель поручения не разрешена настройками исполнителя."), {status: 422});
+  if (!service.allowedTargets.includes(origin)) throw Object.assign(Error("Цель поручения не разрешена настройками исполнителя."), {status: 422});
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
   return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: "site", id: project.id},
     workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
 }
 
+/**
+ * A log whose records name the service (when the executor works for more than one): the journal of a run, a folder or
+ * a cleanup says whose it is.
+ */
+export function serviceLog(log, service, many) {
+  if (!many) return log;
+  const tag = fields => ({service: service.id, ...(fields ?? {})});
+  return {debug: (e, f) => log.debug(e, tag(f)), info: (e, f) => log.info(e, tag(f)), warn: (e, f) => log.warn(e, tag(f)), error: (e, f) => log.error(e, tag(f))};
+}
+
+/**
+ * The executor for every service of the settings (README «Несколько сервисов»). Engines, their sign-ins, the browser, the
+ * picture queue and runs.maxConcurrent are the machine's; runs, folders, the store, the trash and the archive are the
+ * service's: a run is known by (service, number), `workspaces` is a map «service id → its working folders» (a single
+ * instance is the main service's).
+ */
 export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null, sandbox = null, browserState = null, images = null}) {
+  const services = config.services?.length ? config.services : [config.service];
+  const many = services.length > 1;
+  // The default of the in-process calls (tests) and the first summary of the cleanup: «main», otherwise the first one.
+  const primary = services.find(s => s.main) ?? services[0];
+  const folders = workspaces instanceof Map ? workspaces : new Map(workspaces ? [[primary.id, workspaces]] : []);
+  const logs = new Map(services.map(s => [s.id, serviceLog(log, s, many)]));
+  // Runs of every service; the key is «service:number» — the same number at two services is two runs.
   const runs = new Map();
   const recent = new Map();
+  const key = (service, id) => service.id + ":" + id;
+  const runsOf = service => [...runs.values()].filter(run => run.service === service).length;
   let draining = false, drained = null;
 
   /** The chat's engine profile: an enabled adapter with the same id (claude-<profile>) and, for Claude, its owners. */
@@ -91,16 +116,16 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   };
 
   function remember(run, state) {
-    recent.set(run.id, {state, lease: run.lease, finishedAt: Date.now()});
+    recent.set(key(run.service, run.id), {state, lease: run.lease, finishedAt: Date.now()});
     for (const [id, item] of recent) if (Date.now() - item.finishedAt > 3600000) recent.delete(id);
   }
 
   async function execute(run) {
-    const started = Date.now();
+    const started = Date.now(), log = run.log;
     let state = "finished";
     try {
       run.start();
-      const answer = await work(run, {engines: engineFor, options, workspaces});
+      const answer = await work(run, {engines: engineFor, options, workspaces: folders.get(run.service.id) ?? null});
       if (answer?.done && run.state !== "finished") state = "closed";
       if (run.state === "released") state = "released";
     } catch (error) {
@@ -108,38 +133,44 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       if (!(error instanceof Stop)) log.error("run.failed", {run: run.id, chat: run.chat, error});
     } finally {
       run.dispose();
-      if (runs.get(run.id) === run) runs.delete(run.id);
+      if (runs.get(key(run.service, run.id)) === run) runs.delete(key(run.service, run.id));
       remember(run, state);
       log.info("run.end", {run: run.id, chat: run.chat, state, stop: run.stopReason ?? undefined, seconds: Math.round((Date.now() - started) / 1000)});
     }
   }
 
-  function accept(delivery, token) {
+  function accept(delivery, token, service = primary) {
+    const log = logs.get(service.id);
     if (draining) return [503, {error: "Исполнитель перезапускается, поручение будет передано снова.", reason: "draining"}];
-    const current = runs.get(delivery.run);
+    const current = runs.get(key(service, delivery.run));
     if (current && current.lease === delivery.lease) return [200, {accepted: true, already: true, run: delivery.run}];
-    if (!current && recent.get(delivery.run)?.lease === delivery.lease) return [200, {accepted: true, already: true, finished: true, run: delivery.run}];
-        if (!current && runs.size >= config.runs.maxConcurrent) {
+    if (!current && recent.get(key(service, delivery.run))?.lease === delivery.lease) return [200, {accepted: true, already: true, finished: true, run: delivery.run}];
+    if (!current && runs.size >= config.runs.maxConcurrent) {
       log.info("run.busy", {run: delivery.run, chat: delivery.chat, runs: runs.size});
       return [429, {error: "Исполнитель занят: одновременно выполняется не больше " + config.runs.maxConcurrent + " поручений.", reason: "busy"}];
+    }
+    // The service's own share of the machine (services[].maxConcurrent): a stand never takes the places of the main CRM.
+    if (!current && runsOf(service) >= service.maxConcurrent) {
+      log.info("run.busy", {run: delivery.run, chat: delivery.chat, runs: runsOf(service), share: service.maxConcurrent});
+      return [429, {error: "Исполнитель занят: для этой CRM одновременно выполняется не больше " + service.maxConcurrent + " поручений.", reason: "busy"}];
     }
     if (current) {
       // A new lease means the service gave the run to this new delivery: the old one is fenced anyway.
       current.stop("fenced");
-      runs.delete(delivery.run);
+      runs.delete(key(service, delivery.run));
     }
-    const run = new Run({delivery, token, config, log});
-    runs.set(run.id, run);
+    const run = new Run({delivery, token, config, log, service});
+    runs.set(key(service, run.id), run);
     log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
     execute(run);
     return [202, {accepted: true, run: run.id}];
   }
 
-  function status(id) {
-    const run = runs.get(id);
+  function status(id, service = primary) {
+    const run = runs.get(key(service, id));
     if (run) return {run: id, state: run.state === "accepted" ? "accepted" : "running", lease: run.lease,
       contactAgeSeconds: Math.round(run.contactAge() / 1000), stop: run.stopReason};
-    const item = recent.get(id);
+    const item = recent.get(key(service, id));
     if (item) return {run: id, state: item.state === "released" ? "released" : "finished", lease: item.lease};
     return {run: id, state: "unknown"};
   }
@@ -148,10 +179,13 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     const engines = {};
     for (const id of Object.keys(config.engines)) engines[id] = problems[id] ? "недоступен: " + problems[id] : "готов";
     for (const [id] of loaded) engines[id] ??= "готов";
-    const diskFull = !!workspaces?.storage.diskFull();
+    const main = folders.get(primary.id) ?? [...folders.values()][0] ?? null;
+    const diskFull = [...folders.values()].some(ws => ws.storage.diskFull());
     const ready = !draining && !diskFull && loaded.size > 0 && runs.size < config.runs.maxConcurrent;
     return {status: draining ? "draining" : diskFull ? "disk-full" : !loaded.size ? "no-engines" : ready ? "ready" : "busy", runs: runs.size, maxConcurrent: config.runs.maxConcurrent, engines,
-      disk: workspaces?.storage.disk ? {percent: workspaces.storage.disk.percent, limit: workspaces.storage.disk.limit} : undefined,
+      // Every service: its name, its CRM and its share — never a key.
+      services: services.map(s => ({id: s.id, url: s.url, main: s.main || undefined, runs: runsOf(s), maxConcurrent: s.maxConcurrent})),
+      disk: main?.storage.disk ? {percent: main.storage.disk.percent, limit: main.storage.disk.limit} : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
       images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem};
@@ -186,30 +220,38 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     }
     if (req.method === "GET" && url.pathname === "/health/live") return send(200, {status: "ok"});
     if (req.method === "GET" && url.pathname === "/health/ready") { const r = readiness(); return send(r.status === "ready" ? 200 : 503, r); }
-    if (!sameKey(req.headers["x-skeeks-ai-bridge"], config.service.bridgeKey)) return send(403, {error: "Нет доступа."});
+    // The service is the one whose key the request carries; everything below sees only its runs and folders.
+    const presented = req.headers["x-skeeks-ai-bridge"];
+    const service = services.filter(s => sameKey(presented, s.bridgeKey))[0];
+    if (!service) return send(403, {error: "Нет доступа."});
+    const workspaces = folders.get(service.id) ?? null;
     (async () => {
       if (req.method === "POST" && url.pathname === "/runs") {
         const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || "")?.[1];
         if (!token) return send(401, {error: "Отсутствует доступ сотрудника."});
-        const delivery = validateDelivery(await body(req), config);
+        const delivery = validateDelivery(await body(req), service);
         // The machine's disk above quota.diskFullPercent: no new runs (the service tells the employee).
-        if (workspaces?.storage.diskFull() && !runs.has(delivery.run)) {
-          log.warn("run.refused.disk", {run: delivery.run, percent: workspaces.storage.disk.percent});
+        if (workspaces?.storage.diskFull() && !runs.has(key(service, delivery.run))) {
+          logs.get(service.id).warn("run.refused.disk", {run: delivery.run, percent: workspaces.storage.disk.percent});
           return send(507, {error: "Сервис SkeekS AI временно не принимает поручения: на машине исполнения заканчивается место.", reason: "disk", percent: workspaces.storage.disk.percent});
         }
-        const [status, data] = accept(delivery, token);
+        const [status, data] = accept(delivery, token, service);
         return send(status, data);
       }
       const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
-      if (req.method === "GET" && match) return send(200, status(Number(match[1])));
+      if (req.method === "GET" && match) return send(200, status(Number(match[1]), service));
       if (await workspaceRoute(workspaces, req, res, url, send)) return;
       if (await storeRoute(workspaces, req, res, url, send)) return;
       if (await trashRoute(workspaces, req, res, url, send)) return;
       if (req.method === "POST" && url.pathname === "/control/housekeeping") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
         if (!local) return send(403, {error: "Только с этой машины."});
-        if (!workspaces) return send(503, {error: "Рабочие папки не настроены.", reason: "no-workspaces"});
-        return send(200, await workspaces.storage.housekeeping());
+        if (!folders.size) return send(503, {error: "Рабочие папки не настроены.", reason: "no-workspaces"});
+        // The machine's cleanup: the main service's summary as before, the others under services.
+        const summaries = {};
+        for (const [id, ws] of folders) summaries[id] = await ws.storage.housekeeping();
+        const first = summaries[primary.id] ?? {};
+        return send(200, many ? {...first, services: summaries} : first);
       }
       if (req.method === "POST" && url.pathname === "/control/drain") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
@@ -222,13 +264,29 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     })().catch(error => send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя."}));
   }
 
-  return {accept, status, readiness, drain, handler, runs, get draining() { return draining; }};
+  return {accept, status, readiness, drain, handler, runs, services, get draining() { return draining; }};
+}
+
+/**
+ * The working folders of every service: the main one in workspaces.root (where they always were), every other one in
+ * <root>/services/<id> — its own projects, drafts, store, archive and trash, its own locks and gates. The last backup's
+ * state stays the root's (one backup of the whole root, backup.mjs).
+ */
+export async function createServiceWorkspaces(config, log) {
+  const folders = new Map();
+  if (!config.workspaces) return folders;
+  const many = config.services.length > 1;
+  for (const service of config.services) {
+    const ws = await createWorkspaces({...config.workspaces, root: service.root, backupRoot: config.workspaces.root}, serviceLog(log, service, many));
+    folders.set(service.id, ws);
+  }
+  return folders;
 }
 
 /** Listens; SIGTERM/SIGINT (systemd stop) and POST /control/drain drain the runs and exit. */
 export async function serve({config, log}) {
   const {loaded, problems} = await loadEngines(config, log);
-  const workspaces = await createWorkspaces(config.workspaces, log);
+  const workspaces = await createServiceWorkspaces(config, log);
   const sandbox = await startSandbox(config.sandbox, {log});
   // A browser that does not start does not stop the service: the tool refuses with the reason, /health/ready shows it.
   let browserState = null;
@@ -247,12 +305,13 @@ export async function serve({config, log}) {
     else log.error("images.unavailable", {provider: images.provider.id, problem: images.state.problem});
   }
   const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox, browserState, images});
-  // Storage: the disk check and the executor's own cleanup timer (no external cron).
-  await workspaces?.storage.start();
+  // Storage: the disk check and the executor's own cleanup timer (no external cron), for every service's folders.
+  for (const ws of workspaces.values()) await ws.storage.start();
   const server = http.createServer(executor.handler);
   server.requestTimeout = 30000;
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(config.listen.port, config.listen.host, resolve); });
-  log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()], workspaces: !!workspaces,
+  log.info("executor.listening", {host: config.listen.host, port: config.listen.port, engines: [...loaded.keys()], workspaces: workspaces.size > 0,
+    services: config.services.map(s => s.id),
     unavailable: Object.keys(problems).length ? Object.keys(problems) : undefined});
   // HTTPS for the CRM on another machine: the same handler, so listen.allowFrom sees the CRM's real address and the
   // local-only /control/* points stay local (a TLS proxy in front would make every caller 127.0.0.1).
@@ -282,7 +341,7 @@ export async function serve({config, log}) {
     stopping = true;
     log.info("executor.stopping", {signal});
     await executor.drain();
-    workspaces?.storage.stop();
+    for (const ws of workspaces.values()) ws.storage.stop();
     server.close();
     tlsServer?.close();
     log.info("executor.stopped", {});

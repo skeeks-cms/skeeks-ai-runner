@@ -18,7 +18,7 @@ export class Stop extends Error {
 const ACCEPTS_NOTES = {acceptsNotes: true};
 
 export class Run {
-  constructor({delivery, token, config, log}) {
+  constructor({delivery, token, config, log, service = config.service}) {
     this.id = delivery.run;
     this.chat = delivery.chat;
     this.lease = delivery.lease;
@@ -27,7 +27,9 @@ export class Run {
     this.token = token;
     this.config = config;
     this.log = log;
-    this.bridgeKey = config.service.bridgeKey;
+    // The service that delivered the run: every bridge call goes back to it, with its key only.
+    this.service = service;
+    this.bridgeKey = service.bridgeKey;
     this.target = {kind: delivery.target.kind, origin: new URL(delivery.target.url).origin};
     this.target.rest = this.target.origin + "/cms/rest-api";
     this.acceptedAt = Date.now();
@@ -106,7 +108,7 @@ export class Run {
     this.lastSent = Date.now();
     let response;
     try {
-      response = await fetch(this.config.service.url + "/ai-chat-store/index", {
+      response = await fetch(this.service.url + "/ai-chat-store/index", {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
         headers: {authorization: "Bearer " + this.token, "content-type": "application/json", "x-skeeks-ai-bridge": this.bridgeKey},
         body: JSON.stringify({op, id: this.chat, run: this.id, lease: this.lease, ...fields}),

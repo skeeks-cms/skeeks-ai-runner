@@ -62,6 +62,23 @@ for (const [path, text] of [["codex/sessions/2026/12/20/rollout-1.jsonl", "се�
   writeFileSync(join(engineDir, ...path.split("/")), text);
 }
 
+// A second service (README «Несколько сервисов»): its folders in services/stand, the same project number 6.
+const STAND = join(ROOT, "services", "stand");
+const standRepo = join(STAND, "projects", "6", "repo.git"), standCurrent = join(STAND, "projects", "6", "current");
+mkdirSync(standCurrent, {recursive: true});
+git(["init", "-q", "--bare", standRepo]);
+writeFileSync(join(standCurrent, "index.html"), "<h1>Стенд</h1>");
+git(["--git-dir=" + standRepo, "--work-tree=" + standCurrent, "add", "-A"], standCurrent);
+git(["--git-dir=" + standRepo, "--work-tree=" + standCurrent, "commit", "-q", "-m", "stand"], standCurrent);
+mkdirSync(join(STAND, "projects", "6", "chats", "7", "work"), {recursive: true});
+writeFileSync(join(STAND, "projects", "6", "chats", "7", "work", "draft.txt"), "черновик стенда");
+mkdirSync(join(STAND, "projects", "6", "tmp"), {recursive: true});
+writeFileSync(join(STAND, "projects", "6", "tmp", "upload-1"), "временный");
+mkdirSync(join(STAND, "store", "6", sha.slice(0, 2)), {recursive: true});
+writeFileSync(join(STAND, "store", "6", sha.slice(0, 2), sha), "вложение");
+mkdirSync(join(STAND, ".executor"), {recursive: true});
+writeFileSync(join(STAND, ".executor", "gitconfig"), "");
+
 const passwordFile = join(dir, "restic.password"), envFile = join(dir, "restic.env"), keyFile = join(dir, "bridge.key");
 writeFileSync(passwordFile, PASSWORD + "\n");
 writeFileSync(envFile, "# ключи хранилища\nAWS_ACCESS_KEY_ID=AKTEST\nAWS_SECRET_ACCESS_KEY=" + SECRET + "\n");
@@ -130,6 +147,9 @@ try {
   ok(!inSnap("projects", "6", "current") && !inSnap("projects", "6", "tmp") && !inSnap("store", "6", sha.slice(0, 2), sha + ".tmp-abc") && !inSnap(".executor"),
     "a snapshot leaves out current/ (it comes from repo.git), temporary files and the executor's own folder");
   ok(!inSnap("projects", "6", "chats", "7", "work", ".venv"), "a snapshot leaves out the draft's Python environment (.venv)");
+  ok(inSnap("services", "stand", "projects", "6", "repo.git", "HEAD") && inSnap("services", "stand", "projects", "6", "chats", "7", "work", "draft.txt") && inSnap("services", "stand", "store", "6", sha.slice(0, 2), sha)
+    && !inSnap("services", "stand", "projects", "6", "current") && !inSnap("services", "stand", "projects", "6", "tmp") && !inSnap("services", "stand", ".executor"),
+    "another service's folders (services/stand) are in the same snapshot by the same rules: repositories, drafts, the store — without current/, tmp and .executor");
   ok(inSnap("projects", "6", "chats", "7", "engine", "codex", "sessions", "2026", "12", "20", "rollout-1.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "codex", "state_5.sqlite")
     && inSnap("projects", "6", "chats", "7", "engine", "claude", "projects", "-work", "s.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "opencode", "data", "opencode", "opencode.db"),
     "a snapshot holds the engines' sessions: without them a chat does not continue");
@@ -152,8 +172,8 @@ try {
   ok(second.status === 0 && !JSON.parse(second.stdout.trim().split("\n").pop().replace(/^Копия сделана: /, "")).created, "a second backup uses the existing repository");
   const verify = run("backup-check", {}, ["--restore-test"]);
   const verdict = JSON.parse(verify.stdout.trim().split("\n").pop().replace(/^Копия в порядке: /, ""));
-  ok(verify.status === 0 && verdict.ok && verdict.checked === "5%" && verdict.restored.length === 1 && verdict.restored[0].project === 6 && verdict.restored[0].fsck === true,
-    "backup-check --restore-test: the repository checked, every repo.git of the last snapshot restored and git fsck passed");
+  ok(verify.status === 0 && verdict.ok && verdict.checked === "5%" && verdict.restored.length === 2 && verdict.restored[0].project === 6 && verdict.restored[1].project === "stand/6" && verdict.restored.every(r => r.fsck === true),
+    "backup-check --restore-test: the repository checked, every repo.git of the last snapshot (another service's too, «stand/6») restored and git fsck passed");
   const checkedLine = verify.stdout.split("\n").map(l => { try { return JSON.parse(l); } catch { return null; } }).find(l => l?.event === "backup.checked");
   ok(checkedLine && checkedLine.snapshotTime === verdict.snapshotTime && verdict.snapshotTime && verdict.time === undefined && Math.abs(Date.parse(checkedLine.time) - Date.now()) < 120000,
     "backup.checked: the snapshot's time is snapshotTime, the journal line keeps its own time");

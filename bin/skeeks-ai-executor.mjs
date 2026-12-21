@@ -57,7 +57,15 @@ async function check() {
   const config = loadConfig(path);
   const out = line => process.stdout.write(line + "\n");
   out("Настройки: " + path + " — в порядке.");
-  out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервис: " + config.service.url + "; ключ связи: прочитан.");
+  if (config.services.length === 1) out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервис: " + config.service.url + "; ключ связи: прочитан.");
+  else {
+    // Several services (README «Несколько сервисов»): each with its CRM, its share of the runs and its folders; keys are never printed.
+    out("Адрес службы: " + config.listen.host + ":" + config.listen.port + "; сервисов: " + config.services.length + ", у каждого свой ключ связи (прочитаны).");
+    for (const s of config.services) {
+      out("Сервис «" + s.id + "»: " + s.url + "; цели " + s.allowedTargets.join(", ") + "; поручений до " + s.maxConcurrent +
+        (s.root ? "; папки " + s.root : ""));
+    }
+  }
   if (config.listen.allowFrom.length) out("Допущенные адреса: " + config.listen.allowFrom.join(", ") + " (и сама машина).");
   if (config.listen.tls) {
     const t = config.listen.tls, c = t.certificate;
@@ -133,11 +141,14 @@ async function check() {
     const tools = await probeTools(await createSandbox(config.sandbox));
     out("Средства движков в среде: " + (tools.skipped ? tools.text : tools.ok ? "есть — " + tools.text : "не все — " + tools.text));
   }
-  try {
-    const response = await fetch(config.service.url + "/", {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000)});
-    out("Сервис: отвечает (HTTP " + response.status + ")");
-  } catch {
-    out("Сервис: не отвечает по " + config.service.url);
+  for (const s of config.services) {
+    const name = config.services.length === 1 ? "Сервис" : "Сервис «" + s.id + "»";
+    try {
+      const response = await fetch(s.url + "/", {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000)});
+      out(name + ": отвечает (HTTP " + response.status + ")");
+    } catch {
+      out(name + ": не отвечает по " + s.url);
+    }
   }
   out(available ? "Готов: движков " + available + " из " + Object.keys(config.engines).length + "." : "Нет ни одного доступного движка.");
   if (sandbox.problems.length) out("Служба не запустится: среда запуска не работает.");

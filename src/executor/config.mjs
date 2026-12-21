@@ -1,7 +1,7 @@
 import {readFileSync, statSync} from "node:fs";
 import {X509Certificate, createPrivateKey} from "node:crypto";
 import {homedir} from "node:os";
-import {isAbsolute, resolve, dirname} from "node:path";
+import {isAbsolute, resolve, dirname, join} from "node:path";
 import {normalizeWorkspaces} from "./workspace/store.mjs";
 import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
 import {normalizeBackup} from "./backup.mjs";
@@ -197,11 +197,67 @@ function folderEngine(id, raw, config, base, problems) {
   return engine;
 }
 
+/**
+ * The services SkeekS AI this executor works for (README «Несколько сервисов»): `service` (one, the old form; its name
+ * is «main» unless given) and/or `services: [{id, url, bridgeKeyFile, allowedTargets, maxConcurrent}]`. Where a
+ * service's folders are depends on its name only, never on the order: «main» — workspaces.root, as they always were;
+ * any other — <root>/services/<id>. A request is the service's whose bridge key it carries, so two services never share
+ * a key, a key file or a target.
+ */
+const SERVICE_ID = /^[a-z][a-z0-9-]{0,23}$/;
+
+function normalizeServices(raw, config, base, problems) {
+  const items = [];
+  if (raw.service !== undefined) items.push({raw: raw.service, label: "service"});
+  if (raw.services !== undefined) {
+    if (!Array.isArray(raw.services)) problems.push("services — список сервисов [{id, url, bridgeKeyFile, allowedTargets, maxConcurrent}]");
+    else raw.services.forEach((item, index) => items.push({raw: item, label: "services[" + index + "]"}));
+  }
+  // Nothing at all: the old messages, every missing field named.
+  if (!items.length) items.push({raw: {}, label: "service"});
+  const services = [];
+  for (const {raw: s, label} of items) {
+    if (!s || typeof s !== "object" || Array.isArray(s)) { problems.push(label + " — объект {id, url, bridgeKeyFile, allowedTargets}"); continue; }
+    const id = s.id === undefined && label === "service" ? "main" : String(s.id ?? "");
+    if (!SERVICE_ID.test(id)) problems.push(label + ".id — имя сервиса: строчные латинские буквы, цифры и дефис, с буквы (например, stand; «main» — папки в самом workspaces.root)");
+    const main = id === "main";
+    const service = {id, main, url: "", origin: "", bridgeKeyFile: expand(s.bridgeKeyFile, base), allowedTargets: [],
+      maxConcurrent: int(s.maxConcurrent, config.runs.maxConcurrent, 1, config.runs.maxConcurrent, label + ".maxConcurrent (не больше runs.maxConcurrent)", problems),
+      // «main» (the old single service) keeps the folders where they always were: nothing to move on the machine.
+      root: !config.workspaces ? null : main ? config.workspaces.root : join(config.workspaces.root, "services", id)};
+    try {
+      const url = new URL(s.url);
+      if (!["http:", "https:"].includes(url.protocol)) throw Error();
+      service.url = service.origin = url.origin;
+    } catch {
+      problems.push(label + ".url — адрес CRM (сервиса SkeekS AI), например https://skeeks.com");
+    }
+    for (const target of [s.url, ...(Array.isArray(s.allowedTargets) ? s.allowedTargets : [])]) {
+      try { const origin = new URL(target).origin; if (!service.allowedTargets.includes(origin)) service.allowedTargets.push(origin); } catch {}
+    }
+    if (s.allowedTargets !== undefined && !Array.isArray(s.allowedTargets)) problems.push(label + ".allowedTargets — список адресов");
+    if (!service.bridgeKeyFile) problems.push(label + ".bridgeKeyFile — путь к файлу ключа связи с сервисом");
+    else service.bridgeKey = secretFile(service.bridgeKeyFile, label + ".bridgeKeyFile", problems);
+    services.push(service);
+  }
+  // A request is told apart by its key: the same key (or file, or target) for two services would mix them up.
+  for (const [i, a] of services.entries()) {
+    for (const b of services.slice(i + 1)) {
+      const pair = "сервисы «" + a.id + "» и «" + b.id + "»";
+      if (a.id === b.id) problems.push(pair + ": одно имя — у каждого сервиса своё (id)");
+      if (a.bridgeKeyFile && a.bridgeKeyFile === b.bridgeKeyFile) problems.push(pair + ": один файл ключа связи " + a.bridgeKeyFile + " — у каждого сервиса свой ключ");
+      else if (a.bridgeKey && a.bridgeKey === b.bridgeKey) problems.push(pair + ": одинаковый ключ связи в файлах " + a.bridgeKeyFile + " и " + b.bridgeKeyFile + " — у каждого сервиса свой ключ");
+      const shared = a.allowedTargets.filter(t => b.allowedTargets.includes(t));
+      if (shared.length) problems.push(pair + ": общая цель поручений " + shared.join(", ") + " — у каждой CRM свой сервис");
+    }
+  }
+  return services;
+}
+
 export function normalize(raw, base = process.cwd()) {
   const problems = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ConfigError(["файл настроек должен содержать объект JSON"]);
   const listen = raw.listen ?? {};
-  const service = raw.service ?? {};
   const runs = raw.runs ?? {};
   const config = {
     listen: {
@@ -212,7 +268,6 @@ export function normalize(raw, base = process.cwd()) {
       // A second listener over HTTPS for the CRM on another machine (README «Связь с боевой CRM»); null — none.
       tls: null,
     },
-    service: {url: "", origin: "", bridgeKeyFile: expand(service.bridgeKeyFile, base), allowedTargets: []},
     runs: {
       maxConcurrent: int(runs.maxConcurrent, 2, 1, 64, "runs.maxConcurrent", problems),
       heartbeatSeconds: int(runs.heartbeatSeconds, 20, 1, 300, "runs.heartbeatSeconds", problems),
@@ -245,20 +300,9 @@ export function normalize(raw, base = process.cwd()) {
   if (config.runs.heartbeatSeconds * 2 > config.runs.contactTimeoutSeconds) {
     problems.push("runs.contactTimeoutSeconds должен быть не меньше двух runs.heartbeatSeconds");
   }
-  try {
-    const url = new URL(service.url);
-    if (!["http:", "https:"].includes(url.protocol)) throw Error();
-    config.service.url = url.origin;
-    config.service.origin = url.origin;
-  } catch {
-    problems.push("service.url — адрес CRM (сервиса SkeekS AI), например https://skeeks.com");
-  }
-  for (const target of [service.url, ...(Array.isArray(service.allowedTargets) ? service.allowedTargets : [])]) {
-    try { config.service.allowedTargets.push(new URL(target).origin); } catch {}
-  }
-  if (service.allowedTargets !== undefined && !Array.isArray(service.allowedTargets)) problems.push("service.allowedTargets — список адресов");
-  if (!config.service.bridgeKeyFile) problems.push("service.bridgeKeyFile — путь к файлу ключа связи с сервисом");
-  else config.service.bridgeKey = secretFile(config.service.bridgeKeyFile, "service.bridgeKeyFile", problems);
+  config.services = normalizeServices(raw, config, base, problems);
+  // The main service under its old name (the first one when none is «main»): the settings of one service keep working unchanged.
+  config.service = config.services.find(s => s.main) ?? config.services[0] ?? {url: "", origin: "", bridgeKeyFile: "", allowedTargets: []};
 
   const engines = raw.engines ?? {};
   for (const [id, value] of Object.entries(engines)) {

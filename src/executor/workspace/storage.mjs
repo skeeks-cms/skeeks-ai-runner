@@ -220,7 +220,8 @@ export class Storage {
 
   /** The last backup the command `backup` made (backup.mjs): {at, snapshot, ok} or null. */
   async backupState() {
-    try { return JSON.parse(await fs.readFile(join(this.root, ".executor", "backup.json"), "utf8")); } catch { return null; }
+    // One backup covers the whole root, the folders of every service with it (backupRoot — README «Несколько сервисов»).
+    try { return JSON.parse(await fs.readFile(join(this.ws.config.backupRoot ?? this.root, ".executor", "backup.json"), "utf8")); } catch { return null; }
   }
 
   // ---------- when a draft was used ----------

@@ -104,8 +104,15 @@ function statelessTurn(s, turn, request, steps) {
     ...(turn !== request ? {protocol: turn.protocol} : {})};
 }
 
+/**
+ * The engine's binding of a chat (its working folder of a step engine): unchanged for «main» (the old single service), with
+ * the service's name for any other — a chat of a stand with a copy of the database never meets another one's engine folder.
+ */
+export const chatBinding = (run, chat) =>
+  createHash("sha256").update((run.service && !run.service.main ? run.service.id + "|" : "") + run.target.rest + "|" + chat).digest("hex");
+
 async function chatTurn(s, turn, image, request = turn, steps = []) {
-  const binding = createHash("sha256").update(s.run.target.rest + "|" + s.chatId).digest("hex");
+  const binding = chatBinding(s.run, s.chatId);
   const stateless = s.engine.stateless === true;
   if (stateless) turn = statelessTurn(s, turn, request, steps);
   const result = await s.run.step(signal => runEngineStep(s.engine, {

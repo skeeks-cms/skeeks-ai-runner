@@ -43,7 +43,8 @@ host = config.get("listen", {}).get("host", "127.0.0.1")
 host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
 port = int(config.get("listen", {}).get("port", 18764))
 drain = int(config.get("runs", {}).get("drainSeconds", 90))
-key_file = os.path.expanduser(config["service"]["bridgeKeyFile"])
+# Any service's key opens /control/drain (it is local-only anyway): the old «service» or the first of «services».
+key_file = os.path.expanduser((config.get("service") or (config.get("services") or [{}])[0])["bridgeKeyFile"])
 if not os.path.isabs(key_file):
     key_file = os.path.join(os.path.dirname(os.path.abspath(args.config)), key_file)
 base = f"http://{host}:{port}"
