@@ -275,6 +275,8 @@ export function normalize(raw, base = process.cwd()) {
       maxSteps: int(runs.maxSteps, 24, 1, 200, "runs.maxSteps", problems),
       stepTimeoutSeconds: int(runs.stepTimeoutSeconds, 600, 1, 3600, "runs.stepTimeoutSeconds", problems),
       drainSeconds: int(runs.drainSeconds, 90, 0, 3600, "runs.drainSeconds", problems),
+      // Pauses before the repeats of an answer the service did not take (agentFinish): the run is never done again for it.
+      finishRetrySeconds: finishRetries(runs.finishRetrySeconds, problems),
     },
     engines: {},
     browser: {enabled: raw.browser?.enabled !== false, playwright: raw.browser?.playwright ? expand(raw.browser.playwright, base) : "playwright",
@@ -335,4 +337,14 @@ export function normalize(raw, base = process.cwd()) {
   for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) problems.push("engines — два движка с одним именем профиля «" + id + "»");
   if (problems.length) throw new ConfigError(problems);
   return config;
+}
+
+/** runs.finishRetrySeconds: up to 10 pauses of 0–600 s (default 5, 15, 30, 60 — under the default contact limit of 120 s). */
+function finishRetries(value, problems) {
+  if (value === undefined) return [5, 15, 30, 60];
+  if (!Array.isArray(value) || value.length > 10 || !value.every(v => typeof v === "number" && v >= 0 && v <= 600)) {
+    problems.push("runs.finishRetrySeconds — список до 10 пауз от 0 до 600 с");
+    return [5, 15, 30, 60];
+  }
+  return value;
 }

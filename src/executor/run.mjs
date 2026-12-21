@@ -227,11 +227,40 @@ export class Run {
     return data;
   }
 
+  /**
+   * The answer is handed over until the service takes it; the engine's work is never repeated for a lost answer.
+   * The service's failure (no answer, 5xx) and its explicit refusal (`{accepted: false}` — it could not save the answer)
+   * are retried after the pauses of runs.finishRetrySeconds; `{done: true}` and 401/403/404 end it. An answer never
+   * taken — or a link lost while retrying — marks the run `answerRejected`: `GET /runs/{run}` says
+   * `answer: "rejected"` and the service closes the run with that reason instead of delivering it again.
+   */
   async finish(fields) {
     await this.events;
-    const answer = await this.bridge("agentFinish", fields);
-    this.state = "finished";
-    return answer;
+    const pauses = this.config.runs.finishRetrySeconds ?? [];
+    for (let attempt = 0; ; attempt++) {
+      let answer = null, failure = null;
+      try {
+        answer = await this.bridge("agentFinish", fields);
+      } catch (error) {
+        if (error instanceof Stop) {
+          if (error.reason === "lost") this.answerRejected = true;
+          throw error;
+        }
+        failure = error;
+      }
+      if (answer && answer.accepted !== false) {
+        this.state = "finished";
+        return answer;
+      }
+      const reason = failure ? (failure.status ? "HTTP " + failure.status : "нет связи") : "не сохранён сервисом";
+      if (attempt >= pauses.length) {
+        this.answerRejected = true;
+        this.log.warn("run.finish.rejected", {run: this.id, chat: this.chat, attempts: attempt + 1, reason});
+        throw new Stop("answer-rejected", "Сервис SkeekS AI не принял итог поручения: " + reason);
+      }
+      this.log.warn("run.finish.retry", {run: this.id, chat: this.chat, attempt: attempt + 1, reason, pauseSeconds: pauses[attempt]});
+      await new Promise(resolve => setTimeout(resolve, pauses[attempt] * 1000));
+    }
   }
 
   /** Graceful stop of the executor: the service redelivers the run, which continues from the checkpoint. */

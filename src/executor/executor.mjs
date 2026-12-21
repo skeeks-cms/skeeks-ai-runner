@@ -116,7 +116,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   };
 
   function remember(run, state) {
-    recent.set(key(run.service, run.id), {state, lease: run.lease, finishedAt: Date.now()});
+    recent.set(key(run.service, run.id), {state, lease: run.lease, finishedAt: Date.now(), answerRejected: run.answerRejected === true});
     for (const [id, item] of recent) if (Date.now() - item.finishedAt > 3600000) recent.delete(id);
   }
 
@@ -171,7 +171,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     if (run) return {run: id, state: run.state === "accepted" ? "accepted" : "running", lease: run.lease,
       contactAgeSeconds: Math.round(run.contactAge() / 1000), stop: run.stopReason};
     const item = recent.get(key(service, id));
-    if (item) return {run: id, state: item.state === "released" ? "released" : "finished", lease: item.lease};
+    // answer: "rejected" — the engine's work is done, its answer was never taken: the service closes the run, never redelivers it.
+    if (item) return {run: id, state: item.state === "released" ? "released" : "finished", lease: item.lease, ...(item.answerRejected ? {answer: "rejected"} : {})};
     return {run: id, state: "unknown"};
   }
 

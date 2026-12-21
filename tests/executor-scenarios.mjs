@@ -85,6 +85,10 @@ const fake = http.createServer(async (req, res) => {
         r.lease = null;
         return send(200, {released: true});
       case "agentFinish":
+        r.finishCalls = (r.finishCalls || 0) + 1;
+        // The CRM could not save the answer: a server error, or the service's explicit refusal.
+        if (r.finishFail > 0) { r.finishFail--; return send(500, {}); }
+        if (r.finishRefuse > 0) { r.finishRefuse--; return send(200, {accepted: false, retry: true}); }
         r.finish = data;
         r.status = data.canceled ? "canceled" : data.failed ? "failed" : "succeeded";
         return send(200, {done: true});
@@ -124,7 +128,7 @@ try { chmodSync(keyFile, 0o600); } catch {}
 const config = {
   listen: {host: "127.0.0.1", port: PORT},
   service: {url: SERVICE, bridgeKeyFile: keyFile},
-  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3},
+  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3, finishRetrySeconds: [0.3, 0.3]},
   engines: {test: {enabled: true}},
   browser: {enabled: false},
   log: {level: "debug"},
@@ -397,12 +401,37 @@ try {
   await finished(r16);
   ok(service.writes === 2 && r16.status === "succeeded" && /действие выполнено/.test(r16.finish.text), "a confirmed write runs once and the run continues with its outcome");
 
+  // --- an answer the service did not take is handed over again, the engine never runs again for it ---
+  const statusOf = async id => (await fetch(EXEC + "/runs/" + id, {headers: {"x-skeeks-ai-bridge": KEY}})).json();
+  const r17 = record(17, "Ответ #steps=1", {finishFail: 1, finishRefuse: 1});
+  await deliver(r17);
+  await finished(r17);
+  ok(r17.status === "succeeded" && r17.finishCalls === 3 && r17.starts === 1 && /шагов 1/.test(r17.finish.text),
+    "answer refused (500, then «not saved»): handed over again, taken at the third call; one agentStart, the engine ran once");
+  await waitFor(async () => (await statusOf(17)).state === "finished", 3000, "run 17 finished");
+  const s17 = await statusOf(17);
+  const retries = journal.filter(l => l.includes('"run.finish.retry"') && l.includes('"run":17'));
+  ok(s17.answer === undefined && retries.length === 2 && !journal.some(l => l.includes('"run.failed"') && l.includes('"run":17')),
+    "taken answer: the run is finished, two retries in the journal, no run.failed");
+  const r18 = record(18, "Ответ #steps=1", {finishFail: 99});
+  await deliver(r18);
+  await waitFor(async () => (await statusOf(18)).state === "finished", 6000, "run 18 gives up its answer");
+  const s18 = await statusOf(18);
+  ok(s18.answer === "rejected" && s18.lease === r18.lease && r18.finishCalls === 3 && r18.starts === 1 && r18.status === "running",
+    "answer never taken: 3 calls (runs.finishRetrySeconds), GET /runs says answer «rejected» — the service closes, not redelivers");
+  ok(journal.some(l => l.includes('"run.finish.rejected"') && l.includes('"run":18')) && !journal.some(l => l.includes('"run.failed"') && l.includes('"run":18')),
+    "journal: run.finish.rejected instead of run.failed");
+  const badRetryFile = join(dir, "bad-retry.json");
+  writeFileSync(badRetryFile, JSON.stringify({...config, runs: {...config.runs, finishRetrySeconds: [1, -1]}}));
+  const badRetry = spawnSync(process.execPath, [BIN, "check", "--config", badRetryFile], {encoding: "utf8"});
+  ok(badRetry.status === 78 && /finishRetrySeconds/.test(badRetry.stderr), "check: a wrong runs.finishRetrySeconds is named");
+
   // --- journal ---
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("#steps") || l.includes("Тестовый ответ"));
   ok(journal.length > 10 && leaks.length === 0 && journal.every(l => l.startsWith("{") && JSON.parse(l).level), "journal: JSON lines with a level, no keys, tokens or message texts");
 
   executor.kill("SIGKILL");
-  console.log("OK: " + checks + " checks — settings check, health, immediate acceptance, events, repeat, stop during a step, engine refusal, hanging engine, deadline, busy, lost contact, fencing, crash and graceful restart, single confirmed write, journal.");
+  console.log("OK: " + checks + " checks — settings check, health, immediate acceptance, events, repeat, stop during a step, engine refusal, hanging engine, deadline, busy, lost contact, fencing, crash and graceful restart, single confirmed write, an answer the service did not take, journal.");
 } catch (error) {
   console.log(error.message);
   console.log("--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));
