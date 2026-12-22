@@ -5,7 +5,7 @@ import {dirname, join} from "node:path";
 import {Stop} from "./run.mjs";
 import {createMcpServer} from "./mcp.mjs";
 import {runTools} from "./tools.mjs";
-import {PROJECT_NOTE, knowledge} from "./agent.mjs";
+import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
@@ -87,7 +87,8 @@ function instructions(ctx, s, {currentUser, site, skills, policy, outcome, messa
   lines.push("", "## Данные поручения", "- Сегодня: " + new Intl.DateTimeFormat("sv-SE", {timeZone: "Europe/Moscow"}).format(new Date()));
   if (currentUser) lines.push("- Сотрудник: " + JSON.stringify(currentUser).slice(0, 1500));
   if (s.project) lines.push("- Проект SkeekS AI (" + PROJECT_NOTE + "): " + JSON.stringify(s.project));
-  if (s.company) lines.push("- Компания чата в CRM: " + s.company);
+  if (s.about) lines.push("- Запись CRM этого чата (" + RECORD_NOTE + "): " + JSON.stringify(s.about));
+  else if (s.company) lines.push("- Компания чата в CRM: " + s.company);
   if (s.files?.length) lines.push("- Вложения чата (файлы сотрудника — в папке .attachments черновика, только для чтения; их не переносят в проект; ещё их можно прочитать через attachment_read): "
     + JSON.stringify(s.files.map(f => ({id: f.id, name: f.name, ...(f.path ? {path: f.path} : {})}))).slice(0, 2000));
   if (policy) lines.push("", "## Продолжение", policy);

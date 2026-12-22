@@ -14,6 +14,7 @@
  *   #envdump=PATH       write the names and values of the whole environment to PATH of the draft
  *   #sleep=S            wait S seconds                                   #hang     wait forever
  *   #steps=N            N tool events one after another
+ *   #promptdump=PATH    write the whole prompt of the executor to PATH of the draft
  *   #prompthas=TEXT     show «промт:TEXT=да|нет»: whether the executor's prompt holds TEXT
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
  *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
@@ -118,6 +119,7 @@ for (let index = start; index < directives.length; index++) {
       shown.push("mcp:" + head + "=" + text);
       break;
     }
+    case "promptdump": writeFileSync(inside(arg), String(input.prompt ?? "")); shown.push("промт записан"); break;
     case "prompthas": shown.push("промт:" + arg + "=" + (String(input.prompt ?? "").includes(arg) ? "да" : "нет")); break;
     case "mcplist": {
       if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }

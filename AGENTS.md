@@ -38,7 +38,7 @@
 node tests/executor-scenarios.mjs     # 44 (47 на Linux): служба, договор с сервисом, браузер с подставным Playwright
 node tests/workspace-scenarios.mjs    # 134: рабочие папки, Git, хранение, жизненный цикл
 node tests/sandbox-scenarios.mjs      # 18 на любой системе; 79 на Linux — закрытая среда
-node tests/folder-scenarios.mjs       # 79 без изоляции; 82 на Linux — движок в папке в закрытой среде, подставные Codex и OpenCode
+node tests/folder-scenarios.mjs       # 99 без изоляции; на Linux больше — движок в папке в закрытой среде, подставные Codex и OpenCode
 node tests/image-scenarios.mjs        # 38 без изоляции; 39 на Linux — генератор картинок с подставным Codex
 node tests/backup-scenarios.mjs       # 27 (28 на Linux): резервные копии с подставной программой restic, права файлов секретов
 node tests/services-scenarios.mjs     # 42: несколько сервисов — одинаковые номера у боевого и стенда, изоляция по ключу
