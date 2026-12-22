@@ -101,6 +101,8 @@ export async function fakeSites({port = 0, host = "127.0.0.1", secret = randomBy
     if (!site) return html(404, "нет такого сайта");
     if (url.pathname.startsWith("/cms/rest-api")) return rest(site, req, res, url.pathname.slice("/cms/rest-api".length), body, "http://" + req.headers.host);
     site.requests.push({method: req.method, path: url.pathname, headers: req.headers});
+    // A site with a domain of its own: visitors of the technical address are sent there, the executor's browser is not.
+    if (url.pathname === "/own") return req.headers["x-skeeks-site-preview"] ? html(200, "<!doctype html><html lang=\"ru\"><body><h1>Страница здесь</h1></body></html>") : html(301, "", {location: "https://" + site.code + ".example/own"});
     if (url.pathname === "/moved") return html(302, "", {location: "http://127.0.0.1:1/inside"});
     if (url.pathname === "/logo.png") { res.writeHead(200, {"content-type": "image/png"}); return res.end(PNG); }
     if (site.files.has(url.pathname)) { res.writeHead(200, {"content-type": "image/png"}); return res.end(site.files.get(url.pathname)); }

@@ -21,7 +21,8 @@ export async function previewSite(s, {site_path: path, ...args}) {
   const url = new URL(path, target.origin);
   if (url.origin !== target.origin) throw new Error("Открыть можно только страницу сайта проекта.");
   s.run.ensureContact();
-  const response = await siteFetch(url, {timeoutMs: 30000, maxBytes: 5 * 1048576, stand});
+  // A site with a domain of its own sends visitors of the technical address there; the header asks for the page here.
+  const response = await siteFetch(url, {timeoutMs: 30000, maxBytes: 5 * 1048576, stand, headers: {"x-skeeks-site-preview": "1"}});
   if (!response.ok) throw new Error("Страница «" + path + "» не открылась (HTTP " + response.status + ").");
   if (!/^text\/html\b/i.test(response.headers.get("content-type"))) throw new Error("По адресу «" + path + "» не страница, а файл.");
   s.run.event("Открываю страницу сайта «" + path + "» в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");

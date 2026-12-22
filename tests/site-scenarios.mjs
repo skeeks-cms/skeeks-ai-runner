@@ -289,6 +289,8 @@ try {
       + call("browser_check", {viewport: "phone", site_path: "/logo.png"}) + " " + call("browser_check", {viewport: "phone", site_path: "/", tree_id: 1}));
     ok(/"textFound":true/.test(look.finish.text) && look.finish.attachments.some(a => /^preview-8\d{8}-phone\.jpg$/.test(a.name) && a.size > 1000), "a page of the site in a real browser, a screenshot with the answer");
     ok(/перенаправляет на другой адрес/.test(look.finish.text) && /site_path — путь страницы/.test(look.finish.text) && /не страница, а файл/.test(look.finish.text) && /Укажи одно/.test(look.finish.text), "a redirect, another address, a file, two pages at once — refused");
+    const own = await go(call("browser_check", {viewport: "phone", site_path: "/own", expected_text: "здесь"}));
+    ok(rosa.requests.some(q => q.path === "/own") && /"textFound":true/.test(own.finish.text), "a site that sends visitors to its own domain shows the page here to the executor");
     ok(rosa.requests.some(q => q.path === "/logo.png") && rosa.requests.filter(q => !q.path.startsWith("/tools")).every(q => !q.headers.authorization), "pages and their pictures are asked for without the key");
   } else console.log("SKIP — pages in a browser: no --playwright");
 
