@@ -414,9 +414,21 @@ try {
     ok(r52.finishes.length === 3 && r52.finishes.every(f => f.usage?.images === 1) && r52.finish.usage.images === 1,
       "an answer the service did not take is handed over again with the same count (3 deliveries, images = 1 in each)");
 
+    // Deterministic points, never the timing of an event: the run's marker (the executor's count) and the test engine's
+    // own state (which directives it has done) are read from the disk before the executor is stopped.
+    const chatDir = chat => join(ROOT, "projects", "6", "chats", String(chat));
+    const marker = chat => { try { return JSON.parse(readFileSync(join(chatDir(chat), "git", "skeeks-ai-run.json"), "utf8")); } catch { return null; } };
+    const agentFile = chat => {
+      const walk = dir => { for (const e of readdirSync(dir, {withFileTypes: true})) { const p = join(dir, e.name); if (e.isFile() && e.name === "session.json") return p; if (e.isDirectory()) { const f = walk(p); if (f) return f; } } return null; };
+      try { return walk(join(chatDir(chat), "engine")); } catch { return null; }
+    };
+    const agentDone = chat => { try { return Math.max(0, ...Object.values(JSON.parse(readFileSync(agentFile(chat), "utf8")).done ?? {})); } catch { return 0; } };
+    const setAgentDone = (chat, n) => { const f = agentFile(chat), st = JSON.parse(readFileSync(f, "utf8")); for (const k of Object.keys(st.done)) st.done[k] = n; writeFileSync(f, JSON.stringify(st)); };
+    const pictured = (chat, done = 1) => waitFor(() => (marker(chat)?.images ?? 0) >= 1 && agentDone(chat) >= done, 15000, "picture of chat " + chat + " counted and done");
+
     const r53 = record(53, picture + " #sleep=6 #fwrite=after.txt:1", {chat: 3053});
     await deliver(r53);
-    await waitFor(() => r53.events.some(e => /^tool: Картинка готова/.test(e)), 15000, "the picture of run 53");
+    await pictured(3053);
     await fetch(EXEC + "/control/drain", {method: "POST", headers: {"x-skeeks-ai-bridge": KEY}});
     await exited(executor);
     await startExecutor();
@@ -425,17 +437,44 @@ try {
     await finished(r53);
     ok(r53.status === "succeeded" && r53.finish.usage?.images === 1 && existsSync(join(draft(3053), "after.txt")), "the continued run reports the picture once (not lost, not twice)");
 
-    const r54 = record(54, picture + " #sleep=3 #fwrite=after.txt:1", {chat: 3054});
-    await deliver(r54);
-    await waitFor(() => r54.events.some(e => /^tool: Картинка готова/.test(e)), 15000, "the picture of run 54");
-    executor.kill("SIGKILL");
-    await exited(executor);
-    await startExecutor();
-    r54.redelivered = true;
-    await deliver(r54);
-    await finished(r54);
-    ok(r54.status === "succeeded" && r54.starts === 2 && r54.finish.usage?.images === 1 && existsSync(join(draft(3054), "after.txt")),
-      "crash after a picture: the redelivered run reports it from the run's marker (no checkpoint), once");
+    // A crash of the executor after the picture (no checkpoint: the redelivered run reads the run's marker). What the engine
+    // does after the crash is set on its own state, so the case does not depend on when the crash came:
+    //   knows    — the engine had recorded the picture as done and goes on: 1;
+    //   again    — the engine had not (a crash right after the generation): it makes the picture again — a second paid
+    //              generation: 2;
+    //   nofile   — counted in the marker, the file never written (a crash between the count and the file): still 1, it is paid;
+    //   unmarked — a crash between the generator's answer and the marker (the one window that loses a picture): 0.
+    const crashCase = async (run, chat, prepare) => {
+      const r = record(run, '#mcp=image_generate:{"prompt":"Кот_FAKE:ok","path":"pics/cat.png"} #sleep=2 #fwrite=after.txt:1', {chat});
+      await deliver(r);
+      await pictured(chat);
+      executor.kill("SIGKILL");
+      await exited(executor);
+      // The engine's program outlives the executor here (no isolation): it is let to finish before its state is set.
+      await waitFor(() => agentDone(chat) === 3, 10000, "engine of chat " + chat + " settled").catch(() => {});
+      await sleep(300);
+      prepare(chat);
+      await startExecutor();
+      r.redelivered = true;
+      await deliver(r);
+      await finished(r);
+      return r;
+    };
+    const knows = await crashCase(54, 3054, chat => setAgentDone(chat, 3));
+    ok(knows.status === "succeeded" && knows.starts === 2 && knows.finish.usage?.images === 1 && marker(3054) === null,
+      "crash after a picture the engine recorded: the redelivered run reports it once, from the run's marker");
+    const again = await crashCase(57, 3057, chat => setAgentDone(chat, 0));
+    ok(again.status === "succeeded" && again.finish.usage?.images === 2 && journal.filter(l => l.includes('"image.generated"') && l.includes('"run":57')).length === 2,
+      "crash before the engine recorded its picture: the picture is made again — two paid generations, images = 2");
+    const nofile = await crashCase(58, 3058, chat => { setAgentDone(chat, 3); rmSync(join(draft(chat), "pics", "cat.png"), {force: true}); });
+    ok(nofile.finish.usage?.images === 1 && !existsSync(join(draft(3058), "pics", "cat.png")), "counted in the marker, the file missing: the paid generation stays counted (1)");
+    const unmarked = await crashCase(59, 3059, chat => {
+      setAgentDone(chat, 3);
+      const m = marker(chat);
+      delete m.images;
+      writeFileSync(join(chatDir(chat), "git", "skeeks-ai-run.json"), JSON.stringify(m));
+    });
+    ok(unmarked.finish.usage?.images === 0, "a crash before the marker's write loses that picture (0) — never counts one it cannot prove");
   }
   ok(!readdirSync(join(ROOT, "projects", "6", "tmp")).some(name => name.startsWith("image-")), "no temporary folder of the generator is left in the project");
 

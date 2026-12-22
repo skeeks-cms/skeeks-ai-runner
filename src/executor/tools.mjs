@@ -198,6 +198,12 @@ export function runTools(s) {
           run.event("Картинка не создана за " + seconds + " с: " + brief(error.message, 300), "tool");
           return refuse(error.message + " Не ищи обходных путей (программы для рисования, сторонние сайты): скажи сотруднику, что картинка не создана и почему.");
         }
+        // The generation is done and paid: counted now, before the file is written — first in the run's marker (it outlives
+        // a crash of the executor: README «Договор с сервисом»), then in the usage. A crash after the marker counts a picture
+        // whose file may be missing (paid all the same); only a crash between the generator's answer and the marker's write
+        // loses one. A refusal above is not a picture and is not counted.
+        try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }
+        if (s.usage) s.usage.images = (Number(s.usage.images) | 0) + 1;
         // The file's name follows its real format; an existing file is never overwritten.
         target = target.replace(/(\.[A-Za-z0-9]{1,5})?$/, "." + EXTENSIONS[made.format]);
         const free = await freeName(s.workspace.draftDir, target);
@@ -207,10 +213,7 @@ export function runTools(s) {
         await writeFile(abs, made.content, {flag: "wx"});
         const tokens = made.usage ? "; токены генератора: " + made.usage.input + " вх. / " + made.usage.output + " вых." : "";
         run.event("Картинка готова за " + made.seconds + " с: " + free + " · " + made.width + "×" + made.height + " · " + human(made.bytes) + tokens, "tool");
-        // A picture made is counted for the service (agentFinish.usage.images; the generator's tokens are not the engine's).
-        // A refusal above is not a picture and is not counted.
-        if (s.usage) { s.usage.tools++; s.usage.images = (Number(s.usage.images) | 0) + 1; }
-        try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }
+        if (s.usage) s.usage.tools++;
         return shrink({path: free, format: made.format, width: made.width, height: made.height, bytes: made.bytes, seconds: made.seconds,
           next: "Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path."});
       },
