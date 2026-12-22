@@ -46,7 +46,7 @@ export async function probeBrowser(options={},timeoutMs=45000){
     await browser?.close().catch(()=>{});
   }
 }
-/** options: {playwright (module name or path), channel} from the executor configuration (browser). */
+/** options: {playwright (module name or path), channel} from the executor configuration (browser); fetch — another way to read styles, pictures and scripts of `origin` (site.mjs). */
 export async function capturePreview({tree_id,viewport,selector,click_button,expected_text},html,origin,pageURL,options={}){
   if(!Number.isSafeInteger(tree_id)||tree_id<1 || !Object.hasOwn(viewports,viewport) ||
     (expected_text!==undefined && (typeof expected_text!=="string" || !expected_text.trim() || expected_text.length>160)) ||
@@ -73,7 +73,7 @@ export async function capturePreview({tree_id,viewport,selector,click_button,exp
       if(url.origin!==origin || req.method()!=="GET" || (!siteScript && (!["stylesheet","font","image"].includes(req.resourceType()) ||
         !/\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)$/i.test(url.pathname))))return route.abort();
       try{
-        const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000)});
+        const response=options.fetch ? await options.fetch(url,{timeoutMs:8000}) : await fetch(url,{redirect:"error",signal:AbortSignal.timeout(8000)});
         if(req.resourceType()==="image")imageResponses.set(url.origin+url.pathname,response.status);
         if(!response.ok){failedAssets++;return await route.abort();}
         return await route.fulfill({body:Buffer.from(await response.arrayBuffer()),contentType:response.headers.get("content-type") || "application/octet-stream"});

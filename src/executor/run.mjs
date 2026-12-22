@@ -1,8 +1,11 @@
 import {masked} from "./mask.mjs";
+import {siteFetch} from "./targets.mjs";
 
 /**
- * One accepted run inside the executor: its lease, token, deadline and the guards around every call.
+ * One accepted run inside the executor: its lease, keys, deadline and the guards around every call.
  *
+ * - Keys: `token` opens the bridge of the service for this run; every target (targets.mjs) has its own, sent to its own address
+ *   only. None of them leaves this class: hide() takes them out of whatever goes to the engine, the service or the journal.
  * - Every bridge call carries {run, lease}; a 403/404 answer or {done:true} means the service closed the
  *   run or gave it to another delivery (a new lease): the run stops at once and writes nothing more.
  * - Contact: any successful bridge call renews it; a heartbeat is sent when nothing else was sent for
@@ -20,7 +23,7 @@ export class Stop extends Error {
 const ACCEPTS_NOTES = {acceptsNotes: true};
 
 /**
- * Why the CRM refused a REST call, in a short line for the employee and the engine: the message and the field errors of
+ * Why the CRM (or a site) refused a REST call, in a short line for the employee and the engine: the message and the field errors of
  * the answer ({success: false, error}, a Yii error {message}, validation [{field, message}] or {errors: {field: [..]}}),
  * nothing else of the body. A body that is not JSON (an HTML error page) gives nothing; known secrets and anything that
  * looks like a token are masked.
@@ -69,8 +72,10 @@ export class Run {
     // The service that delivered the run: every bridge call goes back to it, with its key only.
     this.service = service;
     this.bridgeKey = service.bridgeKey;
-    this.target = {kind: delivery.target.kind, origin: new URL(delivery.target.url).origin};
-    this.target.rest = this.target.origin + "/cms/rest-api";
+    this.targets = Object.fromEntries(delivery.targets.map(({kind, url, key}) => [kind, {kind, key, origin: url, rest: url + "/cms/rest-api"}]));
+    // The CRM with the employee's rights; null — the run works without it.
+    this.target = this.targets.crm ?? null;
+    this.secrets = [token, this.bridgeKey, ...delivery.targets.map(t => t.key)];
     this.acceptedAt = Date.now();
     this.deadlineAt = this.acceptedAt + delivery.timeLimitSeconds * 1000;
     this.lastContact = Date.now();
@@ -81,6 +86,13 @@ export class Run {
     this.state = "accepted";
     this.events = Promise.resolve();
     this.timers = [];
+  }
+
+  /** The text without the keys of this run, whoever put them there (a site may answer with the request it got). */
+  hide(text) {
+    let out = String(text ?? "");
+    for (const secret of this.secrets) if (out.includes(secret)) out = out.split(secret).join("[скрыто]");
+    return out;
   }
 
   /** Starts the heartbeat and the deadline; `onStop` is called once when a stop reason appears. */
@@ -150,7 +162,7 @@ export class Run {
       response = await fetch(this.service.url + "/ai-chat-store/index", {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
         headers: {authorization: "Bearer " + this.token, "content-type": "application/json", "x-skeeks-ai-bridge": this.bridgeKey},
-        body: JSON.stringify({op, id: this.chat, run: this.id, lease: this.lease, ...fields}),
+        body: this.hide(JSON.stringify({op, id: this.chat, run: this.id, lease: this.lease, ...fields})),
       });
     } catch (error) {
       throw Object.assign(new Error("Сервис SkeekS AI недоступен."), {bridgeUnavailable: true, cause: error});
@@ -204,16 +216,22 @@ export class Run {
     }
   }
 
-  /** A REST call to the target with the employee's token of this run. */
-  async api(path, args, headers = {}) {
+  /** A REST call to the CRM with the employee's token of this run. */
+  api(path, args, headers = {}) { return this.call(this.target, path, args, headers); }
+
+  /** A REST call to one of the run's targets, with the key of that target. */
+  async call(target, path, args, headers = {}, timeoutMs = 20000) {
+    if (!target || this.targets[target.kind] !== target) throw new Error("У поручения нет доступа к CRM.");
     this.ensureContact();
-    const url = this.target.rest + path;
-    const response = await fetch(url, {headers: {...headers, authorization: "Bearer " + this.token, "content-type": "application/json"},
-      ...(args === undefined ? {} : {method: "POST", body: JSON.stringify(args)}), redirect: "error", signal: AbortSignal.timeout(20000)});
+    const site = target.kind === "site";
+    const init = {headers: {...headers, authorization: "Bearer " + target.key, "content-type": "application/json"}, ...(args === undefined ? {} : {method: "POST", body: JSON.stringify(args)})};
+    const response = site ? await siteFetch(target.rest + path, {...init, timeoutMs, stand: this.service.sites?.stand === true})
+      : await fetch(target.rest + path, {...init, redirect: "error", signal: AbortSignal.timeout(timeoutMs)});
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      const reason = crmRefusal(body, [this.token, this.bridgeKey]);
-      const error = new Error("CRM отклонила запрос (HTTP " + response.status + ")" + (reason ? ": " + reason : "."));
+      const reason = crmRefusal(body, this.secrets);
+      const error = new Error((site ? "Сайт отклонил запрос (HTTP " : "CRM отклонила запрос (HTTP ") + response.status + ")" + (reason ? ": " + reason : ".") +
+        (site && response.status === 401 ? " Доступ поручения к сайту закончился или отозван." : ""));
       error.status = response.status;
       error.reason = reason;
       if (response.status === 422 && path.startsWith("/tools/cms_tree_resolve")) error.treeMissing = body.includes("cms_tree not found");
@@ -221,8 +239,8 @@ export class Run {
     }
     const data = await response.json();
     if (!data.success) {
-      const reason = crmRefusal(JSON.stringify(data), [this.token, this.bridgeKey]);
-      throw Object.assign(new Error("Операция отклонена CRM" + (reason ? ": " + reason : ".")), {reason});
+      const reason = crmRefusal(JSON.stringify(data), this.secrets);
+      throw Object.assign(new Error((site ? "Сайт отклонил операцию" : "Операция отклонена CRM") + (reason ? ": " + reason : ".")), {reason});
     }
     return data;
   }

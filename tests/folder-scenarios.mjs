@@ -336,8 +336,8 @@ try {
   ok(r1.index?.scope === "draft" && r1.index.changes.some(c => c.path === "site/index.html" && c.op === "add"), "the service got the changed paths (workspaceIndex), no machine path");
   ok(r1.events.includes("tool: Правлю файл site/index.html") && r1.events[0] === "thinking: Обдумываю поручение", "the engine's work is shown as progress events");
   ok(/проект:\.gitignore=\S/.test(r1.finish.text), "the project folder is readable from the engine");
-  ok(["crm_catalog", "crm_schema", "crm_call", "skill_read", "attachment_read", "browser_check", "image_generate", "attach_to_answer", "site_publish", "project_transfer_propose"].every(name => r1.finish.text.includes(name)),
-    "the engine sees the tools of the executor's MCP server");
+  ok(["crm_catalog", "crm_schema", "crm_call", "skill_read", "attachment_read", "browser_check", "image_generate", "attach_to_answer", "project_transfer_propose"].every(name => r1.finish.text.includes(name))
+    && !/site_/.test(r1.finish.text), "the engine sees the tools of the executor's MCP server; no tools of a site for a project without one");
   ok(typeof r1.bound === "string" && r1.bound.length === 36 && r1.finish.usage.calls === 1 && r1.finish.usage.model === "test", "the engine session is bound to the chat; usage reported");
   ok(!existsSync(join(draft(3001), ".git")), "no .git is left in the draft after the run");
 
@@ -365,8 +365,8 @@ try {
     && /mcp:skill_read=Текст навыка/.test(r4.finish.text), "catalog, schema, an unknown operation and a skill through MCP");
   ok(r4.events.includes("tool: Смотрю задачи") && r4.finish.usage.tools >= 1, "a CRM call is shown in the progress and counted");
 
-  // --- places to connect later steps answer with a clear refusal ---
-  const r5 = await go(5, '#fwrite=doc.txt:Отчёт_готов #mcp=attach_to_answer:{"path":"doc.txt"} #mcp=site_publish:{"path":"doc.txt"} #mcp=project_transfer_propose:{"files":["doc.txt"],"note":"Отчёт_готов"} #mcp=browser_check:{"viewport":"phone","path":"doc.txt"} #mcp=attach_to_answer:{"path":"../x"}', {chat: 3004});
+  // --- files of the answer, the proposal to transfer, refusals ---
+  const r5 = await go(5, '#fwrite=doc.txt:Отчёт_готов #mcp=attach_to_answer:{"path":"doc.txt"} #mcp=project_transfer_propose:{"files":["doc.txt"],"note":"Отчёт_готов"} #mcp=browser_check:{"viewport":"phone","path":"doc.txt"} #mcp=attach_to_answer:{"path":"../x"}', {chat: 3004});
   const attached = r5.finish.attachments ?? [];
   const blob = attached[0] ? await fetch(EXEC + "/store/6/" + attached[0].sha256, {headers: {"x-skeeks-ai-bridge": KEY}}) : null;
   ok(/attach_to_answer=Файл «doc.txt» приложен к ответу/.test(r5.finish.text) && attached.length === 1 && attached[0].name === "doc.txt" && attached[0].kind === "file"
@@ -375,8 +375,8 @@ try {
   ok(r5.finish.transferProposal?.files?.[0] === "doc.txt" && r5.finish.transferProposal.note === "Отчёт_готов" && /project_transfer_propose=Предложение переноса показано сотруднику/.test(r5.finish.text)
     && !existsSync(join(ROOT, "projects", "6", "current", "doc.txt")),
     "project_transfer_propose: the proposal goes with the answer, the project does not change by itself");
-  ok(/site_publish=ошибка:Публикация из рабочей папки на сайт пока не подключена/.test(r5.finish.text) && /browser_check=ошибка:Браузер на исполнителе не запускается \(песочница Chromium отказала: .*skeeks-ai-chromium/.test(r5.finish.text),
-    "site_publish and browser_check with a browser that does not start — clear refusals with the reason");
+  ok(/browser_check=ошибка:Браузер на исполнителе не запускается \(песочница Chromium отказала: .*skeeks-ai-chromium/.test(r5.finish.text),
+    "browser_check with a browser that does not start — a clear refusal with the reason");
   ok(/attach_to_answer=ошибка:Путь не может выходить за пределы папки/.test(r5.finish.text), "a path outside the folder is refused by a tool");
 
   // --- pictures: the executor's shared generator (a test double of Codex), the file in the draft, attached to the answer ---

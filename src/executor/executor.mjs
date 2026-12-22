@@ -11,12 +11,17 @@ import {startSandbox} from "./sandbox/index.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
 import {createImages} from "./images.mjs";
 import {codeRevision} from "./revision.mjs";
+import {deliveryTargets} from "./targets.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
  * result reach the service through its bridge (ai-chat-store). Contract: README.md, «Договор с сервисом».
  */
-export const PROTOCOL = 1;
+/**
+ * Versions of POST /runs understood here. 2 — `targets`: a list, each with its key, the header carries the link key of the
+ * run. 1 — the service up to 1.3: one `target`, and the employee's token serves the bridge as well.
+ */
+export const CONTRACTS = [1, 2];
 const LEASE = /^[A-Za-z0-9_-]{32,128}$/;
 
 /** Engines of the configuration; an engine that cannot start is reported, the others still work. */
@@ -45,11 +50,14 @@ async function body(req, limit = 256000) {
   try { return JSON.parse(text); } catch { throw Object.assign(Error("Запрос не в формате JSON."), {status: 400}); }
 }
 
-/** Checks a delivery of `service` (the one whose key it carries) and returns its normalized form or throws {status, message}. */
-export function validateDelivery(d, service) {
+/**
+ * Checks a delivery of `service` (the one whose key it carries) with the run's key from its header; returns the normalized form
+ * or throws {status, message}.
+ */
+export function validateDelivery(d, service, token) {
   const bad = message => Object.assign(Error(message), {status: 400});
   if (!d || typeof d !== "object") throw bad("Пустое поручение.");
-  if (d.version !== PROTOCOL) throw bad("Неподдерживаемая версия договора: " + d.version);
+  if (!CONTRACTS.includes(d.version)) throw bad("Неподдерживаемая версия договора: " + d.version);
   for (const key of ["run", "chat"]) if (!Number.isSafeInteger(d[key]) || d[key] < 1) throw bad("Некорректное поле " + key + ".");
   if (typeof d.lease !== "string" || !LEASE.test(d.lease)) throw bad("Некорректная аренда запуска.");
   const project = d.project;
@@ -58,14 +66,10 @@ export function validateDelivery(d, service) {
   const workspace = d.workspace ?? {};
   if (workspace.project !== project.id || workspace.chat !== d.chat) throw bad("Рабочая папка не совпадает с проектом и чатом.");
   if (workspace.mode !== "project") throw Object.assign(Error("Разовые чаты без проекта пока не поддерживаются."), {status: 422});
-  const target = d.target ?? {};
-  let origin;
-  try { origin = new URL(target.url).origin; } catch { throw bad("Некорректная цель поручения."); }
-  if (target.kind !== "crm") throw Object.assign(Error("Цель вида «" + target.kind + "» пока не поддерживается."), {status: 422});
-  if (!service.allowedTargets.includes(origin)) throw Object.assign(Error("Цель поручения не разрешена настройками исполнителя."), {status: 422});
+  const targets = deliveryTargets(d, token, service);
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
   return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: project.kind, id: project.id},
-    workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
+    workspace: {project: project.id, chat: d.chat, mode: "project"}, targets, timeLimitSeconds: d.timeLimitSeconds};
 }
 
 /**
@@ -165,7 +169,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     }
     const run = new Run({delivery, token, config, log, service});
     runs.set(key(service, run.id), run);
-    log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
+    log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, targets: Object.keys(run.targets).join(",") || "none", limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
     execute(run);
     return [202, {accepted: true, run: run.id}];
   }
@@ -194,6 +198,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
       images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem,
+      contract: CONTRACTS,
       code: {version: code.version, commit: code.commit, short: code.short, startedAt: code.startedAt}};
   }
 
@@ -234,8 +239,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     (async () => {
       if (req.method === "POST" && url.pathname === "/runs") {
         const token = /^Bearer (\S+)$/i.exec(req.headers.authorization || "")?.[1];
-        if (!token) return send(401, {error: "Отсутствует доступ сотрудника."});
-        const delivery = validateDelivery(await body(req), service);
+        if (!token) return send(401, {error: "Отсутствует ключ поручения."});
+        const delivery = validateDelivery(await body(req), service, token);
         // The machine's disk above quota.diskFullPercent: no new runs (the service tells the employee).
         if (workspaces?.storage.diskFull() && !runs.has(key(service, delivery.run))) {
           logs.get(service.id).warn("run.refused.disk", {run: delivery.run, percent: workspaces.storage.disk.percent});

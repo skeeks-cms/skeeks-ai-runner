@@ -10,14 +10,16 @@ import {human} from "./workspace/storage.mjs";
 import {ImageFailure} from "./images.mjs";
 import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
 import {brief} from "../folder/index.mjs";
+import {preparePublish, previewSite} from "./site.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
 /**
  * Tools of the executor's MCP server for an engine that works in its folder (technical project, section 5.2).
  *
  * The engine reads and edits files and runs programs by itself; through these tools it reaches what lies
- * outside its environment. Every CRM call is a REST call with the token of the run's employee, so the
- * service checks the rights; a write is never executed here — it becomes the run's pending confirmation
+ * outside its environment. Every target of the run (targets.mjs) has its own set — crm_* and site_* — of the same three
+ * tools; a run without a target has no set for it. Every call is a REST call with the key of that target, so the CRM or the
+ * site checks the rights; a write is never executed here — it becomes the run's pending confirmation with its target
  * (the employee presses the button, a new run claims the write once: agentClaimWrite).
  *
  * attach_to_answer copies a file of the draft into the executor's store: the service gets its key with the answer.
@@ -26,7 +28,8 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, st
  * anything into the project by itself.
  * image_generate makes a picture with the executor's shared generator (images.mjs) into the draft: every engine gets the
  * same means instead of installing drawing programs or sending prompts to public sites.
- * site_publish rests on a step not done yet (the short site key, З6–З7) and answers with a clear refusal.
+ * site_publish proposes to send a file of the draft to the project's site (site.mjs): the bytes are kept at once, the confirmed
+ * run sends exactly them.
  */
 const MAX_FILES = 4;
 const MAX_REFERENCES = 4;
@@ -40,27 +43,38 @@ function shrink(data, limit = TEXT_LIMIT) {
 
 const object = (properties, required = []) => ({type: "object", additionalProperties: false, properties, required});
 
-export function runTools(s) {
-  const run = s.run;
+/** The words of a set of REST tools: the CRM's and the project site's differ in them and in the target only. */
+const SETS = {
+  crm: {
+    catalog: "Каталог операций CRM и сайта, доступных сотруднику.", schema: "Схема параметров операции CRM", call: "Выполнить операцию CRM или сайта от имени сотрудника.",
+    label: text => text,
+  },
+  site: {
+    catalog: "Каталог операций сайта этого проекта: страницы (разделы), публикации, контакты, оформление, файлы.", schema: "Схема параметров операции сайта проекта",
+    call: "Выполнить операцию на сайте этого проекта.", label: text => "Сайт проекта: " + text[0].toLowerCase() + text.slice(1),
+  },
+};
+
+/** <kind>_catalog, <kind>_schema and <kind>_call of one target of the run. */
+function restTools(s, target, {note, refuse}) {
+  const run = s.run, kind = target.kind, words = SETS[kind], site = kind === "site";
+  const api = async (path, args) => run.call(target, path, args);
   let loaded = null;
-  /** The catalog of REST operations available to the employee, with the executor's own site operations. */
+  /** The catalog of REST operations the key opens, with the executor's own site operations. */
   const catalog = () => loaded ??= (async () => {
-    const list = (await run.api("/tools/index")).tools;
+    const list = (await api("/tools/index")).tools;
     if (list.some(t => t.name === "cms_tree_update")) list.push(styleTool);
     if (list.some(t => t.name === "cms_tree_list")) list.unshift(templatesTool);
     return {list, names: new Map(list.map(t => [t.name, t])), groups: catalogGroups(list)};
   })().catch(error => { loaded = null; throw error; });
   const isWrite = tool => !tool.required_scope?.endsWith(".read");
   const own = tool => tool === styleTool || tool === templatesTool;
-  const schemaOf = async tool => own(tool) ? tool : (await run.api("/tools/" + tool.name)).tool;
-  const note = (label, type = "tool") => { s.labels.push(label); run.event(label, type); };
-  const refuse = text => ({text, isError: true});
-  const skills = knowledge(s.knowledge).skills;
-
-  const tools = [
+  const schemaOf = async tool => own(tool) ? tool : (await api("/tools/" + tool.name)).tool;
+  const unknown = () => refuse("Такой операции нет в каталоге. Найди точное имя через " + kind + "_catalog.");
+  return [
     {
-      name: "crm_catalog",
-      description: "Каталог операций CRM и сайта, доступных сотруднику. Без параметров — разделы; section — операции раздела; search — поиск по названию и описанию.",
+      name: kind + "_catalog",
+      description: words.catalog + " Без параметров — разделы; section — операции раздела; search — поиск по названию и описанию.",
       inputSchema: object({section: {type: "string"}, search: {type: "string"}}),
       async call({section, search}) {
         const {list, groups} = await catalog();
@@ -72,53 +86,69 @@ export function runTools(s) {
         if (typeof section === "string" && section) {
           const found = groups.get(section);
           if (!found) return refuse("Такого раздела нет. Разделы: " + [...groups.keys()].join(", "));
-          note("Смотрю раздел «" + groupTitle(section) + "»", "thinking");
+          note(words.label("Смотрю раздел «" + groupTitle(section) + "»"), "thinking");
           return shrink({section, title: groupTitle(section), operations: found.map(brief)});
         }
         return shrink({sections: [...groups].map(([key, found]) => ({section: key, title: groupTitle(key), operations: found.length})),
-          next: "Вызови crm_catalog с section, затем crm_schema нужной операции и crm_call."});
+          next: "Вызови " + kind + "_catalog с section, затем " + kind + "_schema нужной операции и " + kind + "_call."});
       },
     },
     {
-      name: "crm_schema",
-      description: "Схема параметров операции CRM по её точному имени из crm_catalog.",
+      name: kind + "_schema",
+      description: words.schema + " по её точному имени из " + kind + "_catalog.",
       inputSchema: object({name: {type: "string"}}, ["name"]),
       async call({name}) {
         const tool = (await catalog()).names.get(name);
-        if (!tool) return refuse("Такой операции нет в каталоге. Найди точное имя через crm_catalog.");
-        return shrink({schema: await schemaOf(tool), write: isWrite(tool) || undefined});
+        return tool ? shrink({schema: await schemaOf(tool), write: isWrite(tool) || undefined}) : unknown();
       },
     },
     {
-      name: "crm_call",
-      description: "Выполнить операцию CRM или сайта от имени сотрудника. Чтение выполняется сразу. Запись НЕ выполняется: она ставится на подтверждение сотрудником — после такого ответа заверши работу и сообщи, что ждёт подтверждения.",
+      name: kind + "_call",
+      description: words.call + " Чтение выполняется сразу. Запись НЕ выполняется: она ставится на подтверждение сотрудником — после такого ответа заверши работу и сообщи, что ждёт подтверждения.",
       inputSchema: object({name: {type: "string"}, arguments: {type: "object"}}, ["name"]),
       async call({name, arguments: args = {}}) {
         const tool = (await catalog()).names.get(name);
-        if (!tool) return refuse("Такой операции нет в каталоге. Найди точное имя через crm_catalog.");
+        if (!tool) return unknown();
         if (!args || typeof args !== "object" || Array.isArray(args)) return refuse("arguments — объект параметров операции.");
         if (tool === templatesTool) {
-          note("Сравниваю шаблоны опубликованных страниц");
-          return shrink(await templateExamples(s, args.parent_id));
+          note(words.label("Сравниваю шаблоны опубликованных страниц"));
+          return shrink(await templateExamples(s, args.parent_id, site ? target : null));
         }
         if (isWrite(tool)) {
-          // A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once).
-          if (s.pending) return refuse("Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Заверши ответ: второе действие можно предложить после него.");
-          if (tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
-          s.pending = {id: random(), tool: tool.name, args, messageId: s.messageId};
-          note("Готовлю действие на подтверждение: " + tool.name);
-          return "Действие «" + tool.name + "» поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.";
+          if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
+          return propose(s, {tool: tool.name, args}, site, {note, refuse});
         }
-        note(stepLabel(tool.name));
+        note(words.label(stepLabel(tool.name)));
         if (s.usage) s.usage.tools++;
         try {
-          return shrink((await run.api("/tools/" + tool.name, args)).data);
+          return shrink((await api("/tools/" + tool.name, args)).data);
         } catch (error) {
           if (![400, 404, 422].includes(error.status)) throw error;
           return {text: shrink({error: error.treeMissing ? "Раздел не найден." : error.message, schema: await schemaOf(tool).catch(() => null)}), isError: true};
         }
       },
     },
+  ];
+}
+
+/** A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once), and remembers its target. */
+const WAITING = tool => "Подтверждения сотрудника уже ждёт действие «" + tool + "». Заверши ответ: второе действие можно предложить после него.";
+function propose(s, action, site, {note, refuse}) {
+  if (s.pending) return refuse(WAITING(s.pending.tool));
+  s.pending = {id: random(), ...action, messageId: s.messageId, ...(site ? {target: "site", site: s.run.targets.site.origin} : {})};
+  note("Готовлю действие " + (site ? "на сайте " : "") + "на подтверждение: " + action.tool);
+  return "Действие «" + action.tool + "» " + (site ? "на сайте проекта " : "") + "поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.";
+}
+
+/** Tools of the run: a set of REST tools for each of its targets, the rest for every run. */
+export function runTools(s) {
+  const run = s.run, site = run.targets.site ?? null;
+  const note = (label, type = "tool") => { s.labels.push(label); run.event(label, type); };
+  const refuse = text => ({text, isError: true});
+  const skills = knowledge(s.knowledge).skills;
+
+  const tools = [
+    ...Object.values(run.targets).flatMap(target => restTools(s, target, {note, refuse})),
     {
       name: "skill_read",
       description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения.",
@@ -144,8 +174,9 @@ export function runTools(s) {
     },
     {
       name: "browser_check",
-      description: "Открыть страницу в браузере исполнителя на телефоне или компьютере, проверить текст, нажать кнопку и приложить снимок к ответу. tree_id — раздел сайта (опубликованный или черновик); path — HTML-файл из рабочей папки (только статика: стили, шрифты и картинки из той же папки).",
-      inputSchema: object({tree_id: {type: "integer", minimum: 1}, path: {type: "string"}, viewport: {enum: ["phone", "desktop"]},
+      description: "Открыть страницу в браузере исполнителя на телефоне или компьютере, проверить текст, нажать кнопку и приложить снимок к ответу. " +
+        (run.target ? "tree_id — раздел " + (site ? "собственного сайта студии в CRM" : "сайта") + " (опубликованный или черновик); " : "") + (site ? "site_path — путь опубликованной страницы сайта проекта, например /about; " : "") + "path — HTML-файл из рабочей папки (только статика: стили, шрифты и картинки из той же папки).",
+      inputSchema: object({...(run.target ? {tree_id: {type: "integer", minimum: 1}} : {}), ...(site ? {site_path: {type: "string"}} : {}), path: {type: "string"}, viewport: {enum: ["phone", "desktop"]},
         expected_text: {type: "string", maxLength: 160}, click_button: {type: "string"}, selector: {type: "string"}}, ["viewport"]),
       async call(args) {
         if (!s.options.browser) return refuse("Браузер на исполнителе не настроен (раздел browser настроек): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
@@ -153,10 +184,13 @@ export function runTools(s) {
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
         const {path, ...rest} = args;
         let shot;
-        if (typeof path === "string" && path) {
-          if (args.tree_id !== undefined) return refuse("Укажи одно: tree_id или path.");
-          shot = await folderPage(s, cleanPath(path), rest);
-        } else shot = await previewTree(s, rest);
+        if ([path || undefined, args.tree_id, args.site_path].filter(v => v !== undefined).length > 1) return refuse("Укажи одно: " + (site ? "site_path, " : "") + (run.target ? "tree_id или " : "") + "path.");
+        if (typeof path === "string" && path) shot = await folderPage(s, cleanPath(path), rest);
+        else if (args.site_path !== undefined) {
+          if (!site) return refuse("У этого поручения нет сайта проекта.");
+          shot = await previewSite(s, rest);
+        } else if (!run.target) return refuse("Укажи, что открыть: " + (site ? "site_path — страницу сайта проекта, " : "") + "path — HTML-файл из рабочей папки.");
+        else shot = await previewTree(s, rest);
         if (!shot.base64) return shrink(shot.evidence);
         if (s.screenshots.size >= 4 && !s.screenshots.has(shot.name)) return refuse("К одному ответу прикладывается не больше 4 снимков; этот не приложен. Результат проверки: " + shrink(shot.evidence, 6000));
         s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64});
@@ -228,8 +262,9 @@ export function runTools(s) {
         const {abs, stat} = await resolveInside(s.workspace.draftDir, rel, {mustExist: true});
         if (!stat?.isFile()) return refuse("Это не файл рабочей папки.");
         if (stat.size > s.blobs.maxBytes) return refuse("Файл больше " + Math.round(s.blobs.maxBytes / 1048576) + " МБ — к ответу его не приложить. Он остаётся в черновике чата.");
-        const others = s.attachments.filter(item => item.path !== rel);
-        if (others.length >= MAX_FILES) return refuse("К одному ответу прикладывается не больше " + MAX_FILES + " файлов; этот не приложен.");
+        // The file proposed for the site stays as it was proposed, even when the engine attaches a later version of it.
+        const others = s.attachments.filter(item => item.path !== rel || item.forSite);
+        if (others.filter(item => !item.forSite).length >= MAX_FILES) return refuse("К одному ответу прикладывается не больше " + MAX_FILES + " файлов; этот не приложен.");
         const {handle} = await openFile(abs);
         let content;
         try { content = await handle.readFile(); } finally { await handle.close(); }
@@ -242,13 +277,19 @@ export function runTools(s) {
         return "Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.";
       },
     },
-    {
+    ...(site ? [{
       name: "site_publish",
-      description: "Отправить файл или страницу из рабочей папки на сайт проекта.",
-      inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, draft: {type: "boolean"}}, ["path"]),
-      // The place to connect: the short key of one site and the target «site» of a run (steps З6–З7).
-      call: async () => refuse("Публикация из рабочей папки на сайт пока не подключена. Изменить страницу можно операциями CRM (crm_call: cms_tree_update и другие) — запись подтвердит сотрудник."),
-    },
+      description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас.",
+      inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, parent_id: {type: "integer", minimum: 1}, name: {type: "string", maxLength: 200}, publish: {type: "boolean"}}, ["path"]),
+      async call(args) {
+        if (s.pending) return refuse(WAITING(s.pending.tool));
+        const ready = await preparePublish(s, args);
+        if (typeof ready === "string") return refuse(ready);
+        // The employee opens and confirms the same file: it goes with the answer, beside the files the engine attached.
+        s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}];
+        return propose(s, {tool: "site_publish", args: ready.args, blob: ready.blob}, true, {note, refuse});
+      },
+    }] : []),
     {
       name: "project_transfer_propose",
       description: "Предложить сотруднику перенести готовые файлы из черновика чата в общую папку проекта. Перенос выполнится только после подтверждения сотрудником кнопкой в чате. files — пути относительно рабочей папки (пусто — все изменения черновика), note — коротко, что и зачем.",
@@ -262,7 +303,16 @@ export function runTools(s) {
       },
     },
   ];
-  return tools;
+  // Whatever a tool answers goes to the engine without the keys of the run: a site may send back the request it got.
+  return tools.map(tool => ({...tool, call: async args => {
+    try {
+      const result = await tool.call(args);
+      return typeof result === "string" ? run.hide(result) : {...result, text: run.hide(result.text)};
+    } catch (error) {
+      if (error instanceof Error) error.message = run.hide(error.message);
+      throw error;
+    }
+  }}));
 }
 
 /**

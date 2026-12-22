@@ -6,6 +6,7 @@ import {normalizeWorkspaces} from "./workspace/store.mjs";
 import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
 import {normalizeBackup} from "./backup.mjs";
 import {normalizeImages} from "./images.mjs";
+import {normalizeSites, siteHost} from "./targets.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -199,7 +200,7 @@ function folderEngine(id, raw, config, base, problems) {
 
 /**
  * The services SkeekS AI this executor works for (README «Несколько сервисов»): `service` (one, the old form; its name
- * is «main» unless given) and/or `services: [{id, url, bridgeKeyFile, allowedTargets, maxConcurrent}]`. Where a
+ * is «main» unless given) and/or `services: [{id, url, bridgeKeyFile, allowedTargets, sites, maxConcurrent}]`. Where a
  * service's folders are depends on its name only, never on the order: «main» — workspaces.root, as they always were;
  * any other — <root>/services/<id>. A request is the service's whose bridge key it carries, so two services never share
  * a key, a key file or a target.
@@ -222,6 +223,8 @@ function normalizeServices(raw, config, base, problems) {
     if (!SERVICE_ID.test(id)) problems.push(label + ".id — имя сервиса: строчные латинские буквы, цифры и дефис, с буквы (например, stand; «main» — папки в самом workspaces.root)");
     const main = id === "main";
     const service = {id, main, url: "", origin: "", bridgeKeyFile: expand(s.bridgeKeyFile, base), allowedTargets: [],
+      // Sites of the platform a run of this service may work with (targets.mjs).
+      sites: normalizeSites(s.sites, label + ".sites", problems),
       maxConcurrent: int(s.maxConcurrent, config.runs.maxConcurrent, 1, config.runs.maxConcurrent, label + ".maxConcurrent (не больше runs.maxConcurrent)", problems),
       // «main» (the old single service) keeps the folders where they always were: nothing to move on the machine.
       root: !config.workspaces ? null : main ? config.workspaces.root : join(config.workspaces.root, "services", id)};
@@ -250,6 +253,11 @@ function normalizeServices(raw, config, base, problems) {
       const shared = a.allowedTargets.filter(t => b.allowedTargets.includes(t));
       if (shared.length) problems.push(pair + ": общая цель поручений " + shared.join(", ") + " — у каждой CRM свой сервис");
     }
+  }
+  // A CRM on the platform's domain would be taken for a site: the short key of a site must never be aimed at it.
+  for (const a of services) for (const b of services) for (const target of b.allowedTargets) {
+    const url = new URL(target);
+    if (siteHost(a.sites, url.hostname, url.port ? Number(url.port) : null)) problems.push("сервис «" + a.id + "»: адрес CRM " + target + " подходит под образец sites.hosts — у сайтов платформы свой домен");
   }
   return services;
 }
