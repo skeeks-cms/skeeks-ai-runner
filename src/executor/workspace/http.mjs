@@ -16,6 +16,7 @@ import {WorkspaceError} from "./paths.mjs";
  *   GET    /workspaces/{project}/chats/{chat}/diff[?path=…]  draft against the project
  *   POST   /workspaces/{project}/chats/{chat}/transfer   draft → project {user, resolution?, resolutions?, files?}
  *   POST   /workspaces/{project}/chats/{chat}/refresh    project → draft {user, resolution?, resolutions?}
+ *   POST   /workspaces/{project}/chats/{chat}/move       the chat to another project {project, user, attachments: [sha256…]} (move.mjs)
  *   PUT    /store/{project}                              store an attachment (bytes) → {key, sha256, size}
  *   GET    /store/{project}/{sha256}                     the bytes of a stored attachment
  *   POST   /store/{project}/sweep                        cleanup by the CRM's list of live objects {keep: [sha256…]}
@@ -27,7 +28,7 @@ import {WorkspaceError} from "./paths.mjs";
  *
  * A full quota answers 507 {error, reason: "quota", scope: project|draft, used, quota}.
  */
-const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|usage|files|archive|diff|transfer|refresh|trash|import))?$/;
+const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|usage|files|archive|diff|transfer|refresh|trash|import|move))?$/;
 const TRASH = /^\/trash(?:\/([0-9]{1,12}-[0-9]{13})\/(restore))?$/;
 const STORE = /^\/store\/([0-9]{1,12})(?:\/([0-9a-f]{64}|sweep))?$/;
 
@@ -159,6 +160,10 @@ export async function workspaceRoute(workspaces, req, res, url, send) {
       return true;
     }
     if (chat && op === "diff" && req.method === "GET") return send(200, await workspaces.diff(project, chat, url.searchParams.has("path") ? {path} : {})), true;
+    if (chat && op === "move" && req.method === "POST") {
+      const body = await readJson(req, 1048576);
+      return send(200, await workspaces.moves.move(project, chat, {to: body.project, user: userOf(body.user), attachments: body.attachments ?? []})), true;
+    }
     if (chat && (op === "transfer" || op === "refresh") && req.method === "POST") {
       const body = await readJson(req);
       const result = await workspaces[op](project, chat, {user: userOf(body.user), resolution: body.resolution ?? undefined,

@@ -13,7 +13,7 @@ import {ENGINE_CACHES} from "../folder/index.mjs";
  *                                     folder and runs git fsck on it
  *
  * What goes in: projects/ (repo.git, drafts with their git, engine folders), store/, archive/, chats/ (which
- * project a chat belongs to) — of the main service and of every other one in services/<id>/ (README «Несколько
+ * project a chat belongs to), moves/ (chats on their way to another project) — of the main service and of every other one in services/<id>/ (README «Несколько
  * сервисов»): one snapshot of the root. What does not: current/ (it is main of repo.git and comes back from it), temporary
  * folders, the executor's own .executor/ (git settings, the restic cache), caches of engine programs (ENGINE_CACHES).
  *
@@ -106,7 +106,7 @@ export function serviceRoots(root) {
 
 /** What a snapshot holds: the root's folders that exist (and those of every service); what it leaves out. */
 export function selection(root) {
-  const paths = serviceRoots(root).flatMap(r => ["projects", "store", "archive", "chats"].map(name => join(r.root, name))).filter(path => existsSync(path));
+  const paths = serviceRoots(root).flatMap(r => ["projects", "store", "archive", "chats", "moves"].map(name => join(r.root, name))).filter(path => existsSync(path));
   // restic patterns without a leading separator match the trailing part of a path, the same on Linux and Windows;
   // the root's own folder name keeps them off files of a draft.
   const name = basename(root);

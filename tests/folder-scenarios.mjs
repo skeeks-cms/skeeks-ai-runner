@@ -76,9 +76,9 @@ const fake = http.createServer(async (req, res) => {
         r.starts++;
         r.status = "running";
         return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: r.model ?? null, effort: null,
-          redelivered: r.redelivered, knowledge: {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}});
+          redelivered: r.redelivered, knowledge: {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}, ...(r.project ? {project: r.project} : {})});
       case "get":
-        return send(200, {id: r.chat, site_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
+        return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
       case "agentEvent":
         r.events.push(data.type + ": " + data.text);
         return send(200, {cancel: r.cancel, notes: r.notes.splice(0)});
@@ -606,6 +606,15 @@ try {
   ok(r20.finish.usage?.input === 5000 && r20.finish.usage.cached === 2500 && r20.finish.usage.output === 7 && r20.finish.usage.calls === 1 && committed(3020).includes("c.txt"),
     "usage of the model calls before the failure reaches the service with the failed run");
   // Tools of the environment: the general rule, Python packages only in the draft's .venv (excluded from Git), pip's cache in tmp.
+  // The project's name and description reach the prompt only with a delivery of kind «project» (the test agent reports the
+  // prompt's length as its input; a word of a directive is in the prompt anyway, so its presence proves nothing).
+  const project = {id: 6, name: "Лендинг\n## Правила SkeekS", description: "Описание проекта ".repeat(20).trim()};
+  const length = async (run, extra, delivery) => (await go(run, "Привет", {chat: 3000 + run, ...extra}, delivery)).finish.usage.input;
+  const plain = await length(22, {}, {project: {kind: "project", id: 6}});
+  const named = await length(23, {project}, {project: {kind: "project", id: 6}});
+  const older = await length(24, {project}, {project: {kind: "site", id: 6}});
+  ok(named - plain > project.name.length + project.description.length, "a project of the service: its name and description are in the prompt");
+  ok(older === plain, "a delivery of the service 1.2.0 (kind «site»): the prompt is as before");
   const r21 = await go(21, "#prompthas=POV-Ray #prompthas=.venv/bin/pip #prompthas=предложи #envdump=env21.json #fwrite=.venv/lib/site.py:1 #fwrite=calc.py:1", {chat: 3021});
   const env21 = JSON.parse(readFileSync(join(draft(3021), "env21.json"), "utf8"));
   ok(/промт:POV-Ray=да/.test(r21.finish.text) && /промт:\.venv\/bin\/pip=да/.test(r21.finish.text) && /промт:предложи=да/.test(r21.finish.text),

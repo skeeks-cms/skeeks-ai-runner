@@ -53,7 +53,8 @@ export function validateDelivery(d, service) {
   for (const key of ["run", "chat"]) if (!Number.isSafeInteger(d[key]) || d[key] < 1) throw bad("Некорректное поле " + key + ".");
   if (typeof d.lease !== "string" || !LEASE.test(d.lease)) throw bad("Некорректная аренда запуска.");
   const project = d.project;
-  if (!project || project.kind !== "site" || !Number.isSafeInteger(project.id) || project.id < 1) throw bad("Некорректный проект.");
+  // "site" — the service up to 1.2.0, where a project was a site; "project" — a project with a number of its own.
+  if (!project || !["site", "project"].includes(project.kind) || !Number.isSafeInteger(project.id) || project.id < 1) throw bad("Некорректный проект.");
   const workspace = d.workspace ?? {};
   if (workspace.project !== project.id || workspace.chat !== d.chat) throw bad("Рабочая папка не совпадает с проектом и чатом.");
   if (workspace.mode !== "project") throw Object.assign(Error("Разовые чаты без проекта пока не поддерживаются."), {status: 422});
@@ -63,7 +64,7 @@ export function validateDelivery(d, service) {
   if (target.kind !== "crm") throw Object.assign(Error("Цель вида «" + target.kind + "» пока не поддерживается."), {status: 422});
   if (!service.allowedTargets.includes(origin)) throw Object.assign(Error("Цель поручения не разрешена настройками исполнителя."), {status: 422});
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
-  return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: "site", id: project.id},
+  return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: project.kind, id: project.id},
     workspace: {project: project.id, chat: d.chat, mode: "project"}, target: {kind: "crm", url: origin}, timeLimitSeconds: d.timeLimitSeconds};
 }
 

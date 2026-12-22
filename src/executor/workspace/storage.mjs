@@ -437,7 +437,7 @@ export class Storage {
       }
     }
     // Deleted chats and trashed projects past their term, unfinished trash folders (lifecycle.mjs).
-    try { Object.assign(summary, await ws.lifecycle.housekeeping(started)); }
+    try { await ws.moves.housekeeping(); Object.assign(summary, await ws.lifecycle.housekeeping(started)); }
     catch (error) { summary.errors++; this.log?.warn("housekeeping.trash.failed", {error}); }
     await this.checkDisk();
     summary.disk = this.disk;

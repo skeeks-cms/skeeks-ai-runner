@@ -6,6 +6,7 @@ import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, fin
 import {Blobs} from "./blobs.mjs";
 import {Storage, normalizeStorage} from "./storage.mjs";
 import {Lifecycle} from "./lifecycle.mjs";
+import {Moves} from "./move.mjs";
 
 /**
  * Working folders of projects and chats (технический проект ai-workspaces.md, раздел 2).
@@ -20,6 +21,7 @@ import {Lifecycle} from "./lifecycle.mjs";
  *   <root>/store/<project>/…                      attachments and screenshots by content (blobs.mjs)
  *   <root>/archive/<project>/<chat>/              drafts not used for a long time, packed (storage.mjs)
  *   <root>/trash/                                 deleted chats and projects until their term (lifecycle.mjs)
+ *   <root>/moves/<chat>/                          a chat on its way to another project (move.mjs)
  *
  * Attachments of the chat's messages are put into the draft as `.attachments/<id>-<name>` before a run; that
  * folder is never committed, listed, archived or transferred.
@@ -94,6 +96,8 @@ export class Workspaces {
     this.storage = new Storage(this);
     // Deleted chats, the project trash and its term, files moved in from the CRM database (step З1в-7).
     this.lifecycle = new Lifecycle(this);
+    // Chats moved to another project.
+    this.moves = new Moves(this);
     // The store counts towards the project's quota; a put and the store's cleanup share the lock "s<project>".
     this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB, {
       lock: (key, fn) => this.lock(key, fn),
@@ -114,6 +118,7 @@ export class Workspaces {
     this.gitVersion = version.text.trim();
     // A trash or a restore interrupted by a crash is finished before anything is served.
     await this.lifecycle.init();
+    await this.moves.init();
     return this;
   }
 
@@ -326,6 +331,7 @@ export class Workspaces {
 
   /** The chat's draft must exist under this project; otherwise 404 (a chat of another project is not shown). */
   async knownChat(project, chat) {
+    await this.moves.settle(chat);
     const info = await this.lifecycle.chatInfo(chat);
     if (info?.project !== project) throw new WorkspaceError(404, "Черновика этого чата нет в проекте.");
     // The project the draft belonged to is in the trash (or was removed by its term): the files are gone.
@@ -363,7 +369,7 @@ export class Workspaces {
   /** Creates the chat's draft (a clone of repo.git, branch chat/<chat>) on first use. Call under lock p. */
   async ensureChat(project, chat) {
     const info = await this.lifecycle.chatInfo(chat), owner = info?.project ?? null;
-    if (owner && owner !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.");
+    if (owner && owner !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.", {reason: "project"});
     if (info?.removed) throw this.lifecycle.removedError(info);
     const p = this.paths(project, chat);
     if (owner) await this.storage.restore(project, chat);
@@ -371,15 +377,21 @@ export class Workspaces {
       await fs.rm(p.draft, {recursive: true, force: true});
       await fs.rm(p.draftGit, {recursive: true, force: true});
       await fs.mkdir(p.chatDir, {recursive: true, mode: 0o700});
-      await this.git(null, ["clone", "-q", "--no-hardlinks", "--separate-git-dir=" + p.draftGit, p.repo, p.draft]);
-      await fs.rm(join(p.draft, ".git"), {force: true});
-      await this.git(p.d, ["switch", "-q", "-c", "chat/" + chat]);
+      await this.cloneDraft(p, chat);
       this.log?.info("workspace.chat.created", {project, chat});
     }
     await fs.mkdir(p.engine, {recursive: true, mode: 0o700});
     await this.ensureExclude(p);
     if (!owner) await fs.writeFile(join(this.root, "chats", chat + ".json"), JSON.stringify({project}));
     return p;
+  }
+
+  /** A new draft of the chat from the project: the clone without hard links, its Git apart, on the branch chat/<chat>. */
+  async cloneDraft(p, chat) {
+    await this.git(null, ["clone", "-q", "--no-hardlinks", "--separate-git-dir=" + p.draftGit, p.repo, p.draft]);
+    await fs.rm(join(p.draft, ".git"), {force: true});
+    await this.git(p.d, ["switch", "-q", "-c", "chat/" + chat]);
+    await this.ensureExclude(p);
   }
 
   /** The attachments folder and the Python environment are excluded by the draft's own git, whatever the project's .gitignore says. */
@@ -432,6 +444,7 @@ export class Workspaces {
     project = id(project, "проекта"); chat = id(chat, "чата"); run = id(run, "запуска");
     const gate = await this.enter(chat, "run:" + run, stopped);
     try {
+      await this.moves.settle(chat);
       const p = await this.lock("p" + project, async () => { await this.ensureProject(project); return this.ensureChat(project, chat); });
       // The project must have room; the draft gets its limit for this run (the launch environment watches it).
       const room = await this.storage.runRoom(project, chat);

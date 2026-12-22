@@ -13,7 +13,7 @@ import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync,
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {randomBytes} from "node:crypto";
+import {createHash, randomBytes} from "node:crypto";
 
 const BIN = fileURLToPath(new URL("../bin/skeeks-ai-executor.mjs", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "skeeks-ai-workspace-test-"));
@@ -38,7 +38,7 @@ async function waitFor(fn, ms, label) {
 const lease = () => randomBytes(32).toString("base64url");
 
 // ---------- fake service ----------
-const service = {runs: new Map(), index: []};
+const service = {runs: new Map(), index: [], trees: []};
 let nextRun = 100;
 function record(chat, message, extra = {}) {
   const id = nextRun++;
@@ -67,7 +67,7 @@ const fake = http.createServer(async (req, res) => {
         return send(200, {message: r.message, messageId: 1, confirmed: null, state: r.state, cancel: r.cancel, model: null, effort: null,
           redelivered: r.redelivered, knowledge: {globalRules: "", skills: [], projectRules: "", projectSkills: ""}});
       case "get":
-        return send(200, {id: r.chat, site_id: r.site, owner_id: 5, engine: "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}],
+        return send(200, {id: r.chat, site_id: r.crmSite ?? r.site, ...(r.project ? {ai_project_id: "answered" in r ? r.answered : r.project} : {}), project_id: 77, owner_id: 5, engine: "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}],
           files: (r.files ?? []).map(({content, ...f}) => f), company_id: null, pending: null});
       case "file": {
         // An attachment kept in the executor's store comes as its key, an older one with its bytes.
@@ -99,7 +99,9 @@ const fake = http.createServer(async (req, res) => {
         return send(400, {});
     }
   }
-  if (url.pathname === "/cms/rest-api/tools/index") return send(200, {success: true, tools: [{name: "cms_task_list", required_scope: "cms.task.read", description: "Список задач"}]});
+  if (url.pathname === "/cms/rest-api/tools/index") return send(200, {success: true, tools: [{name: "cms_task_list", required_scope: "cms.task.read", description: "Список задач"},
+    {name: "cms_tree_list", required_scope: "cms.tree.read", description: "Разделы"}]});
+  if (url.pathname === "/cms/rest-api/tools/cms_tree_list" && req.method === "POST") { service.trees.push(JSON.parse(text)); return send(200, {success: true, data: {items: [], total: 0}}); }
   send(404, {});
 });
 await new Promise(r => fake.listen(0, "127.0.0.1", r));
@@ -134,7 +136,7 @@ const exited = p => new Promise(r => p.exitCode !== null ? r() : p.once("exit", 
 async function deliver(r) {
   r.lease = lease();
   const response = await fetch(EXEC + "/runs", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + TOKEN, "x-skeeks-ai-bridge": KEY},
-    body: JSON.stringify({version: 1, run: r.id, chat: r.chat, lease: r.lease, project: {kind: "site", id: r.site}, workspace: {project: r.site, chat: r.chat, mode: "project"},
+    body: JSON.stringify({version: 1, run: r.id, chat: r.chat, lease: r.lease, project: r.project ? {kind: "project", id: r.project} : {kind: "site", id: r.site}, workspace: {project: r.project ?? r.site, chat: r.chat, mode: "project"},
       target: {kind: "crm", url: SERVICE}, timeLimitSeconds: 3600})});
   return response.status;
 }
@@ -626,6 +628,33 @@ try {
   const imp2 = await api("POST", "/workspaces/9/import", {body: {user: 5, files: [{path: "design/x.css", base64: b64("из базы")}, {path: "design/y.html", base64: b64("<p>y</p>")}]}});
   ok(imp2.status === 200 && imp2.data.state === "nothing" && imp2.data.same.length === 2 && subjects(repo9, "main")[0] === "Перенос из базы CRM", "import repeated: nothing changes");
   ok((await api("POST", "/workspaces/9/import", {body: {files: [{path: "../x", base64: b64("x")}]}})).status === 400, "import: paths are checked like any other");
+
+  // --- a project with its own number (service 1.3.0): the folder by the project, the CRM's content by the chat's site ---
+  const OWN = 1000001, own = (chat, message, extra = {}) => runOnce(chat, message, {project: OWN, crmSite: 6, ...extra});
+  const p1 = await own(900, "Страница #fwrite=own.txt:своё #read=site_template_examples");
+  ok(p1.status === "succeeded" && readFileSync(join(ROOT, "projects", String(OWN), "chats", "900", "work", "own.txt"), "utf8") === "своё"
+    && !existsSync(join(ROOT, "projects", "6", "chats", "900")), "project.kind «project»: the draft lies under the project's own number, not under the site");
+  ok(service.trees.length === 1 && service.trees[0].cms_site_id === 6, "the CRM's content is read by the chat's real site, not by the number of the project");
+  const p2 = await own(901, "x #fwrite=a.txt:1", {answered: 1000002});
+  ok(p2.status === "failed" && /другому проекту/.test(p2.finish.text) && !existsSync(join(ROOT, "projects", String(OWN), "chats", "901")), "the chat is in another project of the service: refused without steps");
+  const p3 = await own(902, "x", {project: 6, answered: null});
+  ok(p3.status === "failed", "a chat without ai_project_id never passes for a project whose number is the site's");
+  const shaOf = createHash("sha256").update("файл").digest("hex");
+  await api("PUT", "/store/" + OWN, {body: Buffer.from("файл")});
+  const slow = record(900, "Долго #sleep=2", {project: OWN, crmSite: 6});
+  await deliver(slow);
+  await waitFor(() => slow.status === "running", 5000, "the slow run works");
+  const during = await api("POST", "/workspaces/" + OWN + "/chats/900/move", {body: {project: 1000003, user: 5, attachments: []}});
+  ok(during.status === 409 && during.data.reason === "busy", "POST …/move during a run: 409, reason busy");
+  await finished(slow);
+  await sleep(300);
+  const mv = await api("POST", "/workspaces/" + OWN + "/chats/900/move", {body: {project: 1000003, user: 5, attachments: [shaOf]}});
+  ok(mv.status === 200 && mv.data.state === "moved" && mv.data.attachments === 1 && mv.data.draft.changed === 1, "POST …/move: the draft and the attachments go to the other project");
+  ok((await api("GET", "/workspaces/" + OWN + "/chats/900/index")).status === 404 && (await api("GET", fileUrl(900, "own.txt", 1000003), {raw: true})).data.toString() === "своё"
+    && (await api("GET", "/store/1000003/" + shaOf, {raw: true})).data.toString() === "файл", "the files answer at the new project only");
+  const p4 = await runOnce(900, "Дальше #fread=own.txt", {project: 1000003, crmSite: 6});
+  ok(p4.status === "succeeded" && /своё/.test(p4.finish.text), "the next run works in the new project on the same files");
+  ok((await api("POST", "/workspaces/1000003/chats/900/move", {body: {project: "x"}})).status === 400, "POST …/move without a project: 400");
 
   const leaks = journal.filter(l => l.includes(KEY) || l.includes(TOKEN) || l.includes("Привет") || l.includes("#fwrite"));
   ok(leaks.length === 0, "journal: no keys, tokens, file contents or message texts");

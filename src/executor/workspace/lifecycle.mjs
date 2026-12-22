@@ -89,8 +89,10 @@ export class Lifecycle {
    * Attachments are not touched here: the store's cleanup removes them once the CRM stops listing their keys.
    */
   async deleteChat(project, chat) {
-    const ws = this.ws, info = await this.chatInfo(chat);
-    if (info && info.project !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.");
+    const ws = this.ws;
+    await ws.moves.settle(chat);
+    const info = await this.chatInfo(chat);
+    if (info && info.project !== project) throw new WorkspaceError(409, "Чат относится к другому проекту.", {reason: "project"});
     if (ws.busy(chat)) throw new WorkspaceError(409, "В этом чате выполняется поручение — остановите его, потом удалите чат.");
     const gate = await ws.enter(chat, "delete");
     try {
@@ -136,6 +138,7 @@ export class Lifecycle {
    */
   async trashProject(project, {reason = "deleted", user = null} = {}) {
     const ws = this.ws;
+    await ws.moves.settleProject(project);
     return ws.lock("p" + project, async () => {
       const p = ws.paths(project), archive = ws.storage.archiveDir(project), store = ws.storage.storeDir(project);
       if (!existsSync(p.dir) && !existsSync(archive) && !existsSync(store)) return {state: "nothing", project};
