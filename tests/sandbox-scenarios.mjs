@@ -223,6 +223,60 @@ if (LINUX) {
     ok(r.ok && r.stdout.startsWith("/usr\n"), "системный Python запускается в среде", r.stdout + r.stderr);
   }
 
+  // --- big output and a slow executor ---
+  // A program like Codex: it makes its own stdout and stderr non-blocking when they are sockets or pipes (touching
+  // process.stdout does exactly that) and prints with plain writes; EAGAIN is fatal, exit 101 (Rust println!).
+  writeFileSync(join(a.draft, "loud.mjs"), `
+import {writeSync} from "node:fs";
+process.stdout; process.stderr;
+const [lines, kb, code, pause] = process.argv.slice(2).map(Number);
+const wait = ms => ms && Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const print = (fd, text) => { let b = Buffer.from(text); while (b.length) b = b.subarray(writeSync(fd, b)); };
+try {
+  for (let i = 0; i < lines; i++) { print(1, i + ":" + "я".repeat(kb * 512) + "\\n"); if (i % 4 === 0) print(2, "e" + i + ":" + "x".repeat(kb * 1024) + "\\n"); wait(pause); }
+} catch (error) { process.stdout._handle?.setBlocking?.(true); console.error("PANIC " + error.code); process.exit(101); }
+process.exit(code);
+`);
+  const loud = async (lines, kb, code, pause, {delay = 0, step = 0, ...extra} = {}) => {
+    const started = await sandbox.run({...base, command: ctx => ctx.node, args: ["/work/loud.mjs", ...[lines, kb, code, pause].map(String)], ...extra});
+    started.stdin.end();
+    // The executor reads late and slowly; every line is checked as it comes, nothing is kept.
+    const read = (stream, prefix, every, length) => new Promise(resolve => {
+      let next = 0, rest = [], broken = null;
+      const line = text => { if (text === prefix + next + ":" + (prefix ? "x" : "я").repeat(length)) next += every; else broken ??= text.slice(0, 80); };
+      const hold = ms => { stream.pause(); setTimeout(() => stream.resume(), ms); };
+      stream.on("data", chunk => {
+        let from = 0;
+        for (let at; (at = chunk.indexOf(10, from)) >= 0; from = at + 1) { rest.push(chunk.subarray(from, at)); line(Buffer.concat(rest).toString("utf8")); rest = []; }
+        rest.push(chunk.subarray(from));
+        if (step) hold(step);
+      });
+      stream.on("end", () => resolve({next, broken: broken ?? (Buffer.concat(rest).length ? "хвост без конца строки" : null)}));
+      if (delay) hold(delay);
+    });
+    const [out, err, result] = await Promise.all([read(started.stdout, "", 1, kb * 512), read(started.stderr, "e", 4, kb * 1024), started.done]);
+    return {...result, out, err, whole: out.next === lines && err.next === Math.ceil(lines / 4) * 4 && !out.broken && !err.broken};
+  };
+  const about = r => JSON.stringify({code: r.code, reason: r.reason, out: r.out, err: r.err, peak: r.memoryPeakBytes});
+  r = await loud(8, 512, 0, 0, {delay: 700});
+  ok(r.ok && r.whole, "вывод: программа с неблокирующим stdout и stderr не падает на больших событиях, пока исполнитель не читает", about(r));
+  r = await loud(90, 1024, 0, 3, {delay: 300, step: 1, limits: {memoryMb: 320}});
+  ok(r.ok && r.whole && r.memoryPeakBytes < 220 * 1048576, "вывод: 113 МБ при медленном чтении доходят без потерь — больше предела на файл (64 МБ) и без роста памяти (пик " + Math.round(r.memoryPeakBytes / 1048576) + " МБ)", about(r));
+  r = await loud(6, 512, 9, 0, {delay: 400});
+  ok(r.code === 9 && r.reason === "exit" && r.whole, "вывод: написанное перед самым завершением доходит целиком, код завершения сохраняется", about(r));
+  {
+    // Nobody reads at all: the program is held back; a stop ends it at once.
+    const abort = new AbortController();
+    const started = await sandbox.run({...base, command: ctx => ctx.node, args: ["/work/loud.mjs", "400", "1024", "0", "3"], signal: abort.signal, limits: {memoryMb: 320}});
+    await sleep(2500);
+    const at = Date.now();
+    abort.abort();
+    started.stdout.resume(); started.stderr.resume();
+    r = await started.done;
+    ok(r.reason === "aborted" && Date.now() - at < 3000 && r.memoryPeakBytes < 220 * 1048576, "вывод: никто не читает — программа придержана, память не растёт, остановка срабатывает сразу (" + (Date.now() - at) + " мс)", JSON.stringify(r));
+  }
+  rmSync(join(a.draft, "loud.mjs"));
+
   // --- limits ---
   const leftovers = () => spawnSync("pgrep", ["-f", "sleep 31[0-9][0-9][0-9]"], {encoding: "utf8"}).stdout.trim();
   // The scenario asks the manager itself with the same environment as the executor (managerEnvironment), not the one it was

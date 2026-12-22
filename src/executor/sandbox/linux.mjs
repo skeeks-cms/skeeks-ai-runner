@@ -19,13 +19,17 @@ import {closeServices, launchLimits, supervise, validateSpec, SandboxError} from
  *                 folder at /project read-only, the engine's service folder at /engine, a private /tmp;
  *   network       the environment has loopback only; node netbridge.mjs inside passes 127.0.0.1:3128 to the
  *                 executor's mediator (egress.mjs) and 127.0.0.1:3129 to the key gateway (gateway.mjs)
- *                 through Unix sockets mounted into the environment.
+ *                 through Unix sockets mounted into the environment;
+ *   output        the command writes stdout and stderr into files of a private tmpfs, the same netbridge.mjs
+ *                 passes them on: a program that makes its output non-blocking cannot fail on a slow reader.
  *
  * `manager: "user"` — units of the executor user's own systemd manager, all projects under that user
  * (what an unprivileged executor can do by itself). `manager: "system"` — the root helper starts the unit
  * under the project's own user (ops/sandbox/skeeks-ai-sandbox-helper.sh).
  */
 const BRIDGE = fileURLToPath(new URL("./netbridge.mjs", import.meta.url));
+/** The ceiling of the output files inside the environment; netbridge.mjs keeps them near 8 MB each. */
+const OUTPUT_MB = 128;
 const PROXY_PORT = 3128, GATEWAY_PORT = 3129, SERVICE_PORT = 3130;
 const ETC = ["/etc/ssl", "/etc/ca-certificates", "/etc/ca-certificates.conf", "/etc/pki", "/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf",
   "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types", "/etc/protocols", "/etc/services",
@@ -148,10 +152,11 @@ export function createLinuxSandbox(config, {log} = {}) {
     // Node (the bridge needs it, engines too): the executor's own binary, mounted alone when it lives outside /usr.
     if (ctx.node !== process.execPath) args.push("--ro-bind", process.execPath, ctx.node);
     const node = ctx.node;
-    if (sockets.length) {
-      args.push("--ro-bind", BRIDGE, "/run/skai/netbridge.mjs");
-      for (const socket of sockets) args.push("--ro-bind", socket.path, "/run/skai/" + socket.name);
-    }
+    args.push("--ro-bind", BRIDGE, "/run/skai/netbridge.mjs");
+    for (const socket of sockets) args.push("--ro-bind", socket.path, "/run/skai/" + socket.name);
+    // The command's stdout and stderr: files that netbridge.mjs passes on (why not the socket itself — see there).
+    if (feat.tmpfsSize) args.push("--size", String(OUTPUT_MB * 1048576));
+    args.push("--tmpfs", "/run/skai/out");
     args.push("--remount-ro", "/", "--chdir", "/work");
     const env = {PATH: cfg.path, HOME: spec.engineDir ? "/engine" : "/tmp", USER: "skai", LOGNAME: "skai", LANG: "C.UTF-8", TMPDIR: "/tmp"};
     if (ctx.proxyUrl) Object.assign(env, {HTTP_PROXY: ctx.proxyUrl, HTTPS_PROXY: ctx.proxyUrl, http_proxy: ctx.proxyUrl, https_proxy: ctx.proxyUrl,
@@ -161,8 +166,8 @@ export function createLinuxSandbox(config, {log} = {}) {
     // The first thing inside the environment is a mark «bwrap set it up, the command starts»: a failure of the
     // environment and a command that started and failed are told apart by it, not by the command's own output
     // (an engine may print «bwrap: …» itself — Codex tries its own sandbox).
-    const command = ["/bin/sh", "-c", 'echo 1 > /run/skai/started; exec "$@"', "skai-start"];
-    if (sockets.length) command.push(node, "/run/skai/netbridge.mjs", ...sockets.map(socket => socket.port + "=/run/skai/" + socket.name), "--");
+    const command = ["/bin/sh", "-c", 'echo 1 > /run/skai/started; exec "$@"', "skai-start",
+      node, "/run/skai/netbridge.mjs", ...sockets.map(socket => socket.port + "=/run/skai/" + socket.name), "--"];
     command.push(typeof spec.command === "function" ? spec.command(ctx) : spec.command, ...(typeof spec.args === "function" ? spec.args(ctx) : spec.args ?? []));
     return {options: args, command};
   }
