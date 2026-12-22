@@ -75,7 +75,7 @@ const fake = http.createServer(async (req, res) => {
       case "agentStart":
         r.starts++;
         r.status = "running";
-        return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: null, effort: null,
+        return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: r.model ?? null, effort: null,
           redelivered: r.redelivered, knowledge: {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}});
       case "get":
         return send(200, {id: r.chat, site_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
@@ -551,11 +551,41 @@ try {
     "Codex: a turn of three model calls is three calls, not one (turn.completed gives the turn's totals once; the calls come from the session journal)");
   ok(r64.finish.usage.context?.lastInput === 1000 && r64.finish.usage.context.lastCached === 800 && r64.finish.usage.context.window === 258400,
     "Codex: the context is the size of the last model call and the model's window from the session journal, not the turn's sum of calls");
+  // Two runs of one engine at once with different models (22.12.2026: a run on Luna was counted as Sol, started meanwhile):
+  // the adapter is one for all runs, the model belongs to the launch. Both ways it is reported: by the journal of a stopped
+  // launch and by the output of a finished one.
+  const twoAtOnce = async (engine, first, second) => {
+    const long = record(first, "Долгая работа FAKE:longtool", {chat: 3000 + first, engine, model: "fake-model-a"});
+    await deliver(long);
+    await waitFor(() => long.events.some(e => /sleep 3600/.test(e)), 15000, engine + " runs its long tool");
+    const short = await go(second, "Короткая работа", {chat: 3000 + second, engine, model: "fake-model-b"});
+    long.cancel = true;
+    await finished(long);
+    return [long.finish?.usage?.model, short.finish?.usage?.model];
+  };
+  const codexModels = await twoAtOnce("codex-fake", 66, 67);
+  ok(codexModels.join() === "fake-model-a,fake-model-b", "Codex: two runs at once keep each its own model in the usage (" + codexModels + ")");
+  {
+    // The same without timing: launches A and B are prepared, then the output of A and B is read.
+    const {createFolderEngine} = await import("../src/folder/index.mjs");
+    const read = async (kind, line) => {
+      const engine = await createFolderEngine(kind, {});
+      const ctx = {isolated: true, workDir: "/work", engineDir: "/engine", tmpDir: "/tmp"};
+      const launch = model => engine.launch({ctx, home: "/engine/" + kind, prompt: "", model, mcp: {url: "http://127.0.0.1:3130/mcp", token: "t"}});
+      const a = launch("model-a"), b = launch("model-b");
+      return [a, b].map(built => engine.reader({model: built.model}).push(JSON.stringify(line)).find(e => e.type === "usage")?.model).join();
+    };
+    const codex = await read("codex", {type: "turn.completed", usage: {input_tokens: 10, cached_input_tokens: 0, output_tokens: 1}});
+    const opencode = await read("opencode", {type: "step_finish", part: {tokens: {input: 10, output: 1}}});
+    ok(codex === "model-a,model-b" && opencode === "model-a,model-b", "Codex and OpenCode: the model of a usage event is the launch's own, whatever started after it (" + codex + "; " + opencode + ")");
+  }
   if (SQLITE) {
     const r63 = await stopDuringTool(63, "opencode-fake", 3063);
     const u63 = r63.finish.usage ?? {};
     ok(r63.status === "canceled" && u63.input === 2500 && u63.cached === 2000 && u63.output === 40 && u63.calls === 2 && Math.abs(u63.costUsd - 0.003) < 1e-9 && u63.costKnown === true,
       "OpenCode stopped during a tool: the first call from its output, the second from its session database, nothing twice");
+    const ocModels = await twoAtOnce("opencode-fake", 68, 69);
+    ok(ocModels.join() === "fake-model-a,fake-model-b", "OpenCode: two runs at once keep each its own model in the usage (" + ocModels + ")");
   } else ok(true, "OpenCode stopped during a tool: node:sqlite is absent on this Node, not checked");
 
   // --- deadline, a silent engine, a refusal, no answer ---

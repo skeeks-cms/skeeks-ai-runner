@@ -14,15 +14,19 @@ import path from "node:path";
  *   loginFiles           files of a subscription sign-in, relative to home (copied from auth.dir, see folder.mjs)
  *   auth, network, limits, idleSeconds, defaultModel     from the settings
  *   async launch({ctx, home, homeReal, prompt, message, session, model, effort, mcp, gateway, resumed})
- *                        → {command, args, env, stdin, files?: {[relative to home]: content}}
+ *                        → {command, args, env, stdin, model?, files?: {[relative to home]: content}}
  *                        `home` is the path inside the environment, `homeReal` on the machine; `files` are
- *                        written by the executor before the start (settings with the addresses of this launch)
- *   reader()             → {push(line) → events, end() → events}: the program's output as common events
+ *                        written by the executor before the start (settings with the addresses of this launch);
+ *                        `model` is the model of this launch, given back to reader and journal
+ *   reader({model})      → {push(line) → events, end() → events}: the program's output as common events
  *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
  *                        | {type: "usage", input, cached, output, model?, costUsd?} | {type: "result", text}
  *                        | {type: "error", message}
  *   failure(stderr, code) → a text for the employee or null
  *   version()            → the program's version line or null (check)
+ *
+ * One adapter serves every run of its engine, several at once: it keeps nothing of a launch in itself — what is known
+ * of a launch comes back through `built` (a shared «last model» once counted one run by the model of another).
  *
  * Paths and addresses come from `ctx` only (README, «Среда запуска»): /work in the closed environment, the real
  * folder without isolation. The model key is never in `env` when the engine goes through the key gateway.

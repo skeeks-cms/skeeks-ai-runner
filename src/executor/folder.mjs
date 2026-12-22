@@ -272,7 +272,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         launch.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-4000); touch(); });
         launch.stdin.on("error", () => {});
         launch.stdin.end(built.stdin ?? "");
-        const reader = engine.reader();
+        const reader = engine.reader({model: built.model ?? null});
         let chain = Promise.resolve();
         const lines = createInterface({input: launch.stdout, crlfDelay: Infinity});
         const drained = new Promise(resolve => lines.once("close", resolve));
@@ -288,7 +288,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         // does not name its model in the output; the journal does.
         if (session && engine.journal) {
           try {
-            const found = await engine.journal({home, session, since: sessionTotals, launchSince, startedAt: launchStartedAt});
+            const found = await engine.journal({home, session, since: sessionTotals, launchSince, startedAt: launchStartedAt, model: built.model ?? null});
             let extra = found?.usage ?? null;
             if (extra?.launchTotals) {
               // The totals of this launch: only what the output did not show.

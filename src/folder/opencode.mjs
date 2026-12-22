@@ -16,7 +16,6 @@ const ALLOW = ["read", "edit", "glob", "grep", "shell", "skill", "subagent", "qu
 const DENY = ["external_directory", "webfetch", "websearch", "generate_image"];
 
 export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "deepseek-v4.1-flash-free", agent = null, config: own = {}, env: extra = {}} = {}) {
-  let lastModel = null;
   return {
     loginFiles: ["data/opencode/auth.json"],
     capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: true},
@@ -31,7 +30,6 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
     },
     launch({ctx, home, prompt, session, model, mcp, gateway}) {
       const chosen = typeof model === "string" && /^[a-z0-9][a-z0-9./#-]{0,119}$/i.test(model) ? model : defaultModel;
-      lastModel = chosen;
       const fill = value => typeof value === "string" ? value.replaceAll("{gateway.url}", gateway?.url ?? "").replaceAll("{gateway.token}", gateway?.token ?? "")
         : Array.isArray(value) ? value.map(fill) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v)])) : value;
       const config = {
@@ -48,14 +46,14 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
       if (session) args.push("--session", session);
       const p = pathsOf(ctx);
       return {
-        command: bin, args, stdin: prompt,
+        command: bin, args, stdin: prompt, model: chosen,
         files: {"config/opencode/opencode.json": JSON.stringify(config, null, 2) + "\n"},
         env: {...homeEnv(ctx, home), TEMP: p.join(home, "tmp"), TMP: p.join(home, "tmp"),
           OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", ...extra},
         dirs: ["tmp"],
       };
     },
-    reader() {
+    reader({model = null} = {}) {
       const texts = new Map();
       let session = null, lastText = "";
       return jsonLines(event => {
@@ -77,7 +75,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
         if (tokens && typeof tokens === "object") {
           const read = Number(tokens.cache?.read) || 0, written = Number(tokens.cache?.write) || 0;
           out.push({type: "usage", input: (Number(tokens.input) || 0) + read + written, cached: read,
-            output: (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0), model: lastModel ?? undefined, costUsd: typeof part.cost === "number" ? part.cost : undefined});
+            output: (Number(tokens.output) || 0) + (Number(tokens.reasoning) || 0), model: model ?? undefined, costUsd: typeof part.cost === "number" ? part.cost : undefined});
         }
         return out;
       }, () => lastText ? [{type: "result", text: lastText}] : []);
@@ -90,7 +88,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
      * (`launchTotals`: the executor adds only what the output did not show). Only the session's message rows are read;
      * the database's sign-in tables are never touched. Without node:sqlite (Node 22 before 22.13) — nothing.
      */
-    async journal({home, session, startedAt}) {
+    async journal({home, session, startedAt, model: asked = null}) {
       const file = join(home, "data", "opencode", "opencode.db");
       if (!session || !existsSync(file)) return null;
       let DatabaseSync;
@@ -115,7 +113,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
           if (typeof data.model?.id === "string") model = data.model.id;
         }
         if (!total.calls) return {usage: null, model: null};
-        return {usage: {launchTotals: true, ...total, model: lastModel ?? model ?? undefined}, model: lastModel ?? model};
+        return {usage: {launchTotals: true, ...total, model: asked ?? model ?? undefined}, model: asked ?? model};
       } finally { db.close(); }
     },
   };

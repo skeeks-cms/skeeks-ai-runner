@@ -18,14 +18,12 @@ const toml = value => JSON.stringify(String(value));
 export const DISABLED_FEATURES = ["plugins", "remote_plugin", "apps"];
 
 export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}} = {}) {
-  let lastModel = null;
   return {
     loginFiles: ["auth.json"],
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
     launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
-      lastModel = model ?? null;
       const mode = ownSandbox ?? (ctx.isolated ? "off" : "workspace-write");
       const config = ["# Written by the SkeekS AI executor before every launch; edits are lost.",
         'approval_policy = "never"', ...(mode === "off" ? [] : ["sandbox_mode = " + toml(mode)])];
@@ -48,12 +46,12 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       if (session) args.push("resume", session);
       args.push("-");
       return {
-        command: bin, args, stdin: prompt,
+        command: bin, args, stdin: prompt, model: model ?? null,
         files: {"config.toml": config.join("\n") + "\n"},
         env: {...homeEnv(ctx, home), CODEX_HOME: home, SKEEKS_AI_MCP_TOKEN: mcp.token, ...(gateway ? {SKEEKS_AI_MODEL_TOKEN: gateway.token} : {}), ...extra},
       };
     },
-    reader() {
+    reader({model = null} = {}) {
       return jsonLines(event => {
         const item = event.item ?? {};
         switch (event.type) {
@@ -80,7 +78,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             // Codex reports the totals of the whole session: the executor counts the run's part (folder.mjs). Its
             // output_tokens already hold the reasoning (total_tokens = input + output in the session journal).
             return [{type: "usage", sessionTotals: true, input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
-              output: Number(u.output_tokens) || 0, model: lastModel ?? undefined}];
+              output: Number(u.output_tokens) || 0, model: model ?? undefined}];
           }
           case "turn.failed":
             return [{type: "error", message: refusal(event.error?.message)}];
@@ -105,7 +103,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
      *    output alone counts a turn as one call. A call is a growth of the thread's input totals (both records of one call
      *    carry the same totals).
      */
-    async journal({home, session, since, launchSince = since}) {
+    async journal({home, session, since, launchSince = since, model: asked = null}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
       let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
@@ -139,7 +137,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         last = {input, cached: Number(t.cached_input_tokens) || 0, output: Number(t.output_tokens) || 0};
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
-        : {sessionTotals: true, ...last, calls, model: lastModel ?? model ?? undefined};
+        : {sessionTotals: true, ...last, calls, model: asked ?? model ?? undefined};
       return {usage, calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
