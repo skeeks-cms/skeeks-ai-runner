@@ -211,7 +211,7 @@ export function runTools(s) {
         await mkdir(dirname(abs), {recursive: true});
         await resolveInside(s.workspace.draftDir, free);
         await writeFile(abs, made.content, {flag: "wx"});
-        const tokens = made.usage ? "; токены генератора: " + made.usage.input + " вх. / " + made.usage.output + " вых." : "";
+        const tokens = made.usage ? "; токены генератора: " + made.usage.input + " вх. (из кеша " + (made.usage.cached ?? 0) + ") / " + made.usage.output + " вых." : "";
         run.event("Картинка готова за " + made.seconds + " с: " + free + " · " + made.width + "×" + made.height + " · " + human(made.bytes) + tokens, "tool");
         if (s.usage) s.usage.tools++;
         return shrink({path: free, format: made.format, width: made.width, height: made.height, bytes: made.bytes, seconds: made.seconds,
