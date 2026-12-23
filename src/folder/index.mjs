@@ -22,6 +22,8 @@ import path from "node:path";
  *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
  *                        | {type: "usage", input, cached, output, model?, costUsd?} | {type: "result", text}
  *                        | {type: "error", message}
+ *                        `last: true` on an event — the program has nothing more to say and only has to end: one that does not within
+ *                        runs.engineEndSeconds is ended by the executor, its answer stands
  *   failure(stderr, code) → a text for the employee or null
  *   version()            → the program's version line or null (check)
  *

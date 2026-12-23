@@ -283,6 +283,8 @@ export function normalize(raw, base = process.cwd()) {
       maxSteps: int(runs.maxSteps, 24, 1, 200, "runs.maxSteps", problems),
       stepTimeoutSeconds: int(runs.stepTimeoutSeconds, 600, 1, 3600, "runs.stepTimeoutSeconds", problems),
       drainSeconds: int(runs.drainSeconds, 90, 0, 3600, "runs.drainSeconds", problems),
+      // An engine that has given its answer (`last`, src/folder/index.mjs) and still does not end is ended after this time.
+      engineEndSeconds: int(runs.engineEndSeconds, 30, 1, 600, "runs.engineEndSeconds", problems),
       // Pauses before the repeats of an answer the service did not take (agentFinish): the run is never done again for it.
       finishRetrySeconds: finishRetries(runs.finishRetrySeconds, problems),
       // A change of a site whose answer was lost is taken for «not made» only after this time (acts.mjs).

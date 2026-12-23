@@ -304,7 +304,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     };
 
     const idle = new AbortController();
-    let idleTimer = null;
+    // The program has given its answer and has only to end (`last`). It once did not for twenty minutes, and the finished work was
+    // reported as a failure: such a program is ended here, with everything it said and counted.
+    const answered = new AbortController();
+    let idleTimer = null, endTimer = null;
     const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => idle.abort(), engine.idleSeconds * 1000); };
     let copied = [];
     try {
@@ -320,7 +323,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           limits: {...engine.limits, ...(ws.limits?.diskMb ? {diskMb: Math.min(ws.limits.diskMb, engine.limits?.diskMb ?? Infinity)} : {}),
             timeoutSeconds: Math.max(1, Math.ceil((run.deadlineAt - Date.now()) / 1000) + 30)},
           network: engine.network,
-          signal: AbortSignal.any([signal, idle.signal]),
+          signal: AbortSignal.any([signal, idle.signal, answered.signal]),
           // The addresses of this launch are known only here: the engine's settings are written before its start.
           setup: async ctx => {
             const p = pathsOf(ctx);
@@ -347,8 +350,13 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         let chain = Promise.resolve();
         const lines = createInterface({input: launch.stdout, crlfDelay: Infinity});
         const drained = new Promise(resolve => lines.once("close", resolve));
-        lines.on("line", line => { touch(); stdout = (stdout + line.slice(0, 2000) + "\n").slice(-4000); chain = chain.then(async () => { for (const event of reader.push(line)) await onEvent(event); }).catch(error => run.log.warn("engine.event", {run: run.id, error})); });
+        lines.on("line", line => { touch(); stdout = (stdout + line.slice(0, 2000) + "\n").slice(-4000); chain = chain.then(async () => { for (const event of reader.push(line)) { await onEvent(event); clearTimeout(endTimer); if (event.last && !failure) endTimer = setTimeout(() => answered.abort(), run.config.runs.engineEndSeconds * 1000); } }).catch(error => run.log.warn("engine.event", {run: run.id, error})); });
         const done = await launch.done;
+        clearTimeout(endTimer);
+        if (answered.signal.aborted && !signal.aborted && done.reason === "aborted") {
+          run.log.warn("engine.lingered", {run: run.id, engine: engine.id, seconds: Math.round(done.seconds)});
+          Object.assign(done, {reason: "exit", code: 0, ok: true, error: null});
+        }
         await Promise.race([drained, new Promise(resolve => setTimeout(resolve, 2000))]);
         await chain;
         for (const event of reader.end()) await onEvent(event);
@@ -422,6 +430,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
       return reply;
     } finally {
       clearTimeout(idleTimer);
+      clearTimeout(endTimer);
       mcp.stop();
       await loginBack(copied, run.log, run.id);
     }

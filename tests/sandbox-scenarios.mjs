@@ -199,6 +199,12 @@ if (LINUX) {
   // --- streams and exit code ---
   r = await sh("cat; echo err >&2; exit 7", {input: "через stdin"});
   ok(r.stdout === "через stdin" && r.stderr.includes("err") && r.code === 7 && !r.ok && r.error === null, "потоки и код завершения передаются");
+  ok(r.stderr === "err\n", "мост среды завершается сам и ничего не добавляет к потокам команды", JSON.stringify(r.stderr));
+  r = await launch(sandbox, {...base, command: ctx => ctx.node, args: ["-e", "process.kill(process.pid, 'SIGKILL')"]});
+  ok(r.reason === "exit" && r.code === 137 && r.stderr === "", "команда, снятая сигналом, — код 128 и номер сигнала", JSON.stringify(r));
+  const codes = [];
+  for (let i = 0; i < 40; i++) codes.push(sh("echo " + i + "; exit " + (i % 5)).then(one => one.code === i % 5 && one.stdout === i + "\n" && one.stderr === "" && one.seconds < 20));
+  ok((await Promise.all(codes)).every(Boolean), "сорок коротких запусков подряд: у каждого свой код и вывод, ни один не завис");
   r = await launch(sandbox, {...base, command: "/usr/bin/skeeks-ai-no-such-program"});
   ok(!r.ok && r.reason === "exit" && r.code === 127 && r.started === true, "несуществующая программа — отказ с кодом 127, а не зависание", JSON.stringify(r));
   // A command that started and failed printing «bwrap: …» itself (Codex tries its own sandbox inside ours) is not «not started».

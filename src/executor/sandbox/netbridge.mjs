@@ -7,17 +7,24 @@
  *   output    the command's stdout and stderr are files of a small private tmpfs, and this program passes what
  *             is written there to the executor (see `relay`).
  *
- * Then it starts the command, hands over its exit code and ends with it.
+ * Then it starts the command, hands over its exit code and ends with it. The code goes through a file (EXIT) and this program
+ * ends by SIGKILL to itself: process.exit() of Node hung for good twice (22 and 23.12.2026, once with V8's helper threads off),
+ * waiting for a thread of its own while an engine had long given its answer. The shell that started it (linux.mjs) reads the code.
  *
  *   node netbridge.mjs [<port>=<socket> …] -- <command> [args…]
  *
  * No dependencies and no imports from the package: only this file is mounted into the environment.
  */
 import net from "node:net";
-import {fstatSync, ftruncateSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, watch} from "node:fs";
+import {fstatSync, ftruncateSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, watch, writeFileSync} from "node:fs";
 import {spawn} from "node:child_process";
 
-const OUT = "/run/skai/out";
+const OUT = "/run/skai/out", EXIT = OUT + "/exit";
+/** The end without anything of Node's own: nothing is left to be waited for, what was written is with the executor. */
+const leave = code => {
+  try { writeFileSync(EXIT, code + "\n"); } catch { process.exit(code); }
+  process.kill(process.pid, "SIGKILL");
+};
 const CHUNK = 256 * 1024;
 
 const argv = process.argv.slice(2);
@@ -145,9 +152,9 @@ try {
   err = relay("stderr", process.stderr);
 } catch (error) {
   await say("skeeks-ai: мост среды не запустился: " + error.message + "\n");
-  process.exit(125);
+  leave(125);
 }
-const finish = async code => { ended = true; await Promise.all([out.end(), err.end()]); process.exit(code); };
+const finish = async code => { ended = true; await Promise.all([out.end(), err.end()]); leave(code); };
 child = spawn(command, args, {stdio: ["inherit", out.fd, err.fd]});
 // A stopped command gets the signal only after it goes on.
 const pass = name => { child.kill(name); child.kill("SIGCONT"); };

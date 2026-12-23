@@ -168,7 +168,7 @@ const SQLITE = await import("node:sqlite").then(() => true, () => false);
 const config = {
   listen: {host: "127.0.0.1", port: PORT},
   service: {url: SERVICE, bridgeKeyFile: keyFile},
-  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3, finishRetrySeconds: [0.3, 0.3]},
+  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 3, maxSteps: 24, stepTimeoutSeconds: 4, drainSeconds: 3, finishRetrySeconds: [0.3, 0.3], engineEndSeconds: 2},
   engines: {
     test: {enabled: true, mode: "folder", network: false, idleSeconds: 60},
     "test-idle": {enabled: true, mode: "folder", network: false, idleSeconds: 5},
@@ -549,6 +549,10 @@ try {
   const r98 = await go(98, "Дальше FAKE:forgets", {chat: 3062, engine: "codex-fake"});
   ok(r98.status === "succeeded" && r98.finish.usage?.input === 1000 && r98.finish.usage.cached === 800 && r98.finish.usage.output === 0 && r98.finish.usage.calls === 1,
     "Codex after a stop forgets the cut answer and its totals shrink: the next run still counts its own call, not the whole session again");
+  const lingered = Date.now(), r97 = await go(97, "Готово FAKE:lingers", {chat: 3062, engine: "codex-fake"});
+  ok(r97.status === "succeeded" && /готово/.test(r97.finish.text) && r97.finish.usage?.input === 1000 && r97.finish.usage.calls === 1 && Date.now() - lingered < 12000
+    && journal.some(l => l.includes('"engine.lingered"') && l.includes('"run":97')),
+    "an engine that has answered and does not end: ended after runs.engineEndSeconds, the answer and the usage stand (" + (Date.now() - lingered) + " ms)");
   const r65 = await go(65, "Три обращения FAKE:calls=3", {chat: 3062, engine: "codex-fake"});
   ok(r65.status === "succeeded" && r65.finish.usage?.calls === 3 && r65.finish.usage.tools === 3 && r65.finish.usage.input === 3005,
     "Codex: a turn of three model calls is three calls, not one (turn.completed gives the turn's totals once; the calls come from the session journal)");

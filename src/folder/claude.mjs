@@ -92,7 +92,7 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
             // The CLI reports the cost of the whole session, earlier runs of a resumed session included.
             sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined});
           if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});
-          else if (typeof event.result === "string") out.push({type: "result", text: event.result});
+          else if (typeof event.result === "string") out.push({type: "result", text: event.result, last: true});
           return out;
         }
         return [];

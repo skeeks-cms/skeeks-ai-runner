@@ -128,5 +128,7 @@ async function folderEngine() {
   }
   out({type: "item.completed", item: {id: "item_3", type: "agent_message", text: "Подставной Codex: готово."}});
   out({type: "turn.completed", usage: {input_tokens: totals.input_tokens, cached_input_tokens: totals.cached_input_tokens, output_tokens: totals.output_tokens}});
+  // FAKE:lingers — the answer is given, the program never ends (23.12.2026).
+  if (/FAKE:lingers/.test(prompt)) await sleep(3600);
   process.exit(0);
 }

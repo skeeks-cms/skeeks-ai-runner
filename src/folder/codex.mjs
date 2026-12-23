@@ -78,7 +78,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
             // Codex reports the totals of the whole session: the executor counts the run's part (folder.mjs). Its
             // output_tokens already hold the reasoning (total_tokens = input + output in the session journal).
             return [{type: "usage", sessionTotals: true, input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
-              output: Number(u.output_tokens) || 0, model: model ?? undefined}];
+              output: Number(u.output_tokens) || 0, model: model ?? undefined, last: true}];
           }
           case "turn.failed":
             return [{type: "error", message: refusal(event.error?.message)}];
