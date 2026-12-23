@@ -96,6 +96,8 @@ async function folderEngine() {
   if (existing) for (const line of readFileSync(journal, "utf8").split("\n")) {
     try { const t = JSON.parse(line).payload?.thread_token_usage; if (t) Object.assign(totals, t); } catch {}
   }
+  // FAKE:forgets — what a real Codex does after a stop: the cut answer is not in the totals of the resumed session.
+  if (existing && /FAKE:forgets/.test(prompt)) totals.output_tokens = Math.max(0, totals.output_tokens - 45);
   const write = record => appendFileSync(journal, JSON.stringify({timestamp: new Date().toISOString(), ...record}) + "\n");
   if (!existing) write({type: "session_meta", payload: {id: session}});
   write({type: "turn_context", payload: {model: FAKE_MODEL}});

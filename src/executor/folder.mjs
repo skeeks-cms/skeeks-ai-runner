@@ -263,8 +263,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           if (event.sessionTotals) {
             // The engine counts from the start of its session: the run's part is the difference with the last report.
             const now = {input: Number(event.input) || 0, cached: Number(event.cached) || 0, output: Number(event.output) || 0};
-            const before = sessionTotals && now.input >= sessionTotals.input && now.output >= sessionTotals.output ? sessionTotals : {input: 0, cached: 0, output: 0};
-            event = {...event, input: now.input - before.input, cached: Math.max(0, now.cached - before.cached), output: now.output - before.output};
+            // After a stop Codex may forget the answer it was cut in: its totals then go on from a little less than the journal had.
+            // That is the same session, never a new one (a new one has another id): counted from zero, the next run would pay for the
+            // whole chat. Only a total that has fallen to less than half is a count begun anew.
+            const before = sessionTotals && now.input * 2 >= sessionTotals.input ? sessionTotals : {input: 0, cached: 0, output: 0};
+            event = {...event, input: Math.max(0, now.input - before.input), cached: Math.max(0, now.cached - before.cached), output: Math.max(0, now.output - before.output)};
             sessionTotals = now;
             await savePointer();
           }

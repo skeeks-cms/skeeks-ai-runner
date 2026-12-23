@@ -546,6 +546,9 @@ try {
   const r64 = await go(64, "Продолжи", {chat: 3062, engine: "codex-fake"});
   ok(r64.status === "succeeded" && r64.finish.usage?.input === 1000 && r64.finish.usage.calls === 1 && r64.finish.usage.model === "gpt-fake-5",
     "Codex by a subscription: the next run of the chat counts only its own call (nothing of the stopped run twice) and names the model from the journal");
+  const r98 = await go(98, "Дальше FAKE:forgets", {chat: 3062, engine: "codex-fake"});
+  ok(r98.status === "succeeded" && r98.finish.usage?.input === 1000 && r98.finish.usage.cached === 800 && r98.finish.usage.output === 0 && r98.finish.usage.calls === 1,
+    "Codex after a stop forgets the cut answer and its totals shrink: the next run still counts its own call, not the whole session again");
   const r65 = await go(65, "Три обращения FAKE:calls=3", {chat: 3062, engine: "codex-fake"});
   ok(r65.status === "succeeded" && r65.finish.usage?.calls === 3 && r65.finish.usage.tools === 3 && r65.finish.usage.input === 3005,
     "Codex: a turn of three model calls is three calls, not one (turn.completed gives the turn's totals once; the calls come from the session journal)");
