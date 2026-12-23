@@ -166,8 +166,10 @@ export function createLinuxSandbox(config, {log} = {}) {
     // The first thing inside the environment is a mark «bwrap set it up, the command starts»: a failure of the
     // environment and a command that started and failed are told apart by it, not by the command's own output
     // (an engine may print «bwrap: …» itself — Codex tries its own sandbox).
+    // --v8-pool-size=0: without V8's helper threads. Once in some sixty runs Node hung for good in process.exit() waiting for
+    // such a thread (23.12.2026: Codex had finished, its answer never came); the small program inside does not need them.
     const command = ["/bin/sh", "-c", 'echo 1 > /run/skai/started; exec "$@"', "skai-start",
-      node, "/run/skai/netbridge.mjs", ...sockets.map(socket => socket.port + "=/run/skai/" + socket.name), "--"];
+      node, "--v8-pool-size=0", "/run/skai/netbridge.mjs", ...sockets.map(socket => socket.port + "=/run/skai/" + socket.name), "--"];
     command.push(typeof spec.command === "function" ? spec.command(ctx) : spec.command, ...(typeof spec.args === "function" ? spec.args(ctx) : spec.args ?? []));
     return {options: args, command};
   }

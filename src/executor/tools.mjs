@@ -118,7 +118,7 @@ function restTools(s, target, {note, refuse}) {
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           return propose(s, {tool: tool.name, args}, site, {note, refuse});
         }
-        note(words.label(stepLabel(tool.name)));
+        note(words.label(stepLabel(tool.name, site ? "сайту" : undefined)));
         if (s.usage) s.usage.tools++;
         try {
           return shrink((await api("/tools/" + tool.name, args)).data);

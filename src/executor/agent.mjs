@@ -30,9 +30,10 @@ const subjects = [["cms_ai_current_user", "ваш профиль"], ["cms_conten
   ["cms_deal", "услуги"], ["cms_project", "проекты"], ["cms_worker", "сотрудников"], ["cms_user", "пользователей"], ["cms_proposal", "предложения"],
   ["cms_telephony", "звонки"], ["cms_sms", "SMS"], ["cms_storage", "файлы"], ["shop_bill", "счета"], ["shop_order", "заказы"],
   ["shop_payment", "платежи"], ["shop_", "магазин"], ["site_template", "шаблоны страниц"]];
-export function stepLabel(name) {
+/** `where` — whose operation it is, for a name without a subject of its own. */
+export function stepLabel(name, where = "CRM") {
   const subject = subjects.find(([prefix]) => name.startsWith(prefix))?.[1];
-  if (!subject) return "Обращаюсь к CRM: " + name;
+  if (!subject) return "Обращаюсь к " + where + ": " + name;
   if (/_stats$|_count$/.test(name)) return "Считаю " + subject;
   if (/_resolve$|_search$|_duplicate_check$/.test(name)) return "Ищу " + subject;
   return "Смотрю " + subject;
