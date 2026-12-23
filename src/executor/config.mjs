@@ -285,6 +285,8 @@ export function normalize(raw, base = process.cwd()) {
       drainSeconds: int(runs.drainSeconds, 90, 0, 3600, "runs.drainSeconds", problems),
       // Pauses before the repeats of an answer the service did not take (agentFinish): the run is never done again for it.
       finishRetrySeconds: finishRetries(runs.finishRetrySeconds, problems),
+      // A change of a site whose answer was lost is taken for «not made» only after this time (acts.mjs).
+      settleSeconds: int(runs.settleSeconds, 65, 1, 600, "runs.settleSeconds", problems),
     },
     engines: {},
     browser: {enabled: raw.browser?.enabled !== false, playwright: raw.browser?.playwright ? expand(raw.browser.playwright, base) : "playwright",

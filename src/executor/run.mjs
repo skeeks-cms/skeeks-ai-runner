@@ -66,6 +66,8 @@ export class Run {
     this.lease = delivery.lease;
     this.project = delivery.project;
     this.timeLimitSeconds = delivery.timeLimitSeconds;
+    // «Подтверждать за меня»: no CRM, changes of the site are made inside the run (acts.mjs).
+    this.auto = delivery.auto === true;
     this.token = token;
     this.config = config;
     this.log = log;
@@ -162,7 +164,7 @@ export class Run {
       response = await fetch(this.service.url + "/ai-chat-store/index", {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
         headers: {authorization: "Bearer " + this.token, "content-type": "application/json", "x-skeeks-ai-bridge": this.bridgeKey},
-        body: this.hide(JSON.stringify({op, id: this.chat, run: this.id, lease: this.lease, ...fields})),
+        body: this.hide(JSON.stringify({...fields, op, id: this.chat, run: this.id, lease: this.lease})),
       });
     } catch (error) {
       throw Object.assign(new Error("Сервис SkeekS AI недоступен."), {bridgeUnavailable: true, cause: error});

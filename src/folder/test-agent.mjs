@@ -16,6 +16,10 @@
  *   #steps=N            N tool events one after another
  *   #promptdump=PATH    write the whole prompt of the executor to PATH of the draft
  *   #prompthas=TEXT     show «промт:TEXT=да|нет»: whether the executor's prompt holds TEXT
+ *   #remember=BASE64    keep the text in the engine's own folder, as a program keeps what it has read
+ *   #seek=BASE64        show «метка=есть|нет»: whether the text is in anything the program can read — its folders, the prompt, the
+ *                       environment
+ *   #twice=TOOL:JSON    the same tool twice at the same moment
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
  *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
  *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
@@ -23,7 +27,7 @@
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
  * directives are done: a run continued after a restart goes on from the directive it was stopped at.
  */
-import {appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
 import {dirname, join} from "node:path";
@@ -121,6 +125,32 @@ for (let index = start; index < directives.length; index++) {
     }
     case "promptdump": writeFileSync(inside(arg), String(input.prompt ?? "")); shown.push("промт записан"); break;
     case "prompthas": shown.push("промт:" + arg + "=" + (String(input.prompt ?? "").includes(arg) ? "да" : "нет")); break;
+    case "remember": writeFileSync(join(home, "memory.txt"), Buffer.from(arg, "base64")); break;
+    case "seek": {
+      const found = [], wanted = Buffer.from(arg, "base64").toString("utf8");
+      const walk = (dir, depth = 0) => {
+        let entries; try { entries = readdirSync(dir, {withFileTypes: true}); } catch { return; }
+        for (const entry of entries) {
+          const path = join(dir, entry.name);
+          if (entry.isDirectory()) { if (depth < 12) walk(path, depth + 1); continue; }
+          if (!entry.isFile()) continue;
+          try { if (readFileSync(path).toString("latin1").includes(Buffer.from(wanted).toString("latin1"))) found.push(path); } catch {}
+        }
+      };
+      // In the closed environment everything of the chat lies in these; without it — the folders the program is given.
+      for (const dir of process.platform === "linux" && process.cwd() === "/work" ? ["/work", "/project", "/engine", "/tmp", "/run", "/home", "/root", "/srv", "/opt", "/var/tmp"]
+        : [process.cwd(), process.env.SKEEKS_AI_PROJECT, dirname(home)]) if (dir) walk(dir);
+      if (raw.includes(wanted)) found.push("prompt");
+      if (JSON.stringify(process.env).includes(wanted)) found.push("env");
+      shown.push("метка=" + (found.length ? "есть:" + found.map(path => path.split(/[\\/]/).slice(-3).join("/")).join("+") : "нет"));
+      break;
+    }
+    case "twice": {
+      if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
+      const both = await Promise.all([1, 2].map(() => mcp("tools/call", {name: head, arguments: tail ? JSON.parse(tail) : {}})));
+      shown.push("дважды=" + both.map(result => result.isError ? "ошибка" : "да").join(","));
+      break;
+    }
     case "mcplist": {
       if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
       shown.push("инструменты=" + (await mcp("tools/list", {})).tools.map(tool => tool.name).join(","));

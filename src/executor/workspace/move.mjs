@@ -3,6 +3,7 @@ import {dirname, join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {folderBytes} from "../sandbox/launch.mjs";
 import {WorkspaceError, resolveInside} from "./paths.mjs";
+import {ENGINE_FOLDERS} from "../../folder/index.mjs";
 
 /**
  * A chat goes to another project (platform-plan crm/ai-projects.md, section 7; README, «Перенос чата в другой проект»):
@@ -173,7 +174,7 @@ export class Moves {
     const dropped = await ws.storage.ignored(p);
 
     const target = await ws.ensureProject(to), usage = await ws.storage.usage(to);
-    const bytes = changed.reduce((sum, c) => sum + c.size * 2, 0) + usage.parts.repo + usage.parts.current + await folderBytes([p.engine]);
+    const bytes = changed.reduce((sum, c) => sum + c.size * 2, 0) + usage.parts.repo + usage.parts.current + await folderBytes(ENGINE_FOLDERS.map(name => join(p.chatDir, name)));
     await ws.storage.room(to, bytes, "места для файлов переносимого чата нет");
     await fs.rm(dir, {recursive: true, force: true});
     const fresh = join(dir, "new"), work = join(fresh, "work"), git = join(fresh, "git"), d = {gitDir: git, workTree: work};
@@ -230,9 +231,10 @@ export class Moves {
     if (existsSync(fresh)) {
       await rename(p.chatDir, old);
       // The sessions of the engines are the chat's: they go on in the new draft.
-      if (existsSync(join(old, "engine"))) {
-        await fs.rm(join(fresh, "engine"), {recursive: true, force: true});
-        await fs.rename(join(old, "engine"), join(fresh, "engine"));
+      for (const name of ENGINE_FOLDERS) {
+        if (!existsSync(join(old, name))) continue;
+        await fs.rm(join(fresh, name), {recursive: true, force: true});
+        await fs.rename(join(old, name), join(fresh, name));
       }
       // Nothing of this chat can live there; a leftover would keep the new draft out.
       await fs.rm(t.chatDir, {recursive: true, force: true});

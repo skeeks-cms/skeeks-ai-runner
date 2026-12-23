@@ -69,6 +69,8 @@ try {
     await put(d.draftDir, "node_modules/x/index.js", "1");
     await fs.rm(join(d.draftDir, "drop.txt"));
     await put(d.engineDir, "codex/skeeks-session.json", JSON.stringify({session: "s-1"}));
+    // The folder of runs without the CRM («Подтверждать за меня») lies beside it.
+    await put(ws.paths(A, chat).engineSite, "codex/skeeks-session.json", JSON.stringify({session: "s-2"}));
   });
   // Left uncommitted by hand: an upload into the draft after the run.
   await put(ws.paths(A, chat).draft, "late.txt", "не закоммичено");
@@ -93,7 +95,8 @@ try {
   ok(!(await paths(ws, B, chat)).some(p => p === "shared/own.txt" || p === "secret-a.txt"), "files of the former project the chat did not change stay there");
   const objects = await ws.git({gitDir: ws.paths(B, chat).draftGit}, ["log", "--all", "--format=%s", "--name-only"]);
   ok(!objects.text.includes("secret-a.txt") && !objects.text.includes("Поручение"), "the history of the former project is not in the new draft");
-  ok(JSON.parse(await fs.readFile(join(ws.paths(B, chat).engine, "codex", "skeeks-session.json"), "utf8")).session === "s-1", "the engine's session goes with the chat");
+  ok(JSON.parse(await fs.readFile(join(ws.paths(B, chat).engine, "codex", "skeeks-session.json"), "utf8")).session === "s-1"
+    && JSON.parse(await fs.readFile(join(ws.paths(B, chat).engineSite, "codex", "skeeks-session.json"), "utf8")).session === "s-2", "both sessions of the engine go with the chat: the ordinary one and the one without the CRM");
   ok((await ws.blobs.get(B, B + "/" + key)).equals(file) && (await ws.blobs.get(A, A + "/" + key)).equals(file), "the attachment is in the new project's store (the former one is cleaned by the list of keys)");
   const diff = await ws.diff(B, chat);
   ok(moved.draft.state === "active" && moved.draft.changed === diff.files.length && diff.files.find(f => f.path === "index.html")?.op === "modify" && diff.diverged.length === 0,
@@ -140,7 +143,7 @@ try {
   const first = await open(seed);
   await first.write(1, null, "a.txt", Buffer.from("А"));
   await first.write(2, null, "b.txt", Buffer.from("Б"));
-  await work(first, 1, 9, 1, async d => { await put(d.draftDir, "mine.txt", "моё"); await put(d.engineDir, "codex/skeeks-session.json", "{}"); });
+  await work(first, 1, 9, 1, async d => { await put(d.draftDir, "mine.txt", "моё"); await put(d.engineDir, "codex/skeeks-session.json", "{}"); await put(join(d.engineDir, "..", "engine-site"), "codex/skeeks-session.json", "{}"); });
   const attachment = (await first.blobs.put(1, Buffer.from("файл чата"))).sha256;
   const [share, shares] = (process.argv[3] ?? "1/1").split("/").map(Number);
   for (let k = share; ; k += shares) {
@@ -162,7 +165,7 @@ try {
     // The machine starts again on the same folders.
     const after = await open(at);
     const info = await after.lifecycle.chatInfo(9), project = info?.project;
-    const whole = await text(after, project, 9, "mine.txt") === "моё" && existsSync(join(after.paths(project, 9).engine, "codex", "skeeks-session.json"));
+    const whole = await text(after, project, 9, "mine.txt") === "моё" && existsSync(join(after.paths(project, 9).engine, "codex", "skeeks-session.json")) && existsSync(join(after.paths(project, 9).engineSite, "codex", "skeeks-session.json"));
     if (!whole || (await fs.readdir(join(at, "moves"))).length) throw new Error("FAILED: crash before step " + k + ": the chat is not whole in project " + project);
     if (project === 2) finishedAtTarget++; else stayed++;
     // The service repeats its request: whatever the crash left, the chat ends in the new project.

@@ -163,10 +163,10 @@ try {
   }
 
   await start();
-  ok((await (await fetch(EXEC + "/health/ready")).json()).contract.join() === "1,2", "the executor names the contracts it understands");
+  ok((await (await fetch(EXEC + "/health/ready")).json()).contract.join() === "1,2,3", "the executor names the contracts it understands");
   {
     const r = order("x"), v = async extra => { const a = await deliver(r, extra); return a.status + " " + a.body.error; };
-    ok(/^400 Неподдерживаемая версия договора: 3/.test(await v({version: 3})) && /^422 Адрес сайта/.test(await v({targets: [{kind: "site", url: "http://127.0.0.1:" + sites.port, key: r.siteKey}]})) && r.status === "queued",
+    ok(/^400 Неподдерживаемая версия договора: 4/.test(await v({version: 4})) && /^422 Адрес сайта/.test(await v({targets: [{kind: "site", url: "http://127.0.0.1:" + sites.port, key: r.siteKey}]})) && r.status === "queued",
       "an unknown contract and a site outside the platform are refused before any work");
   }
 

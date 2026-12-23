@@ -10,8 +10,9 @@ import {human} from "./workspace/storage.mjs";
 import {ImageFailure} from "./images.mjs";
 import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
 import {brief} from "../folder/index.mjs";
-import {preparePublish, previewSite} from "./site.mjs";
-import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
+import {preparePublish, previewSite, sending} from "./site.mjs";
+import {act} from "./acts.mjs";
+import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
 /**
  * Tools of the executor's MCP server for an engine that works in its folder (technical project, section 5.2).
@@ -30,6 +31,9 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, stepLabel, st
  * same means instead of installing drawing programs or sending prompts to public sites.
  * site_publish proposes to send a file of the draft to the project's site (site.mjs): the bytes are kept at once, the confirmed
  * run sends exactly them.
+ *
+ * In the mode «Подтверждать за меня» (run.auto) a write on the site goes through acts.mjs: the service allows it at once, turns it
+ * into the same confirmation or refuses. Nothing here decides which.
  */
 const MAX_FILES = 4;
 const MAX_REFERENCES = 4;
@@ -104,7 +108,7 @@ function restTools(s, target, {note, refuse}) {
     },
     {
       name: kind + "_call",
-      description: words.call + " Чтение выполняется сразу. Запись НЕ выполняется: она ставится на подтверждение сотрудником — после такого ответа заверши работу и сообщи, что ждёт подтверждения.",
+      description: words.call + (run.auto ? " Чтение и обычные изменения выполняются сразу, прежнее состояние сохраняется. Если изменение требует подтверждения сотрудника, ответ скажет об этом — тогда заверши работу." : " Чтение выполняется сразу. Запись НЕ выполняется: она ставится на подтверждение сотрудником — после такого ответа заверши работу и сообщи, что ждёт подтверждения."),
       inputSchema: object({name: {type: "string"}, arguments: {type: "object"}}, ["name"]),
       async call({name, arguments: args = {}}) {
         const tool = (await catalog()).names.get(name);
@@ -116,6 +120,7 @@ function restTools(s, target, {note, refuse}) {
         }
         if (isWrite(tool)) {
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
+          if (site && run.auto) return change(s, target, await siteChange(s, target, tool.name, args), {tool: tool.name, args}, {note, refuse});
           return propose(s, {tool: tool.name, args}, site, {note, refuse});
         }
         note(words.label(stepLabel(tool.name, site ? "сайту" : undefined)));
@@ -138,6 +143,27 @@ function propose(s, action, site, {note, refuse}) {
   s.pending = {id: random(), ...action, messageId: s.messageId, ...(site ? {target: "site", site: s.run.targets.site.origin} : {})};
   note("Готовлю действие " + (site ? "на сайте " : "") + "на подтверждение: " + action.tool);
   return "Действие «" + action.tool + "» " + (site ? "на сайте проекта " : "") + "поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.";
+}
+
+/**
+ * A write on the site in the mode «Подтверждать за меня»: `operation` — what goes to the site, `action` — how it is proposed to
+ * the employee when the service says to ask (with the arguments the service has put right).
+ */
+async function change(s, target, operation, action, {note, refuse}) {
+  if (s.usage) s.usage.tools++;
+  const made = await act(s, target, operation);
+  if (made.state === "ask") {
+    const args = action.tool === operation.tool && !operation.file ? made.args : {...action.args, ...(action.args.publish !== undefined && made.args.publish !== undefined ? {publish: made.args.publish} : {})};
+    action.attach?.();
+    const {attach, ...rest} = action;
+    return propose(s, {...rest, args, ...(made.reason ? {reason: made.reason} : {})}, true, {note, refuse}) + (made.reason ? " Причина вопроса: " + made.reason : "");
+  }
+  if (made.state === "done") {
+    const data = made.data && typeof made.data === "object" ? Object.fromEntries(Object.entries(made.data).filter(([key]) => !/^(description_(full|short)|properties|property_definitions|changed_config|edit_url)$/.test(key))) : made.data;
+    return shrink({done: made.title, ...(made.notice ? {notice: made.notice} : {}), ...(made.record?.path ? {site_path: made.record.path} : {}), result: data}, 8000);
+  }
+  if (made.state === "unknown") return refuse("Сайт не ответил, и неясно, выполнено ли изменение: " + made.reason + " Не повторяй его: сначала прочитай запись на сайте или найди её в списке.");
+  return refuse((made.state === "refused" ? "Сайт отказал, ничего не изменено: " : "") + made.reason);
 }
 
 /** Tools of the run: a set of REST tools for each of its targets, the rest for every run. */
@@ -279,14 +305,16 @@ export function runTools(s) {
     },
     ...(site ? [{
       name: "site_publish",
-      description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас.",
+      description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). " + (run.auto ? "Обычная отправка выполняется сразу; новый раздел создаётся неопубликованным — опубликуй его, когда готов, через site_call." : "Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас."),
       inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, parent_id: {type: "integer", minimum: 1}, name: {type: "string", maxLength: 200}, publish: {type: "boolean"}}, ["path"]),
       async call(args) {
         if (s.pending) return refuse(WAITING(s.pending.tool));
         const ready = await preparePublish(s, args);
         if (typeof ready === "string") return refuse(ready);
         // The employee opens and confirms the same file: it goes with the answer, beside the files the engine attached.
-        s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}];
+        const attach = () => { s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}]; };
+        if (run.auto) return change(s, site, sending(ready.args, ready.content), {tool: "site_publish", args: ready.args, blob: ready.blob, attach}, {note, refuse});
+        attach();
         return propose(s, {tool: "site_publish", args: ready.args, blob: ready.blob}, true, {note, refuse});
       },
     }] : []),

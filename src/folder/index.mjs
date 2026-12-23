@@ -67,6 +67,12 @@ export async function createFolderEngine(kind, options = {}) {
  * continue a session (Codex — sessions/ and state_*.sqlite, Claude — projects/, OpenCode — data/opencode/): these
  * are left out of the backups (backup.mjs) and removed when a draft is archived (storage.mjs).
  */
+/**
+ * Folders of a chat's engines beside its draft: the ordinary one and the one of the mode «Подтверждать за меня» (contract 3). The
+ * second never sees the first: its sessions hold what the CRM answered. Whatever keeps, moves, packs or measures engine folders
+ * goes through this list.
+ */
+export const ENGINE_FOLDERS = ["engine", "engine-site"];
 export const ENGINE_CACHES = ["*/cache", "codex/plugins/cache", "codex/.tmp", "codex/tmp", "opencode/tmp"];
 
 /** Path helpers of the launch environment: POSIX inside the closed one, the machine's own without isolation. */

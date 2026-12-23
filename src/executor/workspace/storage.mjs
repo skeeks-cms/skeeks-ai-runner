@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {folderBytes} from "../sandbox/launch.mjs";
 import {WorkspaceError} from "./paths.mjs";
-import {ENGINE_CACHES} from "../../folder/index.mjs";
+import {ENGINE_CACHES, ENGINE_FOLDERS} from "../../folder/index.mjs";
 
 /**
  * Storage of the working folders (technical project ai-workspaces.md, sections 2.7, 3.4 and 6; step З1в-6):
@@ -11,7 +11,7 @@ import {ENGINE_CACHES} from "../../folder/index.mjs";
  * not used for a long time, git maintenance, temporary files and the machine's disk.
  *
  *   <root>/archive/<project>/<chat>/draft.bundle   the draft's git (all its refs), `git bundle`
- *   <root>/archive/<project>/<chat>/engine/        the chat's engine folder (sessions), moved as it is
+ *   <root>/archive/<project>/<chat>/engine/        the chat's engine folders (sessions; ENGINE_FOLDERS), moved as they are
  *   <root>/archive/<project>/<chat>/state.json     written last: only with it the archive is the chat's draft
  *                                                 (`dropped` — files Git does not keep, not packed: node_modules, dist…)
  *   <root>/store/<project>/.sweep.json             objects the CRM did not list, since when (two-pass cleanup)
@@ -186,12 +186,12 @@ export class Storage {
    * environment watches the draft folder (and the engine folder) against it: the project's files plus draftMb,
    * never above what is left of the project's quota.
    */
-  async runRoom(project, chat) {
+  async runRoom(project, chat, engine = this.ws.paths(project, chat).engine) {
     const usage = await this.measure(project);
     if (usage.used >= usage.quota) throw this.full(usage);
     const p = this.ws.paths(project, chat);
     const chatBytes = usage.chats.find(c => c.chat === chat && c.state === "active")?.bytes ?? 0;
-    const watched = await folderBytes([p.draft, p.engine]);
+    const watched = await folderBytes([p.draft, engine]);
     const limit = Math.min(usage.parts.current + this.cfg.quota.draftBytes, usage.quota - (usage.used - chatBytes) - (chatBytes - watched));
     if (limit - watched < MB) {
       throw new WorkspaceError(507, "Черновик чата занимает " + human(watched) + " — это предел для черновика (" + human(Math.max(limit, 0)) + ": файлы проекта и ещё " +
@@ -315,10 +315,12 @@ export class Storage {
         await fs.rename(temp, join(dir, "draft.bundle"));
         await writeAtomic(join(dir, "state.json"), JSON.stringify({project, chat, head: await ws.rev(p.d, "HEAD"), archivedAt: Date.now(), usedAt,
           ...(dropped.entries.length ? {dropped} : {})}));
-        if (existsSync(p.engine)) {
+        for (const name of ENGINE_FOLDERS) {
+          const engine = join(p.chatDir, name);
+          if (!existsSync(engine)) continue;
           // Caches the engine program rebuilds by itself are not kept in the archive; its sessions are.
-          await removeEngineCaches(p.engine);
-          await fs.rename(p.engine, join(dir, "engine"));
+          await removeEngineCaches(engine);
+          await fs.rename(engine, join(dir, name));
         }
         // Links an agent left are removed first: the removal of the draft never walks through one.
         await ws.removeLinks(p.draft);
@@ -366,9 +368,10 @@ export class Storage {
       await ws.git({gitDir: p.draftGit}, ["remote", "add", "origin", p.repo]);
       await ws.git({gitDir: p.draftGit}, ["symbolic-ref", "HEAD", "refs/heads/chat/" + chat]);
       await ws.git(p.d, ["reset", "-q", "--hard", "HEAD"]);
-      if (existsSync(join(dir, "engine"))) {
-        await fs.rm(p.engine, {recursive: true, force: true});
-        await fs.rename(join(dir, "engine"), p.engine);
+      for (const name of ENGINE_FOLDERS) {
+        if (!existsSync(join(dir, name))) continue;
+        await fs.rm(join(p.chatDir, name), {recursive: true, force: true});
+        await fs.rename(join(dir, name), join(p.chatDir, name));
       }
       await fs.mkdir(p.engine, {recursive: true, mode: 0o700});
       await ws.ensureExclude(p);

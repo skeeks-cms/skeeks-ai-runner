@@ -4,7 +4,8 @@ import {capturePreview, previewTool} from "./browser-worker.mjs";
 import {extractFile} from "./attachment.mjs";
 import {Stop} from "./run.mjs";
 import {folderLoop} from "./folder.mjs";
-import {publish, siteRecord} from "./site.mjs";
+import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
+import {act, actsOver, settleOpen} from "./acts.mjs";
 
 /**
  * The work of one run. Two ways to do it, chosen by the engine's setting `mode`:
@@ -205,13 +206,47 @@ async function confirmedTool(s, target, p, headers) {
   if (target.kind === "site" && p.tool === "site_publish") return publish(s, target, p);
   const call = async (path, args, more) => (await s.run.call(target, path, args, more)).data;
   if (p.tool !== styleTool.name) return call("/tools/" + p.tool, p.args, headers);
-  const {id, css} = p.args;
+  const {tool, args} = await pageStyle(target, s, p.args);
+  return call("/tools/" + tool, args, headers);
+}
+/** page_css_update as a change of the section: only the page's own styles in its text are replaced. */
+export async function pageStyle(target, s, {id, css}) {
   if (!Number.isSafeInteger(id) || !id || typeof css !== "string" || !css.trim() || css.length > 12000 || /[<>]|@import|url\s*\(/i.test(css)) throw Error("Проверьте CSS раздела.");
-  const page = await call("/tools/cms_tree_get", {id});
+  const page = (await s.run.call(target, "/tools/cms_tree_get", {id})).data;
   if (!page || typeof page.description_full !== "string" || page.description_full_type !== "html") throw Error("Для CSS требуется HTML-описание раздела.");
   const body = page.description_full.replace(/<style data-skeeks-ai-page>[^<]*<\/style>\s*/g, "");
   const description_full = "<style data-skeeks-ai-page>" + css + "</style>\n" + body;
-  return call("/tools/cms_tree_update", {id, attributes: {description_full}}, headers);
+  return {tool: "cms_tree_update", args: {id, attributes: {description_full}}};
+}
+/** What a write of the assistant is for the site (acts.mjs, act): the operation, an upload apart from its bytes. */
+export async function siteChange(s, target, tool, args) {
+  if (tool === styleTool.name) return pageStyle(target, s, args);
+  if (tool === "cms_storage_file_upload" && typeof args.base64 === "string") {
+    const {base64, filename, ...rest} = args;
+    return uploading(filename ?? "", Buffer.from(base64, "base64"), rest);
+  }
+  return {tool, args};
+}
+/**
+ * The confirmed action of a run in the mode «Подтверждать за меня»: the same road as its other changes, with the number of the
+ * confirmation. Returns the outcome for the engine, or the fields of agentFinish when nobody can tell what became of it.
+ */
+async function confirmedAct(s, target, p) {
+  const outcome = more => ({tool: p.tool, site: true, ...more});
+  const lost = {text: "Работа прервалась во время изменения. Проверьте результат на сайте перед повтором.", failed: true};
+  const known = (state, record) => state === "done" ? {outcome: outcome({result: {status: "Действие выполнено до перерыва в работе."}, ...(record ? {record} : {})})}
+    : ["missed", "failed"].includes(state) ? {outcome: outcome({refused: "Работа прервалась до изменения, на сайте ничего не изменено."})} : {finish: lost};
+  const before = s.settled.find(item => item.ref === "confirm-" + p.id);
+  if (before) return known(before.state, before.path ? {tool: p.tool, target: "site", path: before.path, ...(before.object ? {id: before.object} : {})} : null);
+  s.run.event("Выполняю подтверждённое действие на сайте", "tool");
+  let change;
+  try { change = p.tool === "site_publish" ? sending(p.args, await storedFile(s, p.blob)) : await siteChange(s, target, p.tool, p.args); }
+  catch (error) { if (error instanceof Stop) throw error; return {outcome: outcome({refused: error.message})}; }
+  const done = await act(s, target, {...change, confirm: p.id});
+  if (done.repeat) return known(done.repeat);
+  if (done.state === "done") return {outcome: outcome({result: compact(done.data), ...(done.record ? {record: done.record} : {})})};
+  if (done.state === "refused") return {outcome: outcome({refused: "Сайт отказал: " + done.reason})};
+  return {finish: done.state === "unknown" ? lost : {text: "Действие на сайте не выполнено. " + String(done.reason ?? "").slice(0, 500), failed: true}};
 }
 function gatewayTreeResult(record) {
   const structure = String(record.description_full ?? "").match(/<(?:section|h[1-4]|div|ul|p)\b/gi) || [];
@@ -491,6 +526,13 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The record whose card the chat was opened from; an older service gives only a company, by its number.
   s.about = recordContext(job.record); s.company = Number(chat.company_id) || null;
   s.site = siteContext(job.site);
+  s.siteDone = Array.isArray(job.siteDone) ? job.siteDone : [];
+  if (run.auto) {
+    // The service gives none of these to a run without the CRM; were it wrong, the engine still would not get them.
+    s.about = null; s.company = null;
+    s.history = (s.history ?? []).filter(m => m.role === "user" || m.approval === "auto");
+    if (s.project) delete s.project.links;
+  }
   if (!s.engine) return run.finish({text: "Профиль движка этого чата сейчас недоступен.", failed: true});
   // The step mode knows one catalog, the CRM's: with a site it would take one for the other, without the CRM it has nothing.
   if (s.engine.folder !== true && (run.targets.site || !run.target)) {
@@ -501,7 +543,7 @@ export async function work(run, {engines, options, workspaces = null}) {
   let folder = null;
   if (workspaces) {
     try {
-      folder = await workspaces.prepare({project: run.project.id, chat: run.chat, run: run.id, user: Number(chat.owner_id), stopped: () => !!run.stopReason});
+      folder = await workspaces.prepare({project: run.project.id, chat: run.chat, run: run.id, user: Number(chat.owner_id), stopped: () => !!run.stopReason, siteOnly: run.auto});
     } catch (error) {
       run.checkStop();
       run.log.warn("workspace.failed", {run: run.id, chat: run.chat, error, reason: error?.reason});
@@ -532,7 +574,29 @@ export async function work(run, {engines, options, workspaces = null}) {
 async function steps(s, run, job, options, folder) {
   const state = job.state && typeof job.state === "object" ? job.state : {};
   let outcome = state.outcome ?? null;
-  if (job.confirmed && !outcome) {
+  s.settled = [];
+  if (run.targets.site && s.blobs && Array.isArray(job.openActions) && job.openActions.length) {
+    try { s.settled = await settleOpen(s, run.targets.site, job.openActions); }
+    catch (error) {
+      if (!(error instanceof Stop) || error.reason !== "cancel") throw error;
+      return run.finish({text: "Поручение остановлено.", canceled: true});
+    }
+  }
+  if (job.confirmed && !outcome && run.auto) {
+    const p = job.confirmed;
+    if (p.target?.kind !== "site" || p.target.url !== run.targets.site.origin) {
+      return run.finish({text: "Действие не выполнено, ничего не изменено: у поручения нет доступа к сайту, для которого оно подтверждено.", failed: true});
+    }
+    let result;
+    try { result = await confirmedAct(s, run.targets.site, p); }
+    catch (error) {
+      if (!(error instanceof Stop) || error.reason !== "cancel") throw error;
+      return run.finish({text: "Поручение остановлено до изменения.", canceled: true});
+    }
+    if (result.finish) return run.finish(result.finish);
+    outcome = result.outcome;
+    await run.bridge("agentWriteResult", {outcome});
+  } else if (job.confirmed && !outcome) {
     const p = job.confirmed;
     // The action goes where it was confirmed for and nowhere else: a run without that very target does not do it at all.
     const site = p.target?.kind === "site", target = site ? run.targets.site : run.target, crm = !site;
@@ -573,7 +637,10 @@ async function steps(s, run, job, options, folder) {
     text = await doWork(s, job.message, {messageId: job.messageId, outcome,
       resumed: state.checkpoint && typeof state.checkpoint === "object" ? state.checkpoint : null,
       interrupted: job.redelivered === true && !state.checkpoint});
+    await actsOver(s);
   } catch (error) {
+    // A change on its way to the site is finished and reported before the run ends or is released.
+    await actsOver(s);
     const reason = error instanceof Stop ? error.reason : null;
     if (reason === "drain") return run.release(s.checkpoint ? s.checkpoint(s.stepsDone ?? 0) : null);
     if (reason === "cancel") { text = "Поручение остановлено." + doneSummary(s); result = {canceled: true}; }

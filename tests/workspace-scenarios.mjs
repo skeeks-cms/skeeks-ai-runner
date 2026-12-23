@@ -419,6 +419,9 @@ try {
 
   // Archive of a draft not used for a long time, and its return on the next use.
   writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "сессия движка");
+  mkdirSync(join(ROOT, "projects", "6", "chats", "1", "engine-site", "codex", "cache"), {recursive: true});
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine-site", "session.txt"), "сессия без CRM");
+  writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine-site", "codex", "cache", "x"), "кеш");
   // Caches the engine program rebuilds by itself (src/folder/index.mjs ENGINE_CACHES) do not go into the archive.
   mkdirSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "plugins", "cache", "remote"), {recursive: true});
   writeFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "codex", "plugins", "cache", "remote", "SKILL.md"), "кеш дополнений");
@@ -442,14 +445,14 @@ try {
     && existsSync(join(ROOT, "archive", "6", "1", "draft.bundle")), "housekeeping: a draft unused for 40 days is packed into the archive and taken off the disk");
   ok(existsSync(join(OUTSIDE, "secret.txt")), "the agent's link in that draft was removed, not walked through: the folder outside is intact");
   ok(existsSync(join(ROOT, "archive", "6", "1", "engine", "codex", "sessions", "rollout.jsonl")) && !existsSync(join(ROOT, "archive", "6", "1", "engine", "codex", "plugins", "cache"))
-    && !existsSync(join(ROOT, "archive", "6", "1", "engine", "opencode", "cache")), "the archive keeps the engine's sessions and drops the caches its program rebuilds by itself");
+    && !existsSync(join(ROOT, "archive", "6", "1", "engine", "opencode", "cache")) && existsSync(join(ROOT, "archive", "6", "1", "engine-site", "session.txt")) && !existsSync(join(ROOT, "archive", "6", "1", "engine-site", "codex", "cache")), "the archive keeps the engine's sessions and drops the caches its program rebuilds by itself");
   ok(hk.data.unfinishedArchives === 1 && !existsSync(join(ROOT, "archive", "6", "999")) && hk.data.temporary >= 1 && !existsSync(join(ROOT, "projects", "6", "tmp", "upload-old"))
     && existsSync(join(ROOT, "projects", "6", "tmp", "upload-fresh")), "housekeeping: an unfinished archive and old temporary files are removed, fresh ones kept");
   ok(hk.data.gc >= 1 && existsSync(join(ROOT, "projects", "6", ".gc")) && (await api("POST", "/control/housekeeping")).data.gc === 0, "housekeeping: git gc of the repository and drafts, then not again before gcDays");
   ok((await api("GET", "/workspaces/6/usage?fresh=1")).data.chats.some(c => c.chat === 1 && c.state === "archived"), "usage shows the chat's draft as archived");
   const filesAfter = (await api("GET", "/workspaces/6/chats/1/index")).data.files.map(f => f.path + ":" + f.sha).sort().join();
   ok(filesAfter === filesBefore && subjects(draftGit(1)).length === commitsBefore && !existsSync(join(ROOT, "archive", "6", "1"))
-    && readFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "utf8") === "сессия движка", "first use restores the draft: same files, same history, the engine's session back");
+    && readFileSync(join(ROOT, "projects", "6", "chats", "1", "engine", "session.txt"), "utf8") === "сессия движка" && readFileSync(join(ROOT, "projects", "6", "chats", "1", "engine-site", "session.txt"), "utf8") === "сессия без CRM", "first use restores the draft: same files, same history, the engine's session back");
   const back1 = await runOnce(1, "#fread=site/index.html #fwrite=after-archive.txt:ok");
   ok(back1.status === "succeeded" && /site\/index.html=/.test(back1.finish.text) && git(draftGit(1), "rev-parse", "--abbrev-ref", "HEAD").trim() === "chat/1", "a run in the restored draft works on branch chat/1");
   // A crash after the archive was written but before the draft was removed: the archive wins, nothing is lost.

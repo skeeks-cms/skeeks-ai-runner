@@ -55,6 +55,11 @@ mkdirSync(join(ROOT, "chats"), {recursive: true});
 writeFileSync(join(ROOT, "chats", "7.json"), JSON.stringify({project: 6}));
 // The chat's engine folder: a session to keep, caches the programs rebuild by themselves (src/folder/index.mjs ENGINE_CACHES).
 const engineDir = join(ROOT, "projects", "6", "chats", "7", "engine");
+const siteEngine = join(ROOT, "projects", "6", "chats", "7", "engine-site");
+mkdirSync(join(siteEngine, "codex", "cache"), {recursive: true});
+mkdirSync(join(siteEngine, "codex", "sessions"), {recursive: true});
+writeFileSync(join(siteEngine, "codex", "cache", "x"), "x");
+writeFileSync(join(siteEngine, "codex", "sessions", "s.jsonl"), "s");
 for (const [path, text] of [["codex/sessions/2026/12/20/rollout-1.jsonl", "сессия"], ["codex/state_5.sqlite", "указатель"], ["codex/plugins/cache/openai-curated-remote/x/1.0/SKILL.md", "кеш"],
   ["codex/cache/remote_plugin_catalog/a.json", "кеш"], ["codex/.tmp/plugins/x", "кеш"], ["claude/projects/-work/s.jsonl", "сессия"], ["claude/cache/x", "кеш"],
   ["opencode/data/opencode/opencode.db", "сессия"], ["opencode/tmp/x", "временный"]]) {
@@ -153,6 +158,7 @@ try {
   ok(inSnap("projects", "6", "chats", "7", "engine", "codex", "sessions", "2026", "12", "20", "rollout-1.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "codex", "state_5.sqlite")
     && inSnap("projects", "6", "chats", "7", "engine", "claude", "projects", "-work", "s.jsonl") && inSnap("projects", "6", "chats", "7", "engine", "opencode", "data", "opencode", "opencode.db"),
     "a snapshot holds the engines' sessions: without them a chat does not continue");
+  ok(inSnap("projects", "6", "chats", "7", "engine-site", "codex", "sessions", "s.jsonl") && !inSnap("projects", "6", "chats", "7", "engine-site", "codex", "cache"), "the engine folder of runs without the CRM is kept by the same rules");
   ok(!inSnap("projects", "6", "chats", "7", "engine", "codex", "plugins", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "codex", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "codex", ".tmp")
     && !inSnap("projects", "6", "chats", "7", "engine", "claude", "cache") && !inSnap("projects", "6", "chats", "7", "engine", "opencode", "tmp") && inSnap("projects", "6", "chats", "7", "engine", "codex", "plugins"),
     "a snapshot leaves out the caches engine programs rebuild by themselves (Codex plugins/cache, cache, .tmp; XDG caches; OpenCode tmp)");

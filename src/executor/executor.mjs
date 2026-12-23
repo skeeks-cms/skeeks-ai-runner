@@ -19,9 +19,10 @@ import {deliveryTargets} from "./targets.mjs";
  */
 /**
  * Versions of POST /runs understood here. 2 — `targets`: a list, each with its key, the header carries the link key of the
- * run. 1 — the service up to 1.3: one `target`, and the employee's token serves the bridge as well.
+ * run. 3 — the same in the mode «Подтверждать за меня»: `approval: "auto"`, the only target is the project's site, its changes are
+ * made inside the run (acts.mjs). 1 — the service up to 1.3: one `target`, and the employee's token serves the bridge as well.
  */
-export const CONTRACTS = [1, 2];
+export const CONTRACTS = [1, 2, 3];
 const LEASE = /^[A-Za-z0-9_-]{32,128}$/;
 
 /** Engines of the configuration; an engine that cannot start is reported, the others still work. */
@@ -67,9 +68,12 @@ export function validateDelivery(d, service, token) {
   if (workspace.project !== project.id || workspace.chat !== d.chat) throw bad("Рабочая папка не совпадает с проектом и чатом.");
   if (workspace.mode !== "project") throw Object.assign(Error("Разовые чаты без проекта пока не поддерживаются."), {status: 422});
   const targets = deliveryTargets(d, token, service);
+  // Two signs of one mode must agree: a run without the CRM never gets its key, an ordinary one never writes by itself.
+  if ((d.version === 3) !== (d.approval === "auto") || (d.version !== 3 && d.approval !== undefined)) throw bad("Некорректный режим подтверждения.");
+  if (d.version === 3 && (targets.length !== 1 || targets[0].kind !== "site")) throw bad("В режиме «Подтверждать за меня» у поручения одна цель — сайт проекта.");
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
   return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: project.kind, id: project.id},
-    workspace: {project: project.id, chat: d.chat, mode: "project"}, targets, timeLimitSeconds: d.timeLimitSeconds};
+    workspace: {project: project.id, chat: d.chat, mode: "project"}, targets, auto: d.version === 3, timeLimitSeconds: d.timeLimitSeconds};
 }
 
 /**
@@ -169,7 +173,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     }
     const run = new Run({delivery, token, config, log, service});
     runs.set(key(service, run.id), run);
-    log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, targets: Object.keys(run.targets).join(",") || "none", limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
+    log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, targets: Object.keys(run.targets).join(",") || "none", approval: run.auto ? "auto" : undefined, limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
     execute(run);
     return [202, {accepted: true, run: run.id}];
   }

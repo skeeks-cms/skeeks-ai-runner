@@ -2,7 +2,7 @@ import {spawn} from "node:child_process";
 import {promises as fs, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {basename, join} from "node:path";
-import {ENGINE_CACHES} from "../folder/index.mjs";
+import {ENGINE_CACHES, ENGINE_FOLDERS} from "../folder/index.mjs";
 
 /**
  * Backups of the working folders with restic (technical project ai-workspaces.md, sections 3.1–3.3; step З1в-6).
@@ -116,7 +116,7 @@ export function selection(root) {
       // The drafts' Python environments (store.mjs PYTHON_ENV): rebuilt from the packages' names.
       prefix + "/projects/*/chats/*/work/.venv",
       // What engine programs rebuild by themselves (src/folder/index.mjs): sessions stay, caches do not.
-      ...ENGINE_CACHES.flatMap(cache => [prefix + "/projects/*/chats/*/engine/" + cache, prefix + "/archive/*/*/engine/" + cache]));
+      ...ENGINE_FOLDERS.flatMap(folder => ENGINE_CACHES.flatMap(cache => [prefix + "/projects/*/chats/*/" + folder + "/" + cache, prefix + "/archive/*/*/" + folder + "/" + cache])));
   }
   return {paths, excludes};
 }

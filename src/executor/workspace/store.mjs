@@ -16,6 +16,7 @@ import {Moves} from "./move.mjs";
  *   <root>/projects/<project>/chats/<chat>/work/  draft of the chat: a clone of repo.git, branch chat/<chat>
  *   <root>/projects/<project>/chats/<chat>/git/   git dir of the draft, outside the folder the engine works in
  *   <root>/projects/<project>/chats/<chat>/engine/ service folder of the chat's engine (sessions, settings)
+ *   <root>/projects/<project>/chats/<chat>/engine-site/ the same for runs without the CRM («Подтверждать за меня»)
  *   <root>/projects/<project>/tmp/                uploads before they are moved in place
  *   <root>/chats/<chat>.json                      which project the chat belongs to
  *   <root>/store/<project>/…                      attachments and screenshots by content (blobs.mjs)
@@ -135,6 +136,7 @@ export class Workspaces {
       p.draft = join(p.chatDir, "work");
       p.draftGit = join(p.chatDir, "git");
       p.engine = join(p.chatDir, "engine");
+      p.engineSite = join(p.chatDir, "engine-site");
       p.d = {gitDir: p.draftGit, workTree: p.draft};
       p.marker = join(p.draftGit, "skeeks-ai-run.json");
     }
@@ -439,15 +441,18 @@ export class Workspaces {
    * - Changes an interrupted earlier run left uncommitted are committed first, marked «прервано».
    * - A draft with nothing of its own is brought up to the project (fast-forward) before the run.
    * - The same run delivered again (after a restart) continues on the draft as it is.
+   * `siteOnly` — a run without the CRM (contract 3): it gets an engine folder of its own, the ordinary one is not even named.
    */
-  async prepare({project, chat, run, user, stopped}) {
+  async prepare({project, chat, run, user, stopped, siteOnly = false}) {
     project = id(project, "проекта"); chat = id(chat, "чата"); run = id(run, "запуска");
     const gate = await this.enter(chat, "run:" + run, stopped);
     try {
       await this.moves.settle(chat);
       const p = await this.lock("p" + project, async () => { await this.ensureProject(project); return this.ensureChat(project, chat); });
       // The project must have room; the draft gets its limit for this run (the launch environment watches it).
-      const room = await this.storage.runRoom(project, chat);
+      const engineDir = siteOnly ? p.engineSite : p.engine;
+      await fs.mkdir(engineDir, {recursive: true, mode: 0o700});
+      const room = await this.storage.runRoom(project, chat, engineDir);
       await this.storage.stamp(p);
       let refreshed = false, interrupted = null, restored = null, images = 0;
       await this.lock("c" + chat, async () => {
@@ -478,7 +483,7 @@ export class Workspaces {
       let closed = false;
       const close = () => { if (!closed) { closed = true; this.leave(chat, gate); } };
       return {
-        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir: p.engine, gitDir: p.draftGit, tmpDir: p.tmp,
+        descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir, gitDir: p.draftGit, tmpDir: p.tmp,
           limits: room.limits, quota: room.quota},
         refreshed, interrupted, restored,
         /** Pictures of the shared generator this run already made in an earlier delivery (README, «Картинки», the count). */

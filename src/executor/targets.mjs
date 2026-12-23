@@ -60,7 +60,7 @@ function originOf(kind, value, service) {
 }
 
 /**
- * The targets of a delivery: [{kind, url, key}]. Contract 2 — `targets`, possibly empty; contract 1 — one `target` of the CRM
+ * The targets of a delivery: [{kind, url, key}]. Contracts 2 and 3 — `targets`, possibly empty; contract 1 — one `target` of the CRM
  * whose key is the run's only key (`token`).
  */
 export function deliveryTargets(d, token, service) {

@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {extname} from "node:path";
 import {capturePreview} from "./browser-worker.mjs";
 import {siteFetch} from "./targets.mjs";
 import {cleanPath, openFile, resolveInside} from "./workspace/paths.mjs";
@@ -46,7 +47,7 @@ export function localReferences(html) {
   return [...new Set(found.filter(ref => ref && !/^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref) && /\.[a-z0-9]{2,5}(?:[?#].*)?$/i.test(ref)))];
 }
 
-/** Prepares a sending; returns {args — what the employee reads, blob — the bytes, attachment} or a text of refusal. */
+/** Prepares a sending; returns {args — what the employee reads, blob — where the bytes are kept, content, attachment} or a text of refusal. */
 export async function preparePublish(s, {path, tree_id, parent_id, name, publish}) {
   const rel = cleanPath(path);
   if (!s.blobs || !s.workspace) return "Хранилище файлов на исполнителе не настроено: отправить файл на сайт нельзя.";
@@ -74,24 +75,39 @@ export async function preparePublish(s, {path, tree_id, parent_id, name, publish
   try { stored = await s.blobs.put(s.run.project.id, content); }
   catch (error) { if (error?.status === 507 || error?.status === 413) return error.message; throw error; }
   return {args: {path: rel, size: content.length, ...(tree_id !== undefined ? {tree_id} : {}), ...(parent_id !== undefined ? {parent_id, name: String(name).trim().slice(0, 200), publish: publish === true} : {})},
-    blob: stored, attachment: {name: fileName, kind: "file", path: rel, ...stored}};
+    blob: stored, content, attachment: {name: fileName, kind: "file", path: rel, ...stored}};
 }
 
-/** The confirmed sending: exactly the bytes shown with the proposal, whatever became of the file. */
-export async function publish(s, target, p) {
+/** The kept bytes of a confirmed sending, whatever became of the file since. */
+export async function storedFile(s, blob) {
   const refuse = message => Object.assign(new Error(message), {status: 409, reason: message});
   let content;
-  try { content = await s.blobs.get(s.run.project.id, p.blob?.key); }
+  try { content = await s.blobs.get(s.run.project.id, blob?.key); }
   catch (error) { if ([400, 404].includes(error?.status)) throw refuse("Подготовленного файла больше нет в хранилище. Подготовьте отправку заново."); throw error; }
-  if (content.length !== p.blob.size || createHash("sha256").update(content).digest("hex") !== p.blob.sha256) throw refuse("Подготовленный файл повреждён. Подготовьте отправку заново.");
-  const {path, tree_id, parent_id, name, publish: published} = p.args;
-  if (tree_id === undefined && parent_id === undefined) {
-    // 200 KB a second is enough for the slowest link we saw; the run's heartbeat goes on meanwhile.
-    return (await s.run.call(target, "/tools/cms_storage_file_upload", {filename: path.split("/").pop(), base64: content.toString("base64")}, {}, 20000 + Math.ceil(content.length / 200))).data;
-  }
+  if (content.length !== blob.size || createHash("sha256").update(content).digest("hex") !== blob.sha256) throw refuse("Подготовленный файл повреждён. Подготовьте отправку заново.");
+  return content;
+}
+
+/** The confirmed sending: exactly the bytes shown with the proposal. */
+export async function publish(s, target, p) {
+  const content = await storedFile(s, p.blob);
+  const {tool, args, send, timeoutMs} = sending(p.args, content);
+  return (await s.run.call(target, "/tools/" + tool, {...args, ...send}, {}, timeoutMs)).data;
+}
+
+/** The operation of the site a sending comes to: {tool, args, file?, send?, timeoutMs} (acts.mjs, act). */
+export function sending({path, tree_id, parent_id, name, publish: published}, content) {
+  if (tree_id === undefined && parent_id === undefined) return uploading(path.split("/").pop(), content);
   const attributes = {description_full: pageContent(content.toString("utf8")), description_full_type: "html"};
-  return (await s.run.call(target, "/tools/" + (tree_id !== undefined ? "cms_tree_update" : "cms_tree_create"),
-    tree_id !== undefined ? {id: tree_id, attributes} : {parent_id, name, publish: published === true, attributes}, {}, 60000)).data;
+  return {tool: tree_id !== undefined ? "cms_tree_update" : "cms_tree_create", timeoutMs: 60000,
+    args: tree_id !== undefined ? {id: tree_id, attributes} : {parent_id, name, publish: published === true, attributes}};
+}
+
+/** An upload: the service learns the name, the size and, of a picture made of text, the text; the bytes go to the site only. */
+export function uploading(filename, content, rest = {}) {
+  // 200 KB a second is enough for the slowest link we saw; the run's heartbeat goes on meanwhile.
+  return {tool: "cms_storage_file_upload", args: {...rest, filename}, send: {base64: content.toString("base64")}, timeoutMs: 20000 + Math.ceil(content.length / 200),
+    file: {name: filename, size: content.length, ...(extname(String(filename)).toLowerCase() === ".svg" && content.length <= MAX_PAGE ? {text: content.toString("utf8")} : {})}};
 }
 
 /** What the site says of the made record, for the link under the answer: its own path only, the service adds the address. */
