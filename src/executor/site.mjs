@@ -2,6 +2,8 @@ import {createHash} from "node:crypto";
 import {extname} from "node:path";
 import {capturePreview} from "./browser-worker.mjs";
 import {siteFetch} from "./targets.mjs";
+import {MAX_SOURCE, pictureNote, webPicture} from "./pictures.mjs";
+import {imageInfo} from "../images/index.mjs";
 import {cleanPath, openFile, resolveInside} from "./workspace/paths.mjs";
 
 /**
@@ -47,8 +49,11 @@ export function localReferences(html) {
   return [...new Set(found.filter(ref => ref && !/^(?:[a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(ref) && /\.[a-z0-9]{2,5}(?:[?#].*)?$/i.test(ref)))];
 }
 
-/** Prepares a sending; returns {args — what the employee reads, blob — where the bytes are kept, content, attachment} or a text of refusal. */
-export async function preparePublish(s, {path, tree_id, parent_id, name, publish}) {
+/**
+ * Prepares a sending; returns {args — what the employee reads, blob — where the bytes are kept, content, attachment, note} or a text
+ * of refusal. A picture is made ready for a web page here (pictures.mjs), unless `original`.
+ */
+export async function preparePublish(s, {path, tree_id, parent_id, name, publish, original}) {
   const rel = cleanPath(path);
   if (!s.blobs || !s.workspace) return "Хранилище файлов на исполнителе не настроено: отправить файл на сайт нельзя.";
   const {abs, stat} = await resolveInside(s.workspace.draftDir, rel, {mustExist: true});
@@ -59,22 +64,29 @@ export async function preparePublish(s, {path, tree_id, parent_id, name, publish
   if (page && !/\.html?$/i.test(rel)) return "В раздел отправляется HTML-страница. Файл другого вида отправь без tree_id и parent_id — он ляжет в хранилище сайта.";
   if (!page && SCRIPT.test(rel)) return "Файлы такого вида сайт не принимает.";
   const limit = Math.min(s.blobs.maxBytes, page ? MAX_PAGE : MAX_FILE);
-  if (stat.size > limit) return (page ? "Страница" : "Файл") + " больше " + (page ? "500 КБ" : Math.floor(limit / 1048576) + " МБ") + " — на сайт так не отправить. " + (page ? "Картинки не вставляй в HTML, отправь их файлами." : "Уменьши файл.");
+  const tooLarge = (page ? "Страница" : "Файл") + " больше " + (page ? "500 КБ" : Math.floor(limit / 1048576) + " МБ") + " — на сайт так не отправить. " + (page ? "Картинки не вставляй в HTML, отправь их файлами." : "Уменьши файл.");
+  if (stat.size > (page || original === true || !/\.(png|jpe?g|webp)$/i.test(rel) ? limit : MAX_SOURCE)) return tooLarge;
   if (!stat.size) return "Файл пустой.";
   const {handle} = await openFile(abs);
   let content;
   try { content = await handle.readFile(); } finally { await handle.close(); }
-  if (page) {
+  let fileName = rel.split("/").pop(), note = "";
+  if (!page) {
+    const ready = await webPicture(s, fileName, content, {original: original === true});
+    ({name: fileName, content} = ready);
+    note = pictureNote(ready.changed);
+    if (content.length > limit) return tooLarge;
+  } else {
     const html = content.toString("utf8"), local = localReferences(pageContent(html));
     if (!pageContent(html)) return "В HTML-файле нет содержимого страницы.";
     if (local.length) return "Страница ссылается на файлы рабочей папки, на сайте их не будет: " + local.slice(0, 10).join(", ") + ". Сначала отправь их через site_publish, затем поставь в HTML адреса, которые вернул сайт.";
   }
   // The proposed bytes are kept by their content and shown with the answer: a later change of the file changes nothing here.
-  const fileName = rel.split("/").pop();
   let stored;
   try { stored = await s.blobs.put(s.run.project.id, content); }
   catch (error) { if (error?.status === 507 || error?.status === 413) return error.message; throw error; }
-  return {args: {path: rel, size: content.length, ...(tree_id !== undefined ? {tree_id} : {}), ...(parent_id !== undefined ? {parent_id, name: String(name).trim().slice(0, 200), publish: publish === true} : {})},
+  const shown = page ? null : imageInfo(content);
+  return {note, args: {path: rel, size: content.length, ...(shown ? {width: shown.width, height: shown.height} : {}), ...(fileName !== rel.split("/").pop() ? {file: fileName} : {}), ...(tree_id !== undefined ? {tree_id} : {}), ...(parent_id !== undefined ? {parent_id, name: String(name).trim().slice(0, 200), publish: publish === true} : {})},
     blob: stored, content, attachment: {name: fileName, kind: "file", path: rel, ...stored}};
 }
 
@@ -96,8 +108,8 @@ export async function publish(s, target, p) {
 }
 
 /** The operation of the site a sending comes to: {tool, args, file?, send?, timeoutMs} (acts.mjs, act). */
-export function sending({path, tree_id, parent_id, name, publish: published}, content) {
-  if (tree_id === undefined && parent_id === undefined) return uploading(path.split("/").pop(), content);
+export function sending({path, file, tree_id, parent_id, name, publish: published}, content) {
+  if (tree_id === undefined && parent_id === undefined) return uploading(file ?? path.split("/").pop(), content);
   const attributes = {description_full: pageContent(content.toString("utf8")), description_full_type: "html"};
   return {tool: tree_id !== undefined ? "cms_tree_update" : "cms_tree_create", timeoutMs: 60000,
     args: tree_id !== undefined ? {id: tree_id, attributes} : {parent_id, name, publish: published === true, attributes}};

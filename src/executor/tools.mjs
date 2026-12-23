@@ -12,6 +12,7 @@ import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
 import {brief} from "../folder/index.mjs";
 import {preparePublish, previewSite, sending} from "./site.mjs";
 import {act} from "./acts.mjs";
+import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
 /**
@@ -120,8 +121,14 @@ function restTools(s, target, {note, refuse}) {
         }
         if (isWrite(tool)) {
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
-          if (site && run.auto) return change(s, target, await siteChange(s, target, tool.name, args), {tool: tool.name, args}, {note, refuse});
-          return propose(s, {tool: tool.name, args}, site, {note, refuse});
+          let made = "";
+          if (site && tool.name === "cms_storage_file_upload" && typeof args.base64 === "string") {
+            // The picture is made ready before it is proposed: the employee confirms what goes to the site.
+            const ready = await webPicture(s, String(args.filename ?? ""), Buffer.from(args.base64, "base64"));
+            if (ready.changed) { args = {...args, filename: ready.name, base64: ready.content.toString("base64")}; made = pictureNote(ready.changed); }
+          }
+          if (site && run.auto) return withNote(made, await change(s, target, await siteChange(s, target, tool.name, args), {tool: tool.name, args}, {note, refuse}));
+          return withNote(made, propose(s, {tool: tool.name, args}, site, {note, refuse}));
         }
         note(words.label(stepLabel(tool.name, site ? "сайту" : undefined)));
         if (s.usage) s.usage.tools++;
@@ -135,6 +142,8 @@ function restTools(s, target, {note, refuse}) {
     },
   ];
 }
+
+const withNote = (note, answer) => !note ? answer : typeof answer === "string" ? note + "\n" + answer : {...answer, text: note + "\n" + answer.text};
 
 /** A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once), and remembers its target. */
 const WAITING = tool => "Подтверждения сотрудника уже ждёт действие «" + tool + "». Заверши ответ: второе действие можно предложить после него.";
@@ -162,6 +171,7 @@ async function change(s, target, operation, action, {note, refuse}) {
     const data = made.data && typeof made.data === "object" ? Object.fromEntries(Object.entries(made.data).filter(([key]) => !/^(description_(full|short)|properties|property_definitions|changed_config|edit_url)$/.test(key))) : made.data;
     return shrink({done: made.title, ...(made.notice ? {notice: made.notice} : {}), ...(made.record?.path ? {site_path: made.record.path} : {}), result: data}, 8000);
   }
+  if (made.state === "undone") return refuse(made.reason + " Посетитель видит прежнюю страницу. Найди ошибку в изменении и сделай его правильно, то же самое не повторяй.");
   if (made.state === "unknown") return refuse("Сайт не ответил, и неясно, выполнено ли изменение: " + made.reason + " Не повторяй его: сначала прочитай запись на сайте или найди её в списке.");
   return refuse((made.state === "refused" ? "Сайт отказал, ничего не изменено: " : "") + made.reason);
 }
@@ -305,17 +315,17 @@ export function runTools(s) {
     },
     ...(site ? [{
       name: "site_publish",
-      description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). " + (run.auto ? "Обычная отправка выполняется сразу; новый раздел создаётся неопубликованным — опубликуй его, когда готов, через site_call." : "Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас."),
-      inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, parent_id: {type: "integer", minimum: 1}, name: {type: "string", maxLength: 200}, publish: {type: "boolean"}}, ["path"]),
+      description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. Картинка перед отправкой сама уменьшается до 1920 точек по большей стороне и переводится в WebP, имя файла тогда меняется; original: true — отправить ровно исходный файл, если нужен именно он. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). " + (run.auto ? "Обычная отправка выполняется сразу; новый раздел создаётся неопубликованным — опубликуй его, когда готов, через site_call." : "Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас."),
+      inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, parent_id: {type: "integer", minimum: 1}, name: {type: "string", maxLength: 200}, publish: {type: "boolean"}, original: {type: "boolean"}}, ["path"]),
       async call(args) {
         if (s.pending) return refuse(WAITING(s.pending.tool));
         const ready = await preparePublish(s, args);
         if (typeof ready === "string") return refuse(ready);
         // The employee opens and confirms the same file: it goes with the answer, beside the files the engine attached.
         const attach = () => { s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}]; };
-        if (run.auto) return change(s, site, sending(ready.args, ready.content), {tool: "site_publish", args: ready.args, blob: ready.blob, attach}, {note, refuse});
+        if (run.auto) return withNote(ready.note, await change(s, site, sending(ready.args, ready.content), {tool: "site_publish", args: ready.args, blob: ready.blob, attach}, {note, refuse}));
         attach();
-        return propose(s, {tool: "site_publish", args: ready.args, blob: ready.blob}, true, {note, refuse});
+        return withNote(ready.note, propose(s, {tool: "site_publish", args: ready.args, blob: ready.blob}, true, {note, refuse}));
       },
     }] : []),
     {

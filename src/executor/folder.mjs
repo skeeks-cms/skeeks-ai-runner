@@ -74,20 +74,24 @@ function missed(s, pointer, session) {
   const {run} = s, seen = Number(pointer.seen) || 0, fresh = !session, now = Number(s.messageId);
   const messages = (s.history ?? []).filter(m => Number(m.id) < now && (run.auto ? fresh || (m.approval !== "auto" && Number(m.id) > seen) : m.approval === "auto" && Number(m.id) > seen))
     .slice(-30).map(m => ({[DAILY[m.role] ?? m.role]: String(m.text ?? "").slice(0, 2000)}));
-  const done = s.siteDone.filter(a => a.run !== run.id && (run.auto ? fresh : a.id > (Number(pointer.act) || 0))).map(doneLine);
+  // The other mode's changes; `ask` — confirmed with the button in the ordinary mode, its own session was told of them.
+  const done = s.siteDone.filter(a => a.run !== run.id && ((run.auto && fresh) || ((a.mode === "ask") === run.auto && a.id > (Number(pointer.act) || 0)))).map(doneLine);
+  const back = s.siteReverted.filter(a => a.run > (Number(pointer.back) || 0));
   const lines = [];
   if (messages.length) lines.push("", run.auto ? "## Прежняя переписка этого чата" : "## Переписка, пока действовал режим «Подтверждать за меня»",
     ...(run.auto ? ["Здесь слова сотрудника и ответы, данные в этом режиме. Других ответов чата ты не видишь: если нужных сведений нет, спроси сотрудника."] : ["Тогда работала другая твоя сессия, без CRM."]), ...messages.map(m => JSON.stringify(m)));
   if (done.length) lines.push("", run.auto ? "## Уже сделано на сайте в этом чате" : "## Сделано на сайте, пока действовал режим «Подтверждать за меня»", ...done);
+  if (back.length) lines.push("", "## Сотрудник вернул на сайте прежнее", "Этих изменений на сайте больше нет, теперь там прежнее содержимое. Сами изменения не повторяй, если об этом не просят; перед новой правкой прочитай запись заново.", ...back.map(backLine));
   return lines;
 }
 const doneLine = a => "- " + JSON.stringify({что: String(a.title ?? "").slice(0, 300), ...(a.path ? {страница: a.path} : {}), ...(a.number ? {номер: a.number} : {})});
+const backLine = a => "- " + JSON.stringify({что: String(a.title ?? "").slice(0, 300), теперь: a.hidden ? "страница снята с публикации, содержимое в ней осталось" : a.state === "partial" ? "вернулась только часть: " + String(a.reason ?? "").slice(0, 300) : "прежнее", ...(a.path ? {страница: a.path} : {}), ...(a.number ? {номер: a.number} : {})});
 /** Changes of this run a restart has cut off: found on the site or not (acts.mjs, settleOpen), and the ones done before it. */
 function resumedActs(s) {
   const lines = [], own = s.siteDone.filter(a => a.run === s.run.id && !s.settled.some(item => item.title === a.title));
   if (own.length) lines.push("", "## Уже сделано на сайте этим поручением, не повторяй", ...own.map(doneLine));
   if (s.settled.length) lines.push("", "## Изменения, прерванные перезапуском: что показала проверка сайта", ...s.settled.map(item => "- " + JSON.stringify(item.title) + " — " +
-    (item.state === "done" ? "выполнено, не повторяй" + (item.path ? " (" + item.path + ")" : "") : item.state === "unknown" ? "неясно; прочитай запись на сайте и не повторяй вслепую"
+    (item.state === "done" ? "выполнено, не повторяй" + (item.path ? " (" + item.path + ")" : "") : item.state === "undone" ? "страница перестала открываться, прежнее возвращено; найди ошибку и сделай правильно" : item.state === "unknown" ? "неясно; прочитай запись на сайте и не повторяй вслепую"
       : /_(create|upload)$/.test(item.tool) ? "записи на сайте не нашлось; прежде чем создавать, поищи её ещё раз" : "не выполнено; сделай, если это ещё нужно")));
   return lines;
 }
@@ -153,7 +157,7 @@ function instructions(ctx, s, {currentUser, site, skills, policy, outcome, messa
   if (outcome?.refused) {
     lines.push("", "## Подтверждённое действие не выполнено", "Действие «" + outcome.tool + "» сотрудник подтвердил, но " + (outcome.site ? "сайт его не выполнил" : "CRM его не выполнила") + ", ничего не изменено. " + String(outcome.refused).slice(0, 1000),
       "Объясни сотруднику причину. Если её можно устранить (данные, параметры — " + (outcome.site ? "site_schema" : "crm_schema") + " покажет их), исправь и " + (s.run.auto ? "повтори через " : "снова поставь действие на подтверждение через ") + (outcome.tool === "site_publish" ? "site_publish" : outcome.site ? "site_call" : "crm_call") + ".");
-  } else if (outcome) lines.push("", "## Сотрудник подтвердил действие", "Действие «" + outcome.tool + "» " + (outcome.site ? "выполнено на сайте проекта" : "выполнено") + ", не повторяй его. Результат: " + JSON.stringify(outcome.result ?? null).slice(0, 6000));
+  } else if (outcome) lines.push("", "## Сотрудник подтвердил действие", "Действие «" + outcome.tool + "» " + (outcome.site ? "выполнено на сайте проекта" : "выполнено") + ", не повторяй его. Результат: " + JSON.stringify(outcome.result ?? null).slice(0, 6000), outcome.problem ? "Но: " + String(outcome.problem).slice(0, 1000) : null);
   lines.push("", "## Поручение сотрудника", String(message ?? ""));
   return s.run.hide(lines.filter(line => line !== null).join("\n"));
 }
@@ -172,7 +176,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   let sessionTotals = pointer.totals && typeof pointer.totals === "object" ? pointer.totals : null;
   const savePointer = () => writeFile(join(home, POINTER), JSON.stringify({session, engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined, ...told}), {mode: 0o600});
   // The last message and the last change of the site this session knows of (missed()); moved on once a turn has really worked.
-  let told = {seen: Number(pointer.seen) || undefined, act: Number(pointer.act) || undefined};
+  let told = {seen: Number(pointer.seen) || undefined, act: Number(pointer.act) || undefined, back: Number(pointer.back) || undefined};
   const earlier = missed(s, pointer, session);
   s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, images: 0, model: "", costUsd: 0, costKnown: true};
   // Pictures made before a restart: the checkpoint's count or the run's marker (after a crash there is no checkpoint) —
@@ -408,7 +412,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
       const reply = (answer ?? last ?? "").trim();
       if (!reply) throw Object.assign(new Error("Движок «" + engine.id + "» закончил работу без ответа."), {engineFailure: true});
       if (session) {
-        told = {seen: Math.max(told.seen ?? 0, Number(messageId) || 0) || undefined, act: Math.max(told.act ?? 0, ...s.siteDone.map(a => Number(a.id) || 0)) || undefined};
+        told = {seen: Math.max(told.seen ?? 0, Number(messageId) || 0) || undefined, act: Math.max(told.act ?? 0, ...s.siteDone.map(a => Number(a.id) || 0)) || undefined,
+          back: Math.max(told.back ?? 0, ...s.siteReverted.map(a => Number(a.run) || 0)) || undefined};
         await savePointer();
       }
       return reply;

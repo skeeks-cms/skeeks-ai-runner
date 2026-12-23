@@ -68,6 +68,8 @@ export class Run {
     this.timeLimitSeconds = delivery.timeLimitSeconds;
     // «Подтверждать за меня»: no CRM, changes of the site are made inside the run (acts.mjs).
     this.auto = delivery.auto === true;
+    // «Вернуть как было»: no engine, only former states back to the site (revert.mjs).
+    this.revert = delivery.revert === true;
     this.token = token;
     this.config = config;
     this.log = log;

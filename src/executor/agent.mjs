@@ -228,14 +228,14 @@ export async function siteChange(s, target, tool, args) {
   return {tool, args};
 }
 /**
- * The confirmed action of a run in the mode «Подтверждать за меня»: the same road as its other changes, with the number of the
- * confirmation. Returns the outcome for the engine, or the fields of agentFinish when nobody can tell what became of it.
+ * An action on the site the employee has confirmed, with the number of the confirmation: the same road as the changes of the mode
+ * «Подтверждать за меня» — the former state, the journal, the page looked at after it. Returns the outcome for the engine, or the fields of agentFinish when nobody can tell what became of it.
  */
 async function confirmedAct(s, target, p) {
   const outcome = more => ({tool: p.tool, site: true, ...more});
   const lost = {text: "Работа прервалась во время изменения. Проверьте результат на сайте перед повтором.", failed: true};
   const known = (state, record) => state === "done" ? {outcome: outcome({result: {status: "Действие выполнено до перерыва в работе."}, ...(record ? {record} : {})})}
-    : ["missed", "failed"].includes(state) ? {outcome: outcome({refused: "Работа прервалась до изменения, на сайте ничего не изменено."})} : {finish: lost};
+    : ["missed", "failed", "undone"].includes(state) ? {outcome: outcome({refused: "Работа прервалась до изменения, на сайте ничего не изменено."})} : {finish: lost};
   const before = s.settled.find(item => item.ref === "confirm-" + p.id);
   if (before) return known(before.state, before.path ? {tool: p.tool, target: "site", path: before.path, ...(before.object ? {id: before.object} : {})} : null);
   s.run.event("Выполняю подтверждённое действие на сайте", "tool");
@@ -244,7 +244,8 @@ async function confirmedAct(s, target, p) {
   catch (error) { if (error instanceof Stop) throw error; return {outcome: outcome({refused: error.message})}; }
   const done = await act(s, target, {...change, confirm: p.id});
   if (done.repeat) return known(done.repeat);
-  if (done.state === "done") return {outcome: outcome({result: compact(done.data), ...(done.record ? {record: done.record} : {})})};
+  if (done.state === "done") return {outcome: outcome({result: compact(done.data), ...(done.record ? {record: done.record} : {}), ...(done.broken ? {problem: done.notice} : {})})};
+  if (done.state === "undone") return {outcome: outcome({refused: done.reason})};
   if (done.state === "refused") return {outcome: outcome({refused: "Сайт отказал: " + done.reason})};
   return {finish: done.state === "unknown" ? lost : {text: "Действие на сайте не выполнено. " + String(done.reason ?? "").slice(0, 500), failed: true}};
 }
@@ -527,6 +528,7 @@ export async function work(run, {engines, options, workspaces = null}) {
   s.about = recordContext(job.record); s.company = Number(chat.company_id) || null;
   s.site = siteContext(job.site);
   s.siteDone = Array.isArray(job.siteDone) ? job.siteDone : [];
+  s.siteReverted = Array.isArray(job.siteReverted) ? job.siteReverted : [];
   if (run.auto) {
     // The service gives none of these to a run without the CRM; were it wrong, the engine still would not get them.
     s.about = null; s.company = null;
@@ -582,9 +584,11 @@ async function steps(s, run, job, options, folder) {
       return run.finish({text: "Поручение остановлено.", canceled: true});
     }
   }
-  if (job.confirmed && !outcome && run.auto) {
+  // A service that keeps the journal of the site in both modes; an older one confirms the action the former way, without the way back.
+  const journal = run.auto || (job.journal === true && job.confirmed?.target?.kind === "site" && !!s.blobs);
+  if (job.confirmed && !outcome && journal) {
     const p = job.confirmed;
-    if (p.target?.kind !== "site" || p.target.url !== run.targets.site.origin) {
+    if (p.target?.kind !== "site" || p.target.url !== run.targets.site?.origin) {
       return run.finish({text: "Действие не выполнено, ничего не изменено: у поручения нет доступа к сайту, для которого оно подтверждено.", failed: true});
     }
     let result;
