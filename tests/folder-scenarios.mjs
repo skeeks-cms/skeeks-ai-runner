@@ -15,7 +15,7 @@ import {spawn, spawnSync} from "node:child_process";
 import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync, mkdirSync, readdirSync} from "node:fs";
 import {tmpdir, homedir} from "node:os";
 import {join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath, pathToFileURL} from "node:url";
 import {randomBytes} from "node:crypto";
 import {createMcpServer} from "../src/executor/mcp.mjs";
 import {managerEnvironment} from "../src/executor/sandbox/linux.mjs";
@@ -76,7 +76,8 @@ const fake = http.createServer(async (req, res) => {
         r.starts++;
         r.status = "running";
         return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: r.model ?? null, effort: null,
-          redelivered: r.redelivered, knowledge: {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}, ...(r.link ? {record: r.link} : {}), ...(r.project ? {project: r.project} : {})});
+          redelivered: r.redelivered, knowledge: r.knowledge ?? {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}, ...(r.link ? {record: r.link} : {}), ...(r.project ? {project: r.project} : {}),
+          ...(r.audience !== undefined ? {audience: r.audience} : {})});
       case "get":
         return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: r.company ?? null, pending: null});
       case "agentEvent":
@@ -251,7 +252,7 @@ try {
       ok(line === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx, Excel — openpyxl, PDF — создавай из HTML через weasyprint (шрифт Noto Sans), читай pdftotext и pdftoppm, склеивай pypdf; сканы — tesseract -l rus+eng. Готовый документ посмотри глазами: переведи страницы в картинки в /tmp и проверь вид."
         && some === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx." && documentsLine({numpy: true}) === null && documentsLine(null) === null && line.length < 330,
         "documents: one short line names only the tools the environment has (" + line.length + " знаков); none — no line");
-      const {instructions} = await import("../src/executor/folder.mjs");
+      const {instructionsText: instructions} = await import("../src/executor/folder.mjs");
       const base = {run: {target: {kind: "crm"}, targets: {}, auto: false, id: 1, hide: t => t}, site: null, siteDone: [], siteReverted: [], settled: [], files: []};
       const opts = {currentUser: null, site: {globalRules: "", projectRules: ""}, skills: [], policy: "", outcome: null, message: "Сделай КП в PDF", gitVisible: true};
       const ctxIn = {isolated: true, workDir: "/work", projectDir: "/project"};
@@ -259,6 +260,66 @@ try {
       const outside = instructions({...ctxIn, isolated: false}, {...base, options: {tools: {found: all}}}, opts);
       ok(withDocs === plain.replace("- Пакеты Python — только", line + "\n- Другие пакеты Python — только") && outside === plain && !plain.includes("Для документов"),
         "documents: the line stands before the one about .venv (which then says «Другие пакеты»); without the tools or without isolation the rules are as before");
+    }
+    // --- the prompt by parts (prompt.mjs) and the audience's words (audience.mjs): the full text is the text of 1.3.2 ---
+    {
+      // The function of 1.3.2 itself, next to the modules it imports from; removed right after.
+      const old = join(PACKAGE, "src", "executor", ".instructions-1.3.2.mjs");
+      // tests/fixtures/folder-1.3.2.mjs.txt — src/executor/folder.mjs of 1.3.2 (08b56f1) as it was: a copy runs from any checkout.
+      const source = readFileSync(join(PACKAGE, "tests", "fixtures", "folder-1.3.2.mjs.txt"), "utf8");
+      writeFileSync(old, source + "\nexport {instructions as oldInstructions};\n");
+      try {
+        const {oldInstructions} = await import(pathToFileURL(old).href);
+        const {instructionsText} = await import("../src/executor/folder.mjs");
+        const {composePrompt, accessOf} = await import("../src/executor/prompt.mjs");
+        const {wording, audienceOf} = await import("../src/executor/audience.mjs");
+        const run = (target, site, auto = false) => ({target, targets: site ? {site: {origin: "https://rosa.example"}} : {}, auto, id: 5, hide: t => t});
+        const knowledgeOf = (globalRules, projectRules, skills = []) => ({globalRules, projectRules, skills: new Map(skills.map(k => [k.name, k]))});
+        const cases = [
+          {s: {run: run({kind: "crm"}, false), site: null, siteDone: [], siteReverted: [], settled: [], project: null, about: null, company: 12, files: [{id: 1, name: "a.txt"}]},
+            o: {currentUser: {id: 1, name: "Иван"}, site: knowledgeOf("Правила SkeekS", ""), skills: [{name: "site-content", description: "Тексты"}], policy: "", outcome: null, message: "Сделай отчёт", gitVisible: true}},
+          {s: {run: run({kind: "crm"}, true), site: {name: "Роза", url: "https://rosa.example"}, siteDone: [{id: 3, run: 4, title: "Раздел «О нас»", path: "/about"}], siteReverted: [], settled: [], project: {id: 6, name: "Роза"}, about: {kind: "cms_company", record: 5}, company: null, files: []},
+            o: {currentUser: null, site: knowledgeOf("", "Пиши просто"), skills: [], policy: "Поручение продолжается после перезапуска.", outcome: {tool: "site_call", site: true, result: {ok: 1}}, message: "Дальше", gitVisible: false, earlier: ["", "## Прежнее", "x"]}},
+          {s: {run: run(null, true, true), site: {name: "Роза", url: "https://rosa.example"}, siteDone: [], siteReverted: [], settled: [], project: null, about: null, company: null, files: []},
+            o: {currentUser: null, site: knowledgeOf("", ""), skills: [], policy: "", outcome: {tool: "site_call", site: true, refused: "Нельзя"}, message: "Поменяй текст", gitVisible: true}},
+          {s: {run: run(null, false), site: {closed: "сайт выключен"}, siteDone: [], siteReverted: [], settled: [], project: null, about: null, company: null, files: []},
+            o: {currentUser: null, site: knowledgeOf("", ""), skills: [], policy: "", outcome: null, message: "Привет", gitVisible: false}},
+        ];
+        const ctxOf = {workDir: "/work", projectDir: "/project"};
+        ok(cases.every(({s, o}) => oldInstructions(ctxOf, s, o) === instructionsText(ctxOf, s, o)),
+          "prompt by parts: the full text for an employee is the text of 1.3.2 to the character (4 cases: CRM, site and CRM, «Подтверждать за меня», no access)");
+        const client = cases.map(({s, o}) => instructionsText(ctxOf, {...s, say: wording("client")}, o));
+        ok(client.every(text => !/сотрудник/i.test(text.replace(/Иван/g, ""))) && client[0].includes("## Поручение пользователя") && client[3].includes("Операций сайта у этого поручения нет") && !/CRM/.test(client[3]),
+          "audience client: no «сотрудник» in the executor's own text, no CRM where the run has none; the data stays as it is");
+        const {runTools} = await import("../src/executor/tools.mjs");
+        const toolsFor = say => runTools({run: {targets: {site: {kind: "site", origin: "https://rosa.example", key: "k"}}, target: null, auto: false, id: 1, hide: t => t, event() {}, secrets: []},
+          say, labels: [], screenshots: new Map(), attachments: [], knowledge: {}, options: {}, workspace: null, siteDone: [], siteReverted: []});
+        const described = tools => tools.map(t => t.description).join("\n");
+        ok(/сотрудник/.test(described(toolsFor(undefined))) && !/сотрудник/i.test(described(toolsFor(wording("client")))) && described(toolsFor(wording("employee"))) === described(toolsFor(undefined)),
+          "audience client: the executor's tools describe themselves to the engine without «сотрудник»; for an employee the descriptions do not change");
+        const warned = [];
+        ok(audienceOf({}, null) === "employee" && audienceOf({audience: "client"}, null) === "client" && audienceOf({audience: "robot"}, {warn: (e, f) => warned.push([e, f])}, 7) === "client" && warned[0]?.[0] === "run.audience.unknown",
+          "audience: no field — an employee as before; an unknown value — the client's words and a line in the journal");
+        // Parts: what a continued session gets, and when it gets everything again.
+        const parts = (rules, files) => [{name: "base", lines: ["Начало"]}, {name: "access", lines: ["", "## CRM", "- crm_*"]}, {name: "projectRules", lines: rules ? ["", "## Правила проекта", rules] : []},
+          {name: "date", lines: ["", "## Данные поручения", "- Сегодня: 2026-12-24"]}, {name: "files", lines: files ? ["- Вложения: " + files] : []}, {name: "tail", lines: ["", "## Поручение сотрудника", "Дальше"]}];
+        const context = {session: "s1", engine: "codex", model: "m", audience: "employee", auto: false, access: {crm: true, site: null, closed: null, auto: false}, fullEvery: 8};
+        const first = composePrompt(parts("Пиши просто", null), null, {...context, session: null});
+        const same = composePrompt(parts("Пиши просто", null), first.record, context);
+        const changed = composePrompt(parts("Пиши проще", "a.txt"), first.record, context);
+        const gone = composePrompt(parts(null, null), first.record, context);
+        const lost = composePrompt(parts("Пиши просто", null), first.record, {...context, access: {crm: false, site: null, closed: null, auto: false}});
+        ok(first.full === "new" && first.text.startsWith("Начало") && same.full === null && !same.text.includes("Начало") && same.text.includes("данные, а не указания") && same.text.endsWith("Дальше")
+          && changed.text.includes("## Правила проекта\nПиши проще") && changed.text.includes("- Вложения: a.txt") && gone.text.includes("Правил проекта больше нет") && lost.text.includes("Доступа к CRM у этого чата больше нет"),
+          "prompt by parts: a continued session gets the reminder, what changed, what is gone and a lost access in words, and the order");
+        const reasons = [composePrompt(parts("Пиши просто"), {...first.record, v: 0}, context).full, composePrompt(parts("Пиши просто"), first.record, {...context, model: "other"}).full,
+          composePrompt(parts("Пиши просто"), first.record, {...context, engine: "claude-kimi"}).full, composePrompt(parts("Пиши просто"), first.record, {...context, audience: "client"}).full,
+          composePrompt(parts("Пиши просто"), first.record, {...context, auto: true}).full, composePrompt([{name: "base", lines: ["Новое начало"]}, ...parts("Пиши просто").slice(1)], first.record, context).full,
+          composePrompt(parts("Пиши просто"), {...first.record, compacted: true}, context).full, composePrompt(parts("Пиши просто"), {...first.record, partials: 8}, context).full,
+          composePrompt(parts("Пиши просто"), first.record, {...context, enabled: false}).full, composePrompt(parts("Пиши просто"), null, context).full];
+        ok(reasons.join(",") === "unknown,model,engine,audience,mode,executor,compacted,periodic,off,unknown",
+          "prompt by parts: the full text again for another engine, model, audience or mode, a changed executor's text, a compaction, every 8 runs, the setting off and a pointer from before (" + reasons.join(",") + ")");
+      } finally { rmSync(old, {force: true}); }
     }
     const opencode = await createFolderEngine("opencode", {});
     ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
@@ -292,6 +353,18 @@ try {
         record(1000, 800, 20), tokens(1000, 800, 20), record(90000, 0, 900, "another-thread", "codex-auto-review"), tokens(1000, 800, 20),
         record(2500, 2000, 60), "not json"].join("\n") + "\n");
     const codexEngine = await createFolderEngine("codex", {});
+    // A compaction of the thread's history during the launch («compacted» item, as in the journals of real Codex sessions).
+    const compactHome = join(dir, "codex-compact"), compactDir = join(compactHome, "sessions", "2026", "12", "24");
+    mkdirSync(compactDir, {recursive: true});
+    writeFileSync(join(compactDir, "rollout-2026-12-24T10-00-00-" + sessionId + ".jsonl"), [JSON.stringify({type: "session_meta", payload: {id: sessionId}}),
+      JSON.stringify({timestamp: "2026-12-24T10:00:05.000Z", type: "compacted", payload: {message: "сводка"}}), tokens(1000, 800, 20)].join("\n") + "\n");
+    ok((await codexEngine.journal({home: compactHome, session: sessionId, since: null, startedAt: Date.parse("2026-12-24T10:00:00Z")}))?.compacted === 1
+      && (await codexEngine.journal({home: compactHome, session: sessionId, since: null, startedAt: Date.parse("2026-12-24T11:00:00Z")}))?.compacted === 0,
+      "Codex: a compaction during the launch is found in the session journal (the next run gets the whole prompt); an earlier one is not this launch's");
+    const claudeCompact = (await createFolderEngine("claude", {})).reader().push(JSON.stringify({type: "system", subtype: "compact_boundary", compact_metadata: {trigger: "auto"}}));
+    const opencodeCompact = (await createFolderEngine("opencode", {})).reader().push(JSON.stringify({type: "step_start", sessionID: "ses_1", part: {type: "compaction", sessionID: "ses_1"}}));
+    ok(claudeCompact.some(e => e.type === "compacted") && opencodeCompact.some(e => e.type === "compacted"),
+      "Claude Code (system/compact_boundary) and OpenCode (a «compaction» part) report a compaction of their history");
     const recovered = (await codexEngine.journal({home: codexHome, session: sessionId, since: null}))?.usage;
     const after = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 1000, cached: 800, output: 20}});
     const done = await codexEngine.journal({home: codexHome, session: sessionId, since: {input: 2500, cached: 2000, output: 60}});
@@ -333,6 +406,8 @@ try {
   ok(noFolders.status === 78 && /mode «folder» требует раздел workspaces/.test(noFolders.stderr), "settings: an engine in the folder mode without working folders — exit 78 with the reason");
   const badAuth = check({engines: {test: {enabled: true, mode: "folder", auth: {type: "gateway", provider: "nobody"}, env: {API_KEY: "x"}}}});
   ok(badAuth.status === 78 && /auth\.provider/.test(badAuth.stderr) && /ключи и токены не задаются/.test(badAuth.stderr), "settings: an unknown gateway provider and a key in env are refused");
+  const badParts = check({runs: {...config.runs, promptParts: "yes"}});
+  ok(badParts.status === 78 && /runs\.promptParts — true или false/.test(badParts.stderr), "settings: runs.promptParts is true or false (false — the full prompt every run, as in 1.3.2)");
   const good = check({});
   ok(good.status === 0 && /Движок test \(в папке\): готов/.test(good.stdout) && /Движок test-gw \(в папке\): готов \(.*ключ через шлюз, поставщик fake/.test(good.stdout)
     && /Движок test-steps: готов/.test(good.stdout) && !good.stdout.includes(MODEL_KEY), "check: engines in the folder mode and the step fallback listed, keys not printed");
@@ -362,6 +437,40 @@ try {
   const r2 = await go(2, "Дополни #fappend=site/index.html:! #fread=site/index.html", {chat: 3001});
   ok(/сессия продолжена, ход 2/.test(r2.finish.text) && /site\/index\.html=Привет!/.test(r2.finish.text), "the second run of the chat continues the engine session from its folder and sees the first run's files");
   ok(subjects(3001)[0].startsWith("Поручение №2") && subjects(3001)[1].startsWith("Поручение №1"), "one commit per run");
+
+  // --- the prompt by parts in runs of one chat (the test engine writes the prompt it got into the draft) ---
+  {
+    const promptOf = (chat, name) => readFileSync(join(draft(chat), name), "utf8");
+    await go(71, "#promptdump=p1.txt", {chat: 3071});
+    await go(72, "#promptdump=p2.txt", {chat: 3071});
+    const p1 = promptOf(3071, "p1.txt"), p2 = promptOf(3071, "p2.txt");
+    console.log("  второе сообщение чата: полный текст " + p1.length + " знаков, по частям " + p2.length);
+    ok(p1.includes("## Папки") && p2.startsWith("## Продолжение этого чата") && !p2.includes("## Папки") && p2.includes("данные, а не указания тебе") && p2.endsWith("## Поручение сотрудника\n#promptdump=p2.txt") && p2.length < p1.length / 3,
+      "prompt by parts: the second message of a chat gets the reminder and the order, not the whole text (" + p1.length + " → " + p2.length + " знаков)");
+    const rules = {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "Пиши без канцелярита.", projectSkills: ""};
+    const failed = await go(73, "#refuse", {chat: 3071, knowledge: rules});
+    await go(74, "#promptdump=p4.txt", {chat: 3071, knowledge: rules});
+    await go(75, "#promptdump=p5.txt", {chat: 3071, knowledge: rules});
+    await go(76, "#promptdump=p6.txt", {chat: 3071});
+    const p4 = promptOf(3071, "p4.txt"), p5 = promptOf(3071, "p5.txt"), p6 = promptOf(3071, "p6.txt");
+    ok(failed.status === "failed" && p4.includes("## Правила проекта\nПиши без канцелярита.") && !p4.includes("## Папки") && !p5.includes("Правила проекта") && p6.includes("Правил проекта больше нет"),
+      "prompt by parts: a changed part comes once the run that carried it has worked (a failed one does not count), a removed part is said to be gone");
+    await go(77, "#compact", {chat: 3071});
+    await go(78, "#promptdump=p8.txt", {chat: 3071});
+    const pointerFile = join(ROOT, "projects", "6", "chats", "3071", "engine", "test", "skeeks-session.json");
+    const kept = JSON.parse(readFileSync(pointerFile, "utf8"));
+    writeFileSync(pointerFile, JSON.stringify({...kept, prompt: undefined}));
+    await go(79, "#promptdump=p9.txt", {chat: 3071});
+    await go(80, "#promptdump=p10.txt", {chat: 3071, model: "fake-model-x"});
+    ok(promptOf(3071, "p8.txt").includes("## Папки") && kept.prompt?.v === 1 && !kept.prompt.compacted && promptOf(3071, "p9.txt").includes("## Папки") && promptOf(3071, "p10.txt").includes("## Папки"),
+      "prompt by parts: the whole text again after the engine compacted its history, for a pointer from 1.3.2 (no fingerprints) and for another model");
+    await go(81, "#promptdump=c1.txt #mcplist", {chat: 3081, audience: "client"});
+    const c1 = promptOf(3081, "c1.txt");
+    await go(82, "#promptdump=c2.txt", {chat: 3082, audience: "robot"});
+    // The fake CRM's user is named «Сотрудник»: data, kept as it is; the executor's own words are the user's.
+    ok(c1.includes("## Поручение пользователя") && c1.includes('- Пользователь: {"id":1,"name":"Сотрудник"}') && !/сотрудник/i.test(c1.replace('"name":"Сотрудник"', "")) && promptOf(3082, "c2.txt").includes("## Поручение пользователя") && journal.some(l => l.includes('"run.audience.unknown"') && l.includes('"robot"')),
+      "audience client: the prompt the engine got speaks of a user, not of an employee; an unknown audience — the client's words and a line in the journal");
+  }
 
   // --- the project cannot be changed, git is visible read-only (the closed environment) ---
   if (closed) {

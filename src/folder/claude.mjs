@@ -67,6 +67,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
       };
       return jsonLines(event => {
         if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{type: "session", id: event.session_id}];
+        // Claude Code compacted the conversation (stream-json «system/compact_boundary»): the next run gets the whole prompt.
+        if (event.type === "system" && event.subtype === "compact_boundary") return [{type: "compacted"}];
         if (event.type === "assistant") {
           const out = callUsage(event.message);
           for (const block of event.message?.content ?? []) {

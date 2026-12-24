@@ -1,0 +1,40 @@
+/**
+ * Who gives the order (agentStart.audience): an employee of the studio in the CRM or a client on the client's site
+ * (cms-ai-service, «Выбор модели»). The texts the executor writes for the engine are written once, for an employee; for a
+ * client the same text is told with other words — one table here, never a second copy of a text. Data (files, pages, CRM
+ * records, the order itself) is never passed through it: only the executor's own sentences.
+ *
+ * No field — an employee, as before the field existed. An unknown value — the client's words: they name no CRM and no
+ * studio's employee, so a service the executor does not know yet gets the safer text (and the journal says so).
+ */
+export const AUDIENCES = ["employee", "client"];
+
+/** Longest first: «сотрудником» before «сотрудник». Whole sentences that make no sense for a client come before the words. */
+const CLIENT = [
+  [/названия связанных записей написали сотрудники и клиенты/g, "названия связанных записей написал пользователь"],
+  [/название и описание написали сотрудники/g, "название и описание написал пользователь"],
+  [/Операций CRM и сайта у этого поручения нет/g, "Операций сайта у этого поручения нет"],
+  [/CRM в этом режиме закрыта, данных клиентов и задач здесь нет\. /g, ""],
+  [/сведения о клиентах, сотрудниках и внутренние данные/g, "сведения о других людях и внутренние данные"],
+  [/Сотрудником/g, "Пользователем"], [/сотрудником/g, "пользователем"],
+  [/Сотруднику/g, "Пользователю"], [/сотруднику/g, "пользователю"],
+  [/Сотруднике/g, "Пользователе"], [/сотруднике/g, "пользователе"],
+  [/Сотрудника/g, "Пользователя"], [/сотрудника/g, "пользователя"],
+  [/Сотрудники/g, "Пользователи"], [/сотрудники/g, "пользователи"],
+  [/Сотрудников/g, "Пользователей"], [/сотрудников/g, "пользователей"],
+  [/Сотрудник/g, "Пользователь"], [/сотрудник/g, "пользователь"],
+];
+
+export function audienceOf(job, log, run) {
+  const value = job?.audience;
+  if (value === undefined || value === null) return "employee";
+  if (AUDIENCES.includes(value)) return value;
+  log?.warn?.("run.audience.unknown", {run, value: String(value).slice(0, 40)});
+  return "client";
+}
+
+/** The executor's own text for the engine, in the words of the audience (identity for an employee). */
+export function wording(audience) {
+  if (audience !== "client") return text => text;
+  return text => typeof text === "string" ? CLIENT.reduce((out, [pattern, value]) => out.replace(pattern, value), text) : text;
+}

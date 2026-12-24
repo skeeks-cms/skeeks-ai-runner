@@ -15,6 +15,8 @@
  *   #sleep=S            wait S seconds                                   #hang     wait forever
  *   #steps=N            N tool events one after another
  *   #promptdump=PATH    write the whole prompt of the executor to PATH of the draft
+ *   #promptdump=PATH    write the prompt the executor gave to PATH of the draft
+ *   #compact            report that the session compacted its history (as Codex, Claude Code and OpenCode do)
  *   #prompthas=TEXT     show «промт:TEXT=да|нет»: whether the executor's prompt holds TEXT
  *   #remember=BASE64    keep the text in the engine's own folder, as a program keeps what it has read
  *   #seek=BASE64        show «метка=есть|нет»: whether the text is in anything the program can read — its folders, the prompt, the
@@ -124,6 +126,8 @@ for (let index = start; index < directives.length; index++) {
       break;
     }
     case "promptdump": writeFileSync(inside(arg), String(input.prompt ?? "")); shown.push("промт записан"); break;
+    case "promptdump": writeFileSync(inside(arg), String(input.prompt ?? "")); break;
+    case "compact": out({type: "compacted"}); break;
     case "prompthas": shown.push("промт:" + arg + "=" + (String(input.prompt ?? "").includes(arg) ? "да" : "нет")); break;
     case "remember": writeFileSync(join(home, "memory.txt"), Buffer.from(arg, "base64")); break;
     case "seek": {

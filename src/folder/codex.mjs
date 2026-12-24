@@ -103,17 +103,19 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
      *    output alone counts a turn as one call. A call is a growth of the thread's input totals (both records of one call
      *    carry the same totals).
      */
-    async journal({home, session, since, launchSince = since, model: asked = null}) {
+    async journal({home, session, since, launchSince = since, model: asked = null, startedAt = 0}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
       let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
-      let launchCalls = 0, launchPrevious = launchSince?.input ?? 0;
+      let launchCalls = 0, launchPrevious = launchSince?.input ?? 0, compacted = 0;
       const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
       for await (const line of lines) {
-        if (!/"(token_usage_record|token_count|turn_context)"/.test(line)) continue;
+        if (!/"(token_usage_record|token_count|turn_context|compacted)"/.test(line)) continue;
         let event;
         try { event = JSON.parse(line); } catch { continue; }
         const payload = event?.payload ?? {};
+        // The thread's history compacted during this launch (a «compacted» item of the journal): the next run tells everything again.
+        if (event?.type === "compacted" && (!startedAt || Date.parse(event.timestamp) >= startedAt - 1000)) { compacted++; continue; }
         let t = null;
         if (event.type === "token_usage_record") {
           // A record of another thread (a review or a helper of the session) is not this session's call.
@@ -138,7 +140,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: asked ?? model ?? undefined};
-      return {usage, calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
+      return {usage, compacted, calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";
