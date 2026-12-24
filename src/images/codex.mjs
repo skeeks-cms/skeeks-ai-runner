@@ -58,8 +58,8 @@ export function codexImages({bin = "codex", binArgs = [], authDir, network = {al
             return [];
           case "turn.completed": {
             const u = event.usage ?? {};
-            return [{type: "usage", input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0,
-              output: (Number(u.output_tokens) || 0) + (Number(u.reasoning_output_tokens) || 0)}];
+            // output_tokens already hold the reasoning (total_tokens = input + output), as for the engine (src/folder/codex.mjs).
+            return [{type: "usage", input: Number(u.input_tokens) || 0, cached: Number(u.cached_input_tokens) || 0, output: Number(u.output_tokens) || 0}];
           }
           case "turn.failed": return [{type: "error", message: String(event.error?.message ?? "")}];
           case "error": return [{type: "error", message: String(event.message ?? "")}];

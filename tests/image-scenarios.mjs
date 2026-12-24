@@ -109,7 +109,7 @@ try {
   // --- a picture ---
   const made = await images.generate(job("Светлая гостиная с диваном, FAKE:ok", {aspect: "16:9"}));
   ok(made.format === "png" && made.width === 1 && made.height === 9 && made.bytes === made.content.length && imageInfo(made.content)?.format === "png", "generate: the picture of the folder, checked by its bytes (16:9 reached the provider)");
-  ok(made.usage?.input === 1200 && made.usage.cached === 200 && made.usage.output === 50 && typeof made.seconds === "number", "generate: the provider's tokens and the seconds are counted");
+  ok(made.usage?.input === 1200 && made.usage.cached === 200 && made.usage.output === 40 && typeof made.seconds === "number", "generate: the provider's tokens (the reasoning is a part of the output, not added twice) and the seconds are counted");
   ok(readdirSync(tmpRoot).length === 0 && readFileSync(join(login, "auth.json"), "utf8") === authBefore, "generate: the temporary folder is removed; the sign-in file is unchanged");
   const logged = journal.find(e => e.event === "image.generated");
   ok(logged?.provider === "codex" && logged.width === 1 && logged.input === 1200 && journal.some(e => e.event === "image.started" && e.mode === MODE), "journal: image.started and image.generated with the size and tokens");

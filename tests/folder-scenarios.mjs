@@ -534,7 +534,7 @@ try {
   const room = join(draft(3050), "pics", "room.png");
   ok(/mcp:image_generate=\{"path":"pics\/room\.png","format":"png","width":1,"height":9/.test(r50.finish.text) && existsSync(room) && readFileSync(room).subarray(1, 4).toString() === "PNG"
     && committed(3050).includes("pics/room.png"), "image_generate: the picture is a file of the draft (named by its real format), committed with the run");
-  ok(r50.finish.attachments?.some(a => a.name === "room.png" && a.kind === "file") && r50.events.some(e => /^tool: Картинка готова за \d+ с: pics\/room\.png · 1×9 · .*токены генератора: 1200 вх\. \(из кеша 200\) \/ 50 вых\./.test(e))
+  ok(r50.finish.attachments?.some(a => a.name === "room.png" && a.kind === "file") && r50.events.some(e => /^tool: Картинка готова за \d+ с: pics\/room\.png · 1×9 · .*токены генератора: 1200 вх\. \(из кеша 200\) \/ 40 вых\./.test(e))
     && r50.events.includes("tool: Создаю картинку: Светлая_гостиная_FAKE:ok"), "image_generate: progress events with seconds, size and the generator's tokens; attach_to_answer sends it to the chat");
   ok(/image_generate=ошибка:Картинка не создана: лимит подключения, через которое создаются картинки, исчерпан\. Попробуйте снова позже\..*Не ищи обходных путей/.test(r50.finish.text) && r50.events.some(e => /^tool: Картинка не создана за \d+ с: /.test(e)),
     "image_generate: a spent limit is a clear refusal with «no workarounds», and an event of the run");
