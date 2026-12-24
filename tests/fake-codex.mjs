@@ -11,6 +11,7 @@
  *   FAKE:memory        takes memory until stopped      FAKE:crash     exit 3 without output
  *
  * FAKE:rate=<form> — the session journal keeps `rate_limits` in a form of a real Codex (see rateOf); in the folder mode
+ * FAKE:unsigned — not signed in (exit 1); FAKE:spentmodel — the same as FAKE:spent for the limit of one model;
  * FAKE:spent — the subscription's limit is spent: the journal gets it, the turn fails, exit 1.
  *
  * Every launch first checks what the executor must give it: the sign-in file and config.toml with the image tool in its
@@ -47,6 +48,8 @@ function rateOf(form, spent = false) {
     case "two": return limits(w(spent ? 100 : 41.5, 300, hour), w(12, 10080, week));
     case "both": return limits(w(100, 300, hour), w(100, 10080, week));
     case "week": return limits(w(spent ? 100 : 3, 10080, week));
+    // The refusal of one model: its own limit is spent, the subscription's is not.
+    case "model": return limits(w(spent ? 100 : 20, 300, hour), null, "Some-Model");
     case "unknown": return limits(w(100, 300, null));
     case "junk": return {limit_id: "codex", limit_name: null, primary: w("41", 300, hour), secondary: w(7, 10080, "soon")};
     case "rubbish": return "none";
@@ -139,10 +142,11 @@ async function folderEngine() {
     if (!rates.length) return write({type: "event_msg", payload: {type: "token_count", info: usage}});
     for (const form of rates) write({type: "event_msg", payload: {type: "token_count", info: usage, rate_limits: rateOf(form)}});
   };
+  if (/FAKE:unsigned/.test(prompt)) { out({type: "turn.failed", error: {message: "unexpected status 401 Unauthorized: Missing bearer"}}); process.exit(1); }
   if (/FAKE:spent/.test(prompt)) {
     // A refusal at the first call: no totals yet, the limits only (core/src/session/turn.rs: update_rate_limits).
     for (const form of forms(prompt)) write({type: "event_msg", payload: {type: "token_count", info: null, rate_limits: rateOf(form, true)}});
-    const message = "You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 6:40 PM.";
+    const message = /FAKE:spentmodel/.test(prompt) ? "You\u2019ve hit your usage limit for Some-Model. Switch to another model now, or try again at 6:40 PM." : "You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 6:40 PM.";
     out({type: "error", message});
     out({type: "turn.failed", error: {message}});
     process.exit(1);

@@ -416,7 +416,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             const found = await engine.journal({home, session, since: sessionTotals, launchSince, startedAt: launchStartedAt, model: built.model ?? null});
             if (found?.limits?.length) keepLimits(s.limits ??= new Map(), found.limits);
             // A refusal names its time only in the program's local clock; the journal has the moment itself.
-            if (trouble?.limit && !trouble.limit.resetsAt && found?.limitUntil) { trouble.limit = {resetsAt: found.limitUntil}; failure = troubleText("limit", found.limitUntil); }
+            if (trouble?.limit) {
+              const scope = trouble.limit.scope ?? found?.limitScope;
+              trouble.limit = {resetsAt: trouble.limit.resetsAt ?? found?.limitUntil ?? null, ...(scope ? {scope} : {})};
+              failure = troubleText("limit", trouble.limit.resetsAt, scope);
+            }
             let extra = found?.usage ?? null;
             if (extra?.launchTotals) {
               // The totals of this launch: only what the output did not show.
@@ -468,7 +472,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         throw Object.assign(new Error("Работа движка «" + engine.id + "» остановлена через " + duration(result.seconds) + ": " + (result.error ?? "")), {engineFailure: true});
       }
       if (failure || result.code !== 0) {
-        throw Object.assign(new Error(failure || engine.failure(stderr, result.code) || crashText(engine.id, result)), {engineFailure: true, ...(failure && trouble ? {kind: trouble.kind, limitReached: trouble.limit} : {})});
+        const signIn = failure ? null : engine.failure(stderr, result.code);
+        throw Object.assign(new Error(failure || signIn || crashText(engine.id, result)), {engineFailure: true, ...(failure && trouble ? {kind: trouble.kind, limitReached: trouble.limit} : signIn ? {kind: "login"} : {})});
       }
       const reply = (answer ?? last ?? "").trim();
       if (!reply) throw Object.assign(new Error("Движок «" + engine.id + "» закончил работу без ответа."), {engineFailure: true});

@@ -14,6 +14,7 @@ const CLIENT = [
   // A spent limit and other troubles of the model (src/folder/limits.mjs): a client knows no engines and no administrator.
   [/Лимит подключения этого движка исчерпан\./g, "Помощник временно недоступен: его лимит на это время исчерпан."],
   [/ Если ответ нужен сейчас, выберите другой движок в новом чате\./g, ""],
+  [/Лимит этой модели исчерпан\./g, "Эта модель временно недоступна: её лимит исчерпан."],
   [/На подключении этого движка закончились средства или оно не оплачено\. Сообщите администратору\./g, "Помощник временно недоступен. Попробуйте позже."],
   [/Модель сейчас перегружена или недоступна\./g, "Помощник сейчас перегружен."],
   [/Модель получила слишком много запросов сразу\./g, "Помощник получил слишком много запросов сразу."],
@@ -44,4 +45,13 @@ export function audienceOf(job, log, run) {
 export function wording(audience) {
   if (audience !== "client") return text => text;
   return text => typeof text === "string" ? CLIENT.reduce((out, [pattern, value]) => out.replace(pattern, value), text) : text;
+}
+
+/**
+ * Why the engine did not do the run (a recognised `kind`, src/folder/limits.mjs), for the person of the chat. A failed sign-in is
+ * the studio's own matter: the employee reads what is wrong, a client only that the helper is away; the reason is in the journal.
+ */
+export function refusalText(audience, kind, text) {
+  if (audience === "client" && kind === "login") return "Помощник временно недоступен. Попробуйте позже.";
+  return wording(audience)(text);
 }

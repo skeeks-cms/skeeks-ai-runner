@@ -1,5 +1,5 @@
 import {brief, homeEnv, jsonLines} from "./index.mjs";
-import {limitWindow, troubleEvent, troubleOf} from "./limits.mjs";
+import {limitScope, limitWindow, troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * Claude Code CLI (the program of the Claude Agent SDK) in the folder mode: `claude -p --output-format stream-json`
@@ -15,6 +15,8 @@ import {limitWindow, troubleEvent, troubleOf} from "./limits.mjs";
  */
 /** Periods of a subscription in `rate_limit_event` (minutes); limits of single models and extra usage are not the subscription's. */
 const PERIODS = {five_hour: 300, seven_day: 10080};
+/** Limits of single models: a refusal by one leaves the rest of the subscription working. */
+const MODEL_PERIODS = ["seven_day_opus", "seven_day_sonnet", "seven_day_overage_included"];
 const TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "NotebookEdit", "TodoWrite"];
 
 export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defaultModel = null, env: extra = {}} = {}) {
@@ -74,7 +76,7 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         // a subscription has them, never a key or another provider through the gateway (Kimi). `utilization` is a share of 1.
         if (event.type === "rate_limit_event") {
           const info = event.rate_limit_info ?? {};
-          rejected = info.status === "rejected" ? {resetsAt: Number.isInteger(info.resetsAt) && info.resetsAt > Date.now() / 1000 ? info.resetsAt : null} : null;
+          rejected = info.status === "rejected" ? {resetsAt: Number.isInteger(info.resetsAt) && info.resetsAt > Date.now() / 1000 ? info.resetsAt : null, scope: MODEL_PERIODS.includes(info.rateLimitType) ? "model" : null} : null;
           const window = limitWindow({window: PERIODS[info.rateLimitType], usedPercent: typeof info.utilization === "number" ? info.utilization * 100 : null, resetsAt: info.resetsAt, at: Date.now() / 1000});
           return window ? [{type: "limits", windows: [window]}] : [];
         }
@@ -136,12 +138,14 @@ function toolLabel(name, input) {
 /** `status` — api_error_status of the result; `rejected` — the subscription's limit refused the last request (rate_limit_event). */
 function refusal(reason, status, rejected) {
   const found = troubleOf(reason, status), kind = rejected && found === "rate" ? "limit" : found;
-  return troubleEvent(kind, reason, kind === "limit" ? rejected?.resetsAt ?? null : null) ?? {type: "error", message: otherError(reason)};
+  if (kind === "limit") return troubleEvent(kind, reason, rejected?.resetsAt ?? null, rejected?.scope ?? limitScope(reason));
+  return troubleEvent(kind, reason) ?? otherError(reason);
 }
 
 function otherError(reason) {
-  if (/context.length|prompt is too long/i.test(reason)) return "Превышен размер контекста модели.";
-  if (/401|authentication|api key|login/i.test(reason)) return "Claude не вошёл в аккаунт или ключ не принят поставщиком.";
-  if (/max_turns/i.test(reason)) return "Claude остановился на пределе числа ходов.";
-  return "Claude завершил работу с ошибкой движка или поставщика.";
+  const error = (message, more = {}) => ({type: "error", message, ...more});
+  if (/context.length|prompt is too long/i.test(reason)) return error("Превышен размер контекста модели.");
+  if (/401|authentication|api key|login/i.test(reason)) return error("Claude не вошёл в аккаунт или ключ не принят поставщиком.", {kind: "login", detail: reason.slice(0, 600)});
+  if (/max_turns/i.test(reason)) return error("Claude остановился на пределе числа ходов.");
+  return error("Claude завершил работу с ошибкой движка или поставщика.");
 }

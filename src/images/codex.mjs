@@ -1,7 +1,7 @@
 import {spawnSync} from "node:child_process";
 import {homeEnv, jsonLines, pathsOf} from "../folder/index.mjs";
 import {DISABLED_FEATURES, freshLimits} from "../folder/codex.mjs";
-import {retryWhen, troubleOf} from "../folder/limits.mjs";
+import {limitScope, retryWhen, troubleOf} from "../folder/limits.mjs";
 import {ASPECTS} from "./index.mjs";
 
 /**
@@ -69,14 +69,14 @@ export function codexImages({bin = "codex", binArgs = [], authDir, network = {al
     },
     /** The subscription's limits after a generation: its CODEX_HOME holds this one session only. */
     limits: home => freshLimits(home),
-    failure(text, {limitUntil = null} = {}) {
+    failure(text, {limitUntil = null, scope = null} = {}) {
       const value = String(text ?? "");
       const kind = /\bimage(?: generation)? limit\b/i.test(value) ? "limit" : troubleOf(value);
-      if (kind === "limit") return "лимит подключения, через которое создаются картинки, исчерпан. Попробуйте снова " + retryWhen(limitUntil) + ".";
-      if (kind === "balance") return "на подключении, через которое создаются картинки, закончились средства или оно не оплачено.";
-      if (kind === "rate" || kind === "busy") return "сервис создания картинок сейчас перегружен. Попробуйте через несколько минут.";
+      if (kind === "limit") return {text: (scope === "model" || limitScope(value) ? "лимит модели, через которую" : "лимит подключения, через которое") + " создаются картинки, исчерпан. Попробуйте снова " + retryWhen(limitUntil) + "."};
+      if (kind === "balance") return {text: "на подключении, через которое создаются картинки, закончились средства или оно не оплачено."};
+      if (kind === "rate" || kind === "busy") return {text: "сервис создания картинок сейчас перегружен. Попробуйте через несколько минут."};
       if (/401|unauthorized|not logged in|login required|refresh token|sign in/i.test(value)) {
-        return "Codex на машине исполнения не вошёл в аккаунт ChatGPT: нужен вход (codex login) в папке входа инструмента картинок.";
+        return {text: "Codex на машине исполнения не вошёл в аккаунт ChatGPT: нужен вход (codex login) в папке входа инструмента картинок.", login: true};
       }
       return null;
     },

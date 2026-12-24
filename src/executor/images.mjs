@@ -208,15 +208,15 @@ export async function createImages(cfg, {sandbox, log = null}) {
       if (signal?.aborted) throw signal.reason;
       const said = [...new Set([...errors, ...messages])].join(" ");
       // What the provider said is only recognised; its own words stay in the journal (`fail`).
-      const limitUntil = spent?.limitUntil ?? null;
-      const refusal = provider.failure(said, {limitUntil}) ?? provider.failure(stderr, {limitUntil});
+      const known = {limitUntil: spent?.limitUntil ?? null, scope: spent?.limitScope ?? null};
+      const refusal = provider.failure(said, known) ?? provider.failure(stderr, known);
       if (done.reason === "timeout") throw fail("Картинка не создана: " + provider.title + " не уложился в " + cfg.timeoutSeconds + " с.", "timeout");
       if (done.reason === "memory") throw fail("Картинка не создана: генерации не хватило памяти (" + cfg.memoryMb + " МБ).", "memory");
       if (done.reason !== "exit") throw fail("Картинка не создана: " + (done.error ?? "запуск не удался") , done.reason);
       const found = await findImage(work, home, names, cfg.maxMb * 1048576);
       if (!found) {
         const declined = /REFUSED:\s*(.+)/i.exec(said)?.[1];
-        if (refusal) throw fail("Картинка не создана: " + refusal, "refused");
+        if (refusal) throw fail("Картинка не создана: " + refusal.text, refusal.login ? "login" : "refused");
         if (declined) throw fail("Картинка не создана: " + provider.title + " отказал — " + brief(declined, 300), "refused");
         if (done.code !== 0) throw fail("Картинка не создана: " + provider.title + " завершился с ошибкой (код " + done.code + ")" + (errors.length ? ": " + brief(errors.at(-1), 300) : "."), "error");
         throw fail("Картинка не создана: " + provider.title + " закончил работу, но файла картинки нет" + (messages.length ? " (ответ: " + brief(messages.at(-1), 200) + ")" : "") + ".", "no-file");

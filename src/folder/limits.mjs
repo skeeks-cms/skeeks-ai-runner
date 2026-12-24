@@ -23,13 +23,15 @@ export function limitWindow({window, usedPercent, resetsAt, at}) {
 /**
  * `rate_limits` of a Codex session journal (`token_count`, 0.145–0.180): primary and secondary, whose places say nothing —
  * the weekly window is the primary one when there is no five-hour one — so a window is told by its minutes.
- * `other` — a separate limit of one model (limit_name, limit_id of its own), not the subscription's.
+ * `other` — not the subscription's own windows (limit_name, a limit_id of its own); `model` — a separate limit of one model:
+ * Codex itself takes the names «codex» and «gpt-reserve» for the ordinary limit (0.169, protocol/src/error.rs).
  */
 export function codexLimits(raw, at) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const windows = [raw.primary, raw.secondary].filter(w => w && typeof w === "object")
     .map(w => limitWindow({window: w.window_minutes, usedPercent: w.used_percent, resetsAt: w.resets_at, at})).filter(Boolean);
-  return {windows, other: !!raw.limit_name || (typeof raw.limit_id === "string" && raw.limit_id !== "codex")};
+  const name = typeof raw.limit_name === "string" ? raw.limit_name.trim().toLowerCase() : "";
+  return {windows, other: (!!name && name !== "codex") || (typeof raw.limit_id === "string" && raw.limit_id !== "codex"), model: !!name && !["codex", "gpt-reserve"].includes(name)};
 }
 
 /** When a spent limit is renewed: the latest of its full windows (all of them must be over), or null when it is not known. */
@@ -52,12 +54,19 @@ export function keepLimits(known, windows, engine = null) {
 const LIMIT = [
   // Codex («You’ve hit your usage limit…», «You hit your spend cap…»), Claude Code («You've hit your session limit»),
   // Kimi («You've reached your weekly (7-day) usage limit», «… monthly usage limit for this billing cycle»).
-  /\b(?:hit|reached|exceeded) (?:your|the|its) (?:[\w'’()-]+ ){0,4}?(?:usage|session|weekly|daily|monthly|spend|spending|opus|sonnet)\b[^."\n]{0,30}?\b(?:limit|cap)\b/i,
+  /\b(?:hit|reached|exceeded) (?:your|the|its) (?:[\w'’()-]+ ){0,4}?(?:usage|session|weekly|daily|monthly|spend|spending|opus|sonnet|haiku|fable)\b[^."\n]{0,30}?\b(?:limit|cap)\b/i,
   /\bhit your limit\b/i, /\busage[ _]limit(?: has been| was)?[ _](?:reached|exceeded)/i,
   /\bextra usage (?:balance|limit)\b/i, /\bout of (?:usage )?credits\b/i,
   // OpenCode keeps the supplier's answer: FreeUsageLimitError, GoUsageLimitError, BudgetLimitError.
   /\b(?:free|go)?usagelimiterror|\bbudgetlimiterror/i,
 ];
+/**
+ * A spent limit of one model, the rest of the connection works: Codex «You’ve hit your usage limit for <model>. Switch to another
+ * model now…», Claude Code «You've hit your Opus limit». Kimi's «usage limit for this billing cycle» is the whole connection.
+ */
+const ONE_MODEL = /\busage limit for [^\n"]{1,80}?\. Switch to another model\b|\b(?:hit|reached) your (?:weekly )?(?:opus|sonnet|haiku|fable) (?:weekly )?(?:usage )?limit\b/i;
+export const limitScope = text => ONE_MODEL.test(String(text ?? "")) ? "model" : null;
+
 const BALANCE = /credit balance|insufficient[ _](?:funds|balance|quota)|exceeded your current quota|quota exceeded|billing details|with your chatgpt plan, upgrade/i;
 const BUSY = /overloaded|at capacity|capacity (?:is )?unavailable|high demand|high load|bad gateway|service unavailable|internal server error|(?:status|error|code)\W{0,4}5\d\d\b/i;
 const RATE = /\b429\b|too many (?:concurrent )?requests|rate[ _-]?limit|concurrent request|temporarily limiting requests/i;
@@ -88,10 +97,11 @@ export function retryWhen(resetsAt, now = Date.now()) {
   return "после " + (day(at) === day(new Date(now)) ? "" : day(at) + ", ") + time + " по московскому времени";
 }
 
-/** The text for a person: written for an employee, a client reads it in the words of audience.mjs. */
-export function troubleText(kind, resetsAt = null) {
+/** The text for a person: written for an employee, a client reads it in the words of audience.mjs. `scope` — limitScope. */
+export function troubleText(kind, resetsAt = null, scope = null) {
   switch (kind) {
-    case "limit": return "Лимит подключения этого движка исчерпан. Попробуйте снова " + retryWhen(resetsAt) + ". Если ответ нужен сейчас, выберите другой движок в новом чате.";
+    case "limit": if (scope === "model") return "Лимит этой модели исчерпан. Попробуйте снова " + retryWhen(resetsAt) + " или выберите другую модель.";
+      return "Лимит подключения этого движка исчерпан. Попробуйте снова " + retryWhen(resetsAt) + ". Если ответ нужен сейчас, выберите другой движок в новом чате.";
     case "balance": return "На подключении этого движка закончились средства или оно не оплачено. Сообщите администратору.";
     case "busy": return "Модель сейчас перегружена или недоступна. Повторите поручение через несколько минут.";
     case "rate": return "Модель получила слишком много запросов сразу. Повторите поручение " + (resetsAt ? retryWhen(resetsAt) : "через несколько минут") + ".";
@@ -102,9 +112,10 @@ export function troubleText(kind, resetsAt = null) {
 
 /**
  * The error event of an adapter for a recognised trouble, or null. `limit` is there only for a spent limit; its time may still
- * come from the program's journal (folder.mjs). `detail` is the program's own text, for the executor's journal only.
+ * come from the program's journal (folder.mjs); `limit.scope: "model"` — only the run's model is over, no scope — the whole
+ * connection. `detail` is the program's own text, for the executor's journal only.
  */
-export function troubleEvent(kind, detail, resetsAt = null) {
+export function troubleEvent(kind, detail, resetsAt = null, scope = limitScope(detail)) {
   if (!kind) return null;
-  return {type: "error", kind, message: troubleText(kind, resetsAt), detail: String(detail ?? "").slice(0, 600), ...(kind === "limit" ? {limit: {resetsAt}} : {})};
+  return {type: "error", kind, message: troubleText(kind, resetsAt, scope), detail: String(detail ?? "").slice(0, 600), ...(kind === "limit" ? {limit: {resetsAt, ...(scope ? {scope} : {})}} : {})};
 }

@@ -14,7 +14,8 @@
  *   launch({ctx, home, prompt, references, aspect, output})
  *                              → {command, args, env, stdin, files?: {[relative to home]: content}}
  *   reader()                   → {push(line) → events, end() → events}: {type: "message"|"usage"|"error", …}
- *   failure(text)              → a text for the employee for a known refusal (no sign-in, a spent limit) or null
+ *   failure(text, {limitUntil, scope}) → {text, login?} for a known refusal (no sign-in, a spent limit) or null
+ *   limits(home)               → {limits, limitUntil, limitScope} the generation recorded, or null (optional)
  */
 export const IMAGE_PROVIDERS = ["codex"];
 

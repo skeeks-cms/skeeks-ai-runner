@@ -123,7 +123,7 @@ try {
     ["FAKE:nofile", "no-file", /закончил работу, но файла картинки нет \(ответ: Готово\.\)/],
     ["FAKE:notimage", "no-file", /файла картинки нет/],
     ["FAKE:limit", "refused", /: лимит подключения, через которое создаются картинки, исчерпан\. Попробуйте снова позже\.$/],
-    ["FAKE:login", "refused", /не вошёл в аккаунт ChatGPT/],
+    ["FAKE:login", "login", /не вошёл в аккаунт ChatGPT/],
     ["FAKE:refused", "refused", /отказал — the request breaks the content policy/],
     ["FAKE:crash", "error", /завершился с ошибкой \(код 3\)/],
   ];

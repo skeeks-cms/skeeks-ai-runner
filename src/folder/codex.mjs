@@ -105,7 +105,8 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
      *    carry the same totals).
      *  - the subscription's limits (`limits`: the windows of `token_count.rate_limits` this launch received, limits.mjs). Codex
      *    records them with every answer and with a refusal because of a spent limit too, before it ends (0.169,
-     *    core/src/session/turn.rs). `limitUntil` — when the limit of the last record is renewed, if that one is spent.
+     *    core/src/session/turn.rs). `limitUntil` — when the limit of the last record is renewed, if that one is spent;
+     *    `limitScope: "model"` — that record is a spent limit of one model.
      */
     async journal({home, session, since, launchSince = since, model: asked = null, startedAt = 0}) {
       const file = await findRollout(join(home, "sessions"), session);
@@ -147,7 +148,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: asked ?? model ?? undefined};
-      return {usage, compacted, limits: [...limits.values()], limitUntil: renewedAt(latest), calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
+      return {usage, compacted, limits: [...limits.values()], ...spentOf(latest), calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";
@@ -160,11 +161,11 @@ function refusal(message) {
   const text = String(message ?? "");
   const trouble = troubleEvent(troubleOf(text), text);
   if (trouble) return trouble;
-  if (/401|unauthorized|not logged in|login/i.test(text)) return {type: "error", message: "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200)};
+  if (/401|unauthorized|not logged in|login/i.test(text)) return {type: "error", kind: "login", detail: text, message: "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200)};
   return {type: "error", message: "Codex завершил работу с ошибкой: " + brief(text, 300)};
 }
 
-/** Limits recorded by the only session of a CODEX_HOME (a generation of a picture): {limits, limitUntil} or null. */
+/** Limits recorded by the only session of a CODEX_HOME (a generation of a picture): {limits, limitUntil, limitScope} or null. */
 export async function freshLimits(home) {
   const file = await findRollout(join(home, "sessions"), null);
   if (!file) return null;
@@ -176,15 +177,17 @@ export async function freshLimits(home) {
     try { event = JSON.parse(line); } catch { continue; }
     if (event?.payload?.type === "token_count") latest = takeLimits(event, limits) ?? latest;
   }
-  return {limits: [...limits.values()], limitUntil: renewedAt(latest)};
+  return {limits: [...limits.values()], ...spentOf(latest)};
 }
 
-/** Adds the subscription's windows of one `token_count` record to `limits`; returns the record's own windows (null — it has none). */
+/** Adds the subscription's windows of one `token_count` record to `limits`; returns the record's own limits (null — it has none). */
 function takeLimits(event, limits) {
   const found = codexLimits(event.payload.rate_limits, Date.parse(event.timestamp) / 1000);
   if (found && !found.other) keepLimits(limits, found.windows);
-  return found?.windows ?? null;
+  return found;
 }
+
+const spentOf = latest => ({limitUntil: renewedAt(latest?.windows), limitScope: latest?.model && latest.windows.some(w => w.usedPercent >= 100) ? "model" : null});
 
 /** The session journal of one Codex session (null — any): sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl. */
 async function findRollout(dir, session, depth = 0) {

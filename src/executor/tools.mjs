@@ -303,8 +303,10 @@ export function runTools(s) {
         } catch (error) {
           if (!(error instanceof ImageFailure)) throw error;
           const seconds = error.seconds ?? Math.round((Date.now() - started) / 1000);
-          run.event("Картинка не создана за " + seconds + " с: " + brief(error.message, 300), "tool");
-          return refuse(error.message + " Не ищи обходных путей (программы для рисования, сторонние сайты): скажи сотруднику, что картинка не создана и почему.");
+          // A generator that is not signed in or does not start is the studio's matter: a client is told only that it is away.
+          const why = s.audience === "client" && ["login", "unavailable"].includes(error.reason) ? "Создание картинок временно недоступно. Попробуйте позже." : error.message;
+          run.event("Картинка не создана за " + seconds + " с: " + brief(why, 300), "tool");
+          return refuse(why + " Не ищи обходных путей (программы для рисования, сторонние сайты): скажи сотруднику, что картинка не создана и почему.");
         }
         // The generation is done and paid: counted now, before the file is written — first in the run's marker (it outlives
         // a crash of the executor: README «Договор с сервисом»), then in the usage. A crash after the marker counts a picture

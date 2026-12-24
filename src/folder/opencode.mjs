@@ -146,8 +146,8 @@ export function opencodeError(error) {
   const wait = Number(error.retryAfterMs), resetsAt = wait > 0 && wait < 366 * 86400000 ? Math.ceil((Date.now() + wait) / 1000) : null;
   // The words of the supplier's answer first: 429 is a burst for one supplier and a spent limit for another.
   const said = troubleOf(text), kind = said === "limit" ? said : TROUBLES[error.type] ?? (status === 401 || status === 403 ? null : troubleOf(text, status));
-  const trouble = troubleEvent(kind, text, resetsAt);
+  const trouble = troubleEvent(kind, text, resetsAt, error.type === "provider.model-budget-limit" ? "model" : null);
   if (trouble) return trouble;
-  if (status === 401 || status === 403) return {type: "error", message: "OpenCode отказал в доступе к модели (" + status + ")."};
+  if (status === 401 || status === 403) return {type: "error", kind: "login", detail: text.slice(0, 600), message: "OpenCode отказал в доступе к модели (" + status + ")."};
   return {type: "error", message: "OpenCode завершил запрос с ошибкой" + (status ? " (" + status + ")" : "") + ": " + brief(error.message ?? error.data?.message ?? error.name ?? "", 200)};
 }

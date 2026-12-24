@@ -745,7 +745,7 @@ try {
 
   // --- limits of the subscriptions (src/folder/limits.mjs): what is known goes with the run's end, a spent limit is told in words ---
   {
-    const {codexLimits, renewedAt, retryWhen, troubleOf, troubleText} = await import("../src/folder/limits.mjs");
+    const {codexLimits, limitScope, renewedAt, retryWhen, troubleOf, troubleText} = await import("../src/folder/limits.mjs");
     const {createFolderEngine} = await import("../src/folder/index.mjs");
     const now = Date.now() / 1000, NAMES = /codex|openai|chatgpt|claude|anthropic|kimi|moonshot|opencode|openrouter/i;
     const brief = list => (list ?? []).map(w => [w.engine, w.window, w.usedPercent, w.resetsAt ? Math.round((w.resetsAt - now) / 3600) : null].join(":")).sort().join(" ");
@@ -788,6 +788,22 @@ try {
         && !("limits" in r211.finish), "OpenCode: a spent free limit with the time it named; it reports no remainder — no limits");
     } else ok(true, "OpenCode's spent limit: node:sqlite is absent on this Node, not checked");
 
+    // The limit of one model: the service must not close the whole connection because of it.
+    const single = [await go(214, "Работа FAKE:spentmodel FAKE:rate=week,model", {chat: 3214, engine: "codex-fake"}), await go(215, "Работа FAKE:spentmodel", {chat: 3215, engine: "codex-fake", audience: "client"}),
+      // The journal alone tells it, whatever the words are.
+      await go(216, "Работа FAKE:spent FAKE:rate=model", {chat: 3216, engine: "codex-fake"})];
+    ok(single.every(r => r.status === "failed" && r.finish.limitReached?.scope === "model" && !NAMES.test(r.finish.text) && !/Some-Model/.test(r.finish.text)) && Math.abs(single[0].finish.limitReached.resetsAt - now - 3600) < 120
+      && single[1].finish.limitReached.resetsAt === null && !("limits" in single[1].finish) && single[0].finish.text === "Лимит этой модели исчерпан. Попробуйте снова " + retryWhen(single[0].finish.limitReached.resetsAt) + " или выберите другую модель."
+      && single[1].finish.text === "Эта модель временно недоступна: её лимит исчерпан. Попробуйте снова позже или выберите другую модель.",
+      "a spent limit of one model: limitReached.scope is «model», by the words or by the journal; an employee and a client are told to take another model (" + single[1].finish.text + ")");
+    ok([r207, r208, r209, r210].every(r => !("scope" in r.finish.limitReached)), "a spent limit of the subscription: no scope — the whole connection");
+    // A failed sign-in: what is wrong is for the employee and the journal, not for a client.
+    const signIn = [await go(217, "Работа FAKE:unsigned", {chat: 3217, engine: "codex-fake"}), await go(218, "Работа FAKE:unsigned", {chat: 3218, engine: "codex-fake", audience: "client"}), await go(219, "#refuse", {chat: 3219, audience: "client"})];
+    ok(/^Codex не вошёл в аккаунт на машине исполнения/.test(signIn[0].finish.text) && signIn[1].status === "failed" && signIn[1].finish.text === "Помощник временно недоступен. Попробуйте позже." && signIn[2].finish.text === signIn[1].finish.text
+      && journal.some(l => l.includes('"engine.failed"') && l.includes('"run":218') && l.includes('"trouble":"login"') && /"error":"unexpected status 401/.test(l)), "a failed sign-in: the employee and the journal have the reason, a client reads only that the helper is away");
+    const drawn = await go(220, '#mcp=image_generate:{"prompt":"Кот_FAKE:login"}', {chat: 3220, audience: "client"});
+    ok(/Создание картинок временно недоступно\. Попробуйте позже\./.test(drawn.finish.text) && drawn.events.some(e => /временно недоступно/.test(e)) && !NAMES.test(drawn.finish.text + drawn.events.filter(e => /Картинка/.test(e)).join()), "a generator that is not signed in: a client is not told of accounts and programs");
+
     // The generator of pictures spends the limit of its connection, whichever engine asked for the picture.
     const r212 = await go(212, '#mcp=image_generate:{"prompt":"Кот_FAKE:ok,FAKE:rate=two"}', {chat: 3212});
     ok(r212.status === "succeeded" && brief(r212.finish.limits) === "codex-fake:10080:12:140 codex-fake:300:41.5:1" && fresh(r212.finish.limits), "limits: a picture drawn for another engine — the windows of the generator's connection, marked with its id");
@@ -810,6 +826,8 @@ try {
     };
     const wrong = Object.entries(said).flatMap(([kind, texts]) => texts.filter(text => String(troubleOf(text)) !== kind).map(text => kind + " ← " + troubleOf(text) + ": " + text));
     ok(!wrong.length, "troubles of the model are told apart by what the programs write (" + (wrong.join(" | ") || Object.values(said).flat().length + " текстов") + ")");
+    ok(said.limit.map(limitScope).map(x => x ?? "-").join("") === "-model----------" && ["You've hit your Opus limit", "You've hit your weekly Sonnet limit"].every(t => troubleOf(t) === "limit" && limitScope(t) === "model"),
+      "the words tell a limit of one model from the connection's («for this billing cycle» of Kimi is the whole one)");
     ok(["limit", "balance", "busy", "rate", "network"].every(kind => troubleText(kind, 1) && !NAMES.test(troubleText(kind, 1))), "no text about a trouble names a supplier or a program");
     ok(retryWhen(Date.parse("2026-12-24T15:39:30Z") / 1000, Date.parse("2026-12-24T12:00:00Z")) === "после 18:40 по московскому времени"
       && retryWhen(Date.parse("2026-12-24T21:05:00Z") / 1000, Date.parse("2026-12-24T20:00:00Z")) === "после 25 декабря, 00:05 по московскому времени" && retryWhen(null) === "позже" && retryWhen(1766000000) === "позже",
@@ -827,12 +845,14 @@ try {
     const subscribed = await claude([event({status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.83, resetsAt: soon}), event({status: "allowed", rateLimitType: "seven_day_opus", utilization: 0.5, resetsAt: soon}), event({status: "allowed", rateLimitType: "seven_day", resetsAt: soon})]);
     ok(subscribed.length === 1 && subscribed[0].windows.length === 1 && subscribed[0].windows[0].window === 300 && subscribed[0].windows[0].usedPercent === 83 && subscribed[0].windows[0].resetsAt === soon, "Claude Code: rate_limit_event of the subscription is a window; a limit of one model and an event without a share are not");
     const refused = (await claude([event({status: "rejected", rateLimitType: "five_hour", resetsAt: soon}), failed("API Error: Request rejected (429)", 429)])).find(e => e.type === "error");
+    const opus = (await claude([event({status: "rejected", rateLimitType: "seven_day_opus", resetsAt: soon}), failed("API Error: Request rejected (429)", 429)])).find(e => e.type === "error");
+    ok(opus?.limit?.scope === "model" && opus.limit.resetsAt === soon && !("scope" in refused.limit), "Claude Code: a refusal by the limit of one model is of that model, by the five-hour one — of the connection");
     const kimi = (await claude([failed("API Error: 429 You've reached your 5-hour usage limit", 429)])).find(e => e.type === "error");
     const heavy = (await claude([failed("API Error: 429 The engine is currently overloaded, please try again later", 429)])).find(e => e.type === "error");
     ok(refused?.limit?.resetsAt === soon && kimi?.limit && kimi.limit.resetsAt === null && heavy?.kind === "busy" && !heavy.limit, "Claude Code: a refusal by the subscription has its time, Kimi's has none, an overload with the same 429 is not a limit");
     const {opencodeError} = await import("../src/folder/opencode.mjs");
-    const kinds = [{type: "provider.go-limit", status: 429, message: "x"}, {type: "provider.rate-limit", status: 429, message: "x"}, {status: 429, message: "x"}, {type: "provider.quota", status: 402, message: "x"}, {type: "provider.internal", status: 503, message: "x"}, {type: "provider.transport", message: "Can't reach a.b"}, {type: "provider.auth", status: 401, message: "x"}, {type: "provider.invalid-request", status: 400, message: "плохой запрос"}].map(e => opencodeError(e));
-    ok(kinds.map(e => e.kind ?? "-").join() === "limit,rate,rate,balance,busy,network,-,-" && kinds.every(e => !!e.limit === (e.kind === "limit")) && /плохой запрос/.test(kinds[7].message), "OpenCode: the program's own error types; 429 without a type is a burst, not a spent limit");
+    const kinds = [{type: "provider.go-limit", status: 429, message: "x"}, {type: "provider.model-budget-limit", status: 429, message: "x"}, {type: "provider.rate-limit", status: 429, message: "x"}, {status: 429, message: "x"}, {type: "provider.quota", status: 402, message: "x"}, {type: "provider.internal", status: 503, message: "x"}, {type: "provider.transport", message: "Can't reach a.b"}, {type: "provider.auth", status: 401, message: "x"}, {type: "provider.invalid-request", status: 400, message: "плохой запрос"}].map(e => opencodeError(e));
+    ok(kinds.map(e => e.kind ?? "-").join() === "limit,limit,rate,rate,balance,busy,network,login,-" && kinds.every(e => !!e.limit === (e.kind === "limit")) && /плохой запрос/.test(kinds[8].message) && kinds.map(e => e.limit?.scope ?? "-").join("") === "-model-------" && kinds[7].kind === "login", "OpenCode: the program's own error types; 429 without a type is a burst, not a spent limit");
     const health = await (await fetch("http://127.0.0.1:" + PORT + "/health/ready")).text();
     ok(!/usedPercent|resetsAt|limits|41\.5/.test(health), "/health/ready answers without a key: no limits of the connections there");
   }

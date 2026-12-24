@@ -6,7 +6,7 @@ import {Stop} from "./run.mjs";
 import {folderLoop} from "./folder.mjs";
 import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
 import {act, actsOver, settleOpen} from "./acts.mjs";
-import {audienceOf, wording} from "./audience.mjs";
+import {audienceOf, refusalText, wording} from "./audience.mjs";
 
 /**
  * The work of one run. Two ways to do it, chosen by the engine's setting `mode`:
@@ -661,7 +661,7 @@ async function steps(s, run, job, options, folder) {
     } else if (reason) throw error; // fenced or lost: the service closes or redelivers the run, nothing more is written here
     else if (error?.engineFailure === true) {
       // A recognised trouble of the model is the executor's own text: told in the audience's words. The rest may quote the program.
-      text = error.kind ? s.say(error.message) : error.message;
+      text = error.kind ? refusalText(s.audience, error.kind, error.message) : error.message;
       result = {failed: true, ...(error.limitReached ? {limitReached: error.limitReached} : {})};
     }
     else { run.log.warn("run.error", {run: run.id, error}); text = "Не удалось выполнить поручение: " + String(error?.message || "ошибка исполнителя").slice(0, 300); result = {failed: true}; }
