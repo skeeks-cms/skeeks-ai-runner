@@ -6,11 +6,13 @@
  * tokens reaches the output only after the step's tools. Words of the request: FAKE:longtool — the second call starts a
  * tool that never ends (a stop finds its tokens only in the database); otherwise one call and an answer.
  * FAKE:spent — the free limit is spent: the program's `error` line with `retryAfterMs`, exit 1.
+ * FAKE:propose={…} — call memory_propose with this JSON (fake-propose.mjs).
  * Needs node:sqlite (Node 22.13 or newer).
  */
-import {mkdirSync} from "node:fs";
+import {mkdirSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
+import {proposeMemory} from "./fake-propose.mjs";
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) { console.log("2.4.6-fake"); process.exit(0); }
@@ -47,6 +49,7 @@ if (/FAKE:longtool/.test(prompt)) {
   out({type: "tool_use", sessionID: session, part: {type: "tool", tool: "bash", sessionID: session, state: {status: "running", input: {command: "sleep 3600"}}}});
   await new Promise(resolve => setTimeout(resolve, 3600 * 1000));
 }
-out({type: "text", sessionID: session, part: {id: "t1", type: "text", text: "Подставной OpenCode: готово."}});
+const server = JSON.parse(readFileSync(join(process.env.XDG_CONFIG_HOME, "opencode", "opencode.json"), "utf8")).mcp.servers.skeeks;
+out({type: "text", sessionID: session, part: {id: "t1", type: "text", text: "Подставной OpenCode: готово." + await proposeMemory(prompt, server.url, server.headers.Authorization.slice(7))}});
 db.close();
 process.exit(0);

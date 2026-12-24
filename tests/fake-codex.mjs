@@ -10,6 +10,7 @@
  *   FAKE:refused       answers «REFUSED: …»            FAKE:sleep=N   waits N seconds first
  *   FAKE:memory        takes memory until stopped      FAKE:crash     exit 3 without output
  *
+ * FAKE:propose={…} — in the folder mode: call memory_propose with this JSON (fake-propose.mjs).
  * FAKE:rate=<form> — the session journal keeps `rate_limits` in a form of a real Codex (see rateOf); in the folder mode
  * FAKE:unsigned — not signed in (exit 1); FAKE:spentmodel — the same as FAKE:spent for the limit of one model;
  * FAKE:spent — the subscription's limit is spent: the journal gets it, the turn fails, exit 1.
@@ -22,6 +23,7 @@
 import {appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {deflateSync} from "node:zlib";
+import {proposeMemory} from "./fake-propose.mjs";
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) { console.log("codex-cli 0.0.0-fake"); process.exit(0); }
@@ -169,7 +171,7 @@ async function folderEngine() {
     out({type: "item.started", item: {id: "item_2", type: "command_execution", command: "sleep 3600"}});
     await sleep(3600);
   }
-  out({type: "item.completed", item: {id: "item_3", type: "agent_message", text: "Подставной Codex: готово."}});
+  out({type: "item.completed", item: {id: "item_3", type: "agent_message", text: "Подставной Codex: готово." + await proposeMemory(prompt, /^url = "(.+)"$/m.exec(readFileSync(join(home, "config.toml"), "utf8"))[1], process.env.SKEEKS_AI_MCP_TOKEN)}});
   out({type: "turn.completed", usage: {input_tokens: totals.input_tokens, cached_input_tokens: totals.cached_input_tokens, output_tokens: totals.output_tokens}});
   // FAKE:lingers — the answer is given, the program never ends (23.12.2026).
   if (/FAKE:lingers/.test(prompt)) await sleep(3600);

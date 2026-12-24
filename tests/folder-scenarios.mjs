@@ -77,7 +77,7 @@ const fake = http.createServer(async (req, res) => {
         r.status = "running";
         return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: r.model ?? null, effort: null,
           redelivered: r.redelivered, knowledge: r.knowledge ?? {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}, ...(r.link ? {record: r.link} : {}), ...(r.project ? {project: r.project} : {}),
-          ...(r.audience !== undefined ? {audience: r.audience} : {})});
+          ...(r.audience !== undefined ? {audience: r.audience} : {}), ...(r.memory !== undefined ? {memory: r.memory} : {})});
       case "get":
         return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: r.company ?? null, pending: null});
       case "agentEvent":
@@ -324,6 +324,45 @@ try {
         ok(reasons.join(",") === "unknown,model,engine,audience,mode,executor,compacted,periodic,off,unknown",
           "prompt by parts: the full text again for another engine, model, audience or mode, a changed executor's text, a compaction, every 8 runs, the setting off and a pointer from before (" + reasons.join(",") + ")");
       } finally { rmSync(old, {force: true}); }
+    }
+    // --- the proposal for the project's memory (memory.mjs): what is refused before anybody sees a card ---
+    {
+      const {memoryContext, memoryProposal, MEMORY} = await import("../src/executor/memory.mjs");
+      const knowledgeOf = (projectRules, projectSkills) => ({projectRules, projectSkills});
+      const project = {kind: "project", id: 6}, job = {memory: {limit: 200}, knowledge: knowledgeOf("Цены без НДС.\nПиши просто.\nПиши просто и коротко.", "## Отчёт\nТаблица.\n\n## Письма\nБез воды.")};
+      const m = memoryContext(job, project), big = memoryContext({...job, memory: {}}, project);
+      ok(m.limit === 200 && big.limit === MEMORY.section && memoryContext({...job, memory: undefined}, project) === null && memoryContext({...job, memory: true}, project) === null
+        && memoryContext(job, {kind: "site", id: 6}) === null, "memory: only where the service has named it and only in a chat of a project");
+      const one = (item, memory = m) => memoryProposal(memory, {changes: [item]});
+      const rules = (action, fields) => ({section: "instructions", action, ...fields});
+      const fine = memoryProposal(m, {changes: [rules("replace", {old: "Цены без НДС.", text: "Цены с НДС."}), rules("add", {old: null, text: "  Сроки — в рабочих днях.\r\nВсегда. "}),
+        {section: "skills", action: "remove", old: "## Отчёт\nТаблица.\n\n", extra: 1}], note: " По\nпросьбе "});
+      ok(JSON.stringify(fine) === JSON.stringify({changes: [rules("replace", {old: "Цены без НДС.", text: "Цены с НДС."}), rules("add", {text: "Сроки — в рабочих днях.\nВсегда."}),
+        {section: "skills", action: "remove", old: "## Отчёт\nТаблица.\n\n"}], note: "По просьбе"}), "memory: the three kinds of a change, only the fields of the contract, the note in one line");
+      const lost = one(rules("remove", {old: "Цены с НДС"})), twice = one(rules("remove", {old: "Пиши просто"}));
+      ok(/old в этом разделе памяти нет/.test(lost) && lost.endsWith("Пиши просто и коротко.") && /не один раз/.test(twice) && /одинаковы/.test(one(rules("replace", {old: "Цены без НДС.", text: "Цены без НДС."})))
+        && /не один раз/.test(one(rules("remove", {old: "аа"}), memoryContext({memory: {}, knowledge: knowledgeOf("ааа", "")}, project))),
+        "memory: `old` must stand in the section exactly once; when it does not, the engine gets the section to take it from");
+      const refused = [
+        [{section: "rules", action: "add", text: "x"}, /section — /], [rules("delete", {old: "x"}), /action — /], [rules("constructor", {}), /action — /], [rules("add", {text: " \n"}), /непустой text/], [rules("replace", {old: "Пиши"}), /непустой text/],
+        [rules("remove", {}), /непустой old/], [rules("add", {old: "Пиши", text: "x"}), /поле old не нужно/], [rules("add", {text: 5}), /text — строка/], [rules("add", {text: "а\u0007б"}), /управляющие/],
+        [rules("add", {text: "а\u202eб"}), /управляющие/], [rules("add", {text: "а\u200bб"}), /управляющие/], [rules("add", {text: "а\ud800"}), /испорченные/], [rules("add", {text: "Пиши просто."}), /уже есть/], [null, /нужен объект/],
+        [{section: "skills", action: "add", text: "Без названия"}, /«## Название»/], [{section: "skills", action: "remove", old: "## Отчёт\n"}, /должен начинаться/], [rules("add", {text: "а".repeat(200)}), /длиннее 200/]];
+      const wrong = refused.filter(([item, why]) => typeof one(item) !== "string" || !why.test(one(item)));
+      ok(!wrong.length, "memory: " + refused.length + " wrong proposals are refused with the reason" + (wrong.length ? " — not: " + JSON.stringify(wrong.map(([item]) => [item, one(item)])) : ""));
+      const huge = memoryContext({memory: {limit: 100000}, knowledge: knowledgeOf("", "")}, project), text = (n, letter = "я") => rules("add", {text: letter.repeat(n)});
+      ok(typeof one(text(MEMORY.chars, "😀"), huge) === "object" && /длиннее 4000/.test(one(text(MEMORY.chars + 1), huge)) && /не больше 5/.test(memoryProposal(huge, {changes: "абвгде".split("").map(l => text(1, l))}))
+        && memoryProposal(huge, {changes: "абвгд".split("").map(l => text(4000, l))}).changes.length === 5 && memoryProposal(m, {changes: []}) === null && /список/.test(memoryProposal(m, {})),
+        "memory: 5 changes, 4000 characters each (an emoji is one); an empty list takes the proposal back");
+      const full = memoryContext({memory: {limit: 100000}, knowledge: knowledgeOf("абвгд".split("").map(l => l.repeat(4000)).join(""), "")}, project);
+      ok(/вместе длиннее 20000/.test(memoryProposal(full, {changes: "абвгд".split("").map((l, i) => rules("replace", {old: l.repeat(4000), text: String(i)}))})), "memory: all the texts together keep within the checkpoint of the service");
+      const across = memoryProposal(m, {changes: [rules("replace", {old: "Цены без НДС.\nПиши", text: "а"}), rules("remove", {old: "без НДС"})]});
+      const windows = memoryContext({memory: {}, knowledge: knowledgeOf("Раз\r\nДва\nТри\r\nЧетыре", "")}, project);
+      ok(/пересекается/.test(across) && one(rules("remove", {old: "Два\nТри\nЧет"}), windows).changes[0].old === "Два\nТри\r\nЧет", "memory: fragments do not overlap; `old` is given back with the line breaks of the memory");
+      const lines = memoryContext({memory: {}, knowledge: knowledgeOf("Раз\nДва\nТри\u200b", "")}, project);
+      ok(/пересекается/.test(memoryProposal(lines, {changes: [rules("remove", {old: "Раз"}), rules("replace", {old: "\nДва", text: "2"})]})) && /в old есть/.test(one(rules("remove", {old: "Три\u200b"}), lines))
+        && /управляющие/.test(one(rules("add", {text: "а\u{e0041}"}))), "memory: what the service would drop without a word is refused here (a removed line goes with its end, invisible characters of `old`)");
+      ok(/ключ доступа/.test(memoryProposal(m, {changes: [rules("add", {text: "Ключ: k-1"})]}, t => t.replace("k-1", "[скрыто]"))), "memory: a key of the run is never proposed");
     }
     const opencode = await createFolderEngine("opencode", {});
     ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
@@ -908,6 +947,75 @@ try {
     "pip installs only into a virtual environment, its cache and the byte code stay in the launch's temporary folder");
   ok(committed(3021).includes("calc.py") && !committed(3021).some(path => path.startsWith(".venv")) && existsSync(join(draft(3021), ".venv", "lib", "site.py"))
     && !r21.index.changes.some(c => c.path.startsWith(".venv")), "the draft's .venv stays in the folder but is never committed nor reported to the service");
+
+  // --- memory_propose: the engine proposes, the person saves (README, «Предложение в память проекта») ---
+  {
+    const PROJECT = {project: {kind: "project", id: 6}, workspace: {project: 6, chat: 0, mode: "project"}};
+    const inProject = (run, message, extra) => go(run, message, extra, {...PROJECT, workspace: {...PROJECT.workspace, chat: extra.chat}});
+    const own = {globalRules: "", skills: [], projectRules: "Цены без НДС.\nПиши просто.\nПиши просто и коротко.", projectSkills: "## Отчёт\nТаблица."}, memory = {limit: 12000};
+    const propose = changes => "#mcp=memory_propose:" + JSON.stringify({changes}).replaceAll(" ", "\\u0020");
+    const add = text => ({section: "instructions", action: "add", text}), quiet = r => !/memory_propose/.test(r.finish.text) && !("memoryProposal" in r.finish);
+    const before = service.rest.length, writes = service.writes;
+    const r1 = await inProject(301, "Запомни: сроки в рабочих днях #mcplist #promptdump=m.txt " + propose([add("Сроки — в рабочих днях."), {section: "instructions", action: "replace", old: "Цены без НДС.", text: "Цены с НДС."}]), {chat: 3301, knowledge: own, memory});
+    ok(r1.status === "succeeded" && JSON.stringify(r1.finish.memoryProposal) === JSON.stringify({changes: [add("Сроки — в рабочих днях."), {section: "instructions", action: "replace", old: "Цены без НДС.", text: "Цены с НДС."}]})
+      && !r1.finish.pending && r1.finish.transferProposal === null && r1.events.includes("tool: Предлагаю запись в память проекта") && /Память пока не изменилась/.test(r1.finish.text) && service.writes === writes
+      && !service.rest.slice(before).some(call => call.method === "POST" && !/current_user_get/.test(call.path)) && committed(3301).join() === "m.txt",
+      "memory_propose: the proposal goes with the answer; no confirmation, nothing written to the CRM or the files");
+    const full = readFileSync(join(draft(3301), "m.txt"), "utf8");
+    const noProject = await go(302, "Запомни #mcplist #promptdump=m.txt", {chat: 3302, knowledge: own, memory});
+    const oldService = await inProject(303, "Запомни #mcplist #promptdump=m.txt " + propose([add("x")]), {chat: 3303, knowledge: own});
+    const plain = readFileSync(join(draft(3303), "m.txt"), "utf8");
+    ok(quiet(noProject) && !("memoryProposal" in oldService.finish) && /сбой:MCP/.test(oldService.finish.text) && !/инструменты=\S*memory_propose/.test(oldService.finish.text) && !/Память проекта/.test(plain),
+      "memory_propose: no project or a service that does not name the memory — no tool, no words about it, no field in the answer");
+    const lines = full.slice(full.indexOf("\n## Память проекта"), full.indexOf("\n## Данные поручения"));
+    ok(lines.length > 50 && lines.length < 260 && plain.includes("## Данные поручения"), "memory_propose: the beginning of a run grows by " + lines.length + " знаков");
+    const again = await inProject(304, "Нет, иначе " + propose([add("Первое")]) + " " + propose([{section: "instructions", action: "remove", old: "Пиши просто"}]) + " " + propose([add("Второе")]), {chat: 3301, knowledge: own, memory});
+    const kept = await inProject(305, propose([add("Первое")]) + " " + propose([{section: "instructions", action: "remove", old: "Нет такого"}]), {chat: 3301, knowledge: own, memory});
+    const taken = await inProject(306, propose([add("Первое")]) + " " + propose([]), {chat: 3301, knowledge: own, memory});
+    ok(again.finish.memoryProposal.changes.length === 1 && again.finish.memoryProposal.changes[0].text === "Второе" && /заменено новым/.test(again.finish.text) && /ошибка:отрывок|ошибка:Отрывок|не один раз/.test(again.finish.text)
+      && kept.finish.memoryProposal.changes[0].text === "Первое" && /Прежнее предложение этого поручения остаётся в силе/.test(kept.finish.text) && taken.finish.memoryProposal === null && /Предложение убрано/.test(taken.finish.text),
+      "memory_propose: a new call replaces the proposal and says so, a refused one leaves the former, an empty one takes it back");
+    // A session from before the tool gets the short part once, never the whole text.
+    await inProject(307, "Раз #promptdump=a.txt", {chat: 3307, knowledge: own});
+    await inProject(308, "Два #promptdump=b.txt", {chat: 3307, knowledge: own, memory});
+    await inProject(309, "Три #promptdump=c.txt", {chat: 3307, knowledge: own, memory});
+    await inProject(310, "Четыре #promptdump=d.txt", {chat: 3307, knowledge: own});
+    const [b, c, d] = ["b", "c", "d"].map(name => readFileSync(join(draft(3307), name + ".txt"), "utf8"));
+    ok(b.startsWith("## Продолжение этого чата") && b.includes("## Память проекта") && !/## Папки|Доступ изменился|Правила проекта/.test(b) && !c.includes("Память проекта") && d.includes("инструмента memory_propose у этого поручения нет"),
+      "memory_propose: an old session gets only the lines about the memory, once; when the tool is gone it is told so");
+    const client = await inProject(311, propose([add("Сроки")]) + " #promptdump=m.txt", {chat: 3311, knowledge: own, memory, audience: "client"});
+    ok(client.finish.memoryProposal.changes.length === 1 && !/сотрудник/i.test(client.finish.text + readFileSync(join(draft(3311), "m.txt"), "utf8").replace('"name":"Сотрудник"', "")) && /меняет пользователь кнопкой/.test(client.finish.text), "memory_propose: a client's chat has it too, in the client's words");
+    // Not finished well — no card.
+    const failed = await inProject(312, propose([add("Сроки")]) + " #refuse", {chat: 3312, knowledge: own, memory});
+    const stopped = record(313, propose([add("Сроки")]) + " #fwrite=s.txt:1 #sleep=20", {chat: 3313, knowledge: own, memory});
+    await deliver(stopped, {...PROJECT, workspace: {...PROJECT.workspace, chat: 3313}});
+    await waitFor(() => existsSync(join(draft(3313), "s.txt")), 8000, "the proposal of run 313");
+    stopped.cancel = true;
+    await finished(stopped, 15000);
+    ok(failed.status === "failed" && failed.finish.memoryProposal === null && stopped.status === "canceled" && stopped.finish.memoryProposal === null && stopped.events.includes("tool: Предлагаю запись в память проекта"),
+      "memory_propose: a failed or a stopped run gives no proposal");
+    // The programs of the other engines reach it by the settings the executor writes for them.
+    const json = "FAKE:propose=" + JSON.stringify({changes: [add("Сроки")]});
+    const codex = await inProject(314, json, {chat: 3314, knowledge: own, memory, engine: "codex-fake"});
+    const opencode = SQLITE ? await inProject(315, json, {chat: 3315, knowledge: own, memory, engine: "opencode-fake"}) : null;
+    ok([codex, opencode].filter(Boolean).every(r => r.finish.memoryProposal?.changes[0].text === "Сроки" && /memory_propose=Предложение появится/.test(r.finish.text)), "memory_propose: works for Codex" + (SQLITE ? " and OpenCode" : "") + " (test doubles)");
+    // A graceful restart keeps it, as the proposal to transfer; a service that has stopped naming the memory gets none.
+    for (const [run, still] of [[316, true], [317, false]]) {
+      const r = record(run, propose([add("Сроки")]) + " #fwrite=one.txt:1 #sleep=6 #fwrite=two.txt:2", {chat: 3000 + run, knowledge: own, memory});
+      const delivery = {...PROJECT, workspace: {...PROJECT.workspace, chat: r.chat}};
+      await deliver(r, delivery);
+      await waitFor(() => existsSync(join(draft(r.chat), "one.txt")), 8000, "the proposal of run " + run);
+      await fetch(EXEC + "/control/drain", {method: "POST", headers: {"x-skeeks-ai-bridge": KEY}});
+      await exited(executor);
+      await startExecutor();
+      if (!still) r.memory = undefined;
+      await deliver(r, delivery);
+      await finished(r);
+      ok(r.release?.memory?.changes?.length === 1 && r.status === "succeeded" && /продолжено с указания/.test(r.finish.text) && (still ? r.finish.memoryProposal?.changes[0].text === "Сроки" : !("memoryProposal" in r.finish)),
+        "memory_propose: after a graceful restart the proposal " + (still ? "is still there" : "is dropped when the service does not take it any more"));
+    }
+    ok(!journal.some(line => line.includes("Сроки")), "memory_propose: the text of a proposal is not in the journal");
+  }
 
   // --- graceful restart: released, continued with the engine session ---
   const r14 = record(14, "Две части #fwrite=one.txt:1 #sleep=6 #fwrite=two.txt:2", {chat: 3014});

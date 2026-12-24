@@ -6,6 +6,7 @@ import {Stop} from "./run.mjs";
 import {folderLoop} from "./folder.mjs";
 import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
 import {act, actsOver, settleOpen} from "./acts.mjs";
+import {memoryContext} from "./memory.mjs";
 import {audienceOf, refusalText, wording} from "./audience.mjs";
 
 /**
@@ -506,7 +507,7 @@ function doneSummary(s) {
  * One run, from agentStart to agentFinish (or agentRelease). `engines` resolves the chat's engine profile.
  */
 export async function work(run, {engines, options, workspaces = null}) {
-  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, blobs: workspaces?.blobs ?? null,
+  const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
   const job = await run.bridge("agentStart", {});
   if (job.done) return {done: true};
@@ -525,6 +526,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   if (Number(run.project.kind === "project" ? chat.ai_project_id : chat.site_id) !== run.project.id) {
     return run.finish({text: "Чат относится к другому проекту, поручение не выполнено.", failed: true});
   }
+  // The memory the run may propose changes to (memory.mjs); a service that does not name it gets no proposal.
+  s.memory = memoryContext(job, run.project);
   s.engine = engines(chat.engine, chat.owner_id);
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files;
@@ -702,5 +705,6 @@ async function steps(s, run, job, options, folder) {
   if (s.drawing) await Promise.race([s.drawing, new Promise(resolve => setTimeout(resolve, 3000))]);
   const ok = !(result.canceled || result.failed);
   return run.finish({...result, ...(s.limits?.size ? {limits: [...s.limits.values()]} : {}), text, pending: ok ? s.pending : null, record: s.record,
-    usage: s.usage ?? null, screenshots, attachments, transferProposal: ok ? s.transferProposal : null});
+    usage: s.usage ?? null, screenshots, attachments, transferProposal: ok ? s.transferProposal : null,
+    ...(s.memory ? {memoryProposal: ok ? s.memoryProposal : null} : {})});
 }
