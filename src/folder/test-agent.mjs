@@ -23,6 +23,7 @@
  *                       environment
  *   #twice=TOOL:JSON    the same tool twice at the same moment
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
+ *   #totals=N           report the session's totals (as Codex does): the executor saves the session pointer at once
  *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
  *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
  *
@@ -175,6 +176,7 @@ for (let index = start; index < directives.length; index++) {
       break;
     case "refuse": process.stderr.write("TEST-REFUSAL\n"); process.exit(3); break;
     case "silent": process.exit(0); break;
+    case "totals": out({type: "usage", sessionTotals: true, input: Number(arg) || 0, cached: 0, output: 1, model: "test"}); break;
     case "usage": out({type: "usage", input: Number(arg) || 0, cached: Math.floor((Number(arg) || 0) / 2), output: 7, model: "test", costUsd: 0}); break;
     case "crash":
       // What Codex printed when its own sandbox could not start inside ours: the executor must not read it as «not started».
