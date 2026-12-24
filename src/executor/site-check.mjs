@@ -240,6 +240,20 @@ async function run(s, paths, {signal, must = [], menuWanted = true}) {
 const inLine = (s, work) => browserLine.take(async () => { s.run.checkStop(); return work(); }, 5);
 const told = missed => [...missed].map(([path, why]) => path + " — " + why);
 
+/**
+ * What belongs to the whole site and stays after two checks is out of the engine's reach or not worth its turns (the factory footer,
+ * the site's name): from the third check it is a remark to tell the person, and the check can end with no errors.
+ */
+function tired(s, merged) {
+  const told = s.siteTold ??= new Map();
+  return merged.map(f => {
+    if (f.level !== "error" || !f.common) return f;
+    const times = told.get(f.id) ?? 0;
+    told.set(f.id, times + 1);
+    return times < 2 ? f : {...f, level: "note", fix: "называлось уже дважды: если исправить нельзя, больше не пробуй и скажи человеку"};
+  });
+}
+
 /** The tool: {pages?: [paths], path?: an HTML file of the draft}. Returns {text} or {refused}. `local` serves the file (tools.mjs). */
 export async function siteCheck(s, {pages, local}) {
   const check = s.options.browser.check;
@@ -253,7 +267,7 @@ export async function siteCheck(s, {pages, local}) {
   });
   if (!done) { s.siteChecks--; return {refused: "Проверка сайта сейчас занята другими поручениями: повтори через минуту."}; }
   if (!local) s.siteLast = {rev, ...done};
-  return {text: JSON.stringify(report(merge(done.findings), {pages: done.pages, missed: told(done.missed), left}))};
+  return {text: JSON.stringify(report(tired(s, merge(done.findings)), {pages: done.pages, missed: told(done.missed), left}))};
 }
 
 /**

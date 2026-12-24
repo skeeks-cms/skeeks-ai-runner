@@ -52,6 +52,19 @@ try {
   ok(build.acts[6].parent.name === "Новости" && build.acts[7].file.text === "<svg/>" && build.acts[7].args.base64 === undefined, "the kind of publications and the text of an SVG go to the service with the intention");
   ok(![...secrets].some(s => told.includes(s) || readFileSync(join(draft(build), "e.json"), "utf8").includes(s)), "no key in the prompt or the environment");
 
+  // --- files of a skill (skeeks-ai «site_build») ---
+  {
+    const sample = "<!-- образец --><section>{{метка}}</section>", read = args => call("skill_read", args), skill = {name: "site_build", description: "Собрать сайт", body: "Порядок"};
+    const [kit, plain] = await Promise.all([
+      go("#mcplist " + read({name: "site_build"}) + " " + read({name: "site_build", file: "hero/a.html"}) + " " + read({name: "site_build", file: "hero/a.html", save_to: "blocks/a.html"}) + " #fread=blocks/a.html " + read({name: "site_build", file: "../secret"}) + " "
+        + read({name: "site_build", file: "hero/a.html", save_to: "../out.html"}) + " " + read({name: "site_build", file: "gone.html"}), {knowledge: {skills: [{...skill, files: ["hero/a.html", "gone.html"]}]}, samples: {"hero/a.html": sample}}),
+      go(read({name: "site_build"}) + " " + read({name: "site_build", file: "hero/a.html"}), {knowledge: {skills: [skill]}}),
+    ]);
+    ok(kit.finish.text.includes("mcp:skill_read=Порядок") && kit.finish.text.includes("mcp:skill_read=" + sample) && kit.finish.text.includes("blocks/a.html=" + sample) && /лежит в рабочей папке: blocks\/a\.html \(\d+ знаков\)/.test(kit.finish.text), "a sample of a skill is read or put into the draft without being read");
+    ok(/Такого файла у навыка нет\. Файлы: hero\/a\.html, gone\.html/.test(kit.finish.text) && /Путь не может выходить/.test(kit.finish.text) && /Файл навыка сейчас недоступен/.test(kit.finish.text) && kit.skillFiles.join() === "hero/a.html,hero/a.html,gone.html", "only a name from the list goes to the service; nothing is written outside the draft");
+    ok(/mcp:skill_read=Порядок/.test(plain.finish.text) && /У этого навыка нет файлов/.test(plain.finish.text) && !plain.skillFiles, "a service without files of skills: the text as before");
+  }
+
   // Runs on their own pages go at the same time.
   const P = Object.fromEntries(["ask", "never", "twice", "gone"].map(name => [name, page(rosa, name)]));
   const [asks, publishes, never, twice, noRecord, steps] = await Promise.all([

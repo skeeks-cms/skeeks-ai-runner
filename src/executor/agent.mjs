@@ -115,7 +115,9 @@ export function knowledge(source = {}) {
   const skills = new Map();
   for (const skill of Array.isArray(source.skills) ? source.skills : []) {
     if (typeof skill?.name === "string" && typeof skill.body === "string") {
-      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body});
+      // Files of a skill (samples): only their names come here, the text is asked for one by one (agentSkillFile).
+      const files = Array.isArray(skill.files) ? skill.files.filter(file => typeof file === "string") : [];
+      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body, ...(files.length ? {files, code: skill.name} : {})});
     }
   }
   for (const match of String(source.projectSkills ?? "").matchAll(/^## (.+)\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)) {

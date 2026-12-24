@@ -188,17 +188,18 @@ export function runTools(s) {
   // The executor's own sentences reach the engine in the words of the audience (audience.mjs); data never passes through it.
   const say = s.say ?? (text => text);
   const refuse = text => ({text: say(text), isError: true});
-  const skills = knowledge(s.knowledge).skills;
+  const skills = knowledge(s.knowledge).skills, withFiles = [...skills.values()].some(skill => skill.files);
 
   const tools = [
     ...Object.values(run.targets).flatMap(target => restTools(s, target, {note, refuse})),
     {
       name: "skill_read",
-      description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения.",
-      inputSchema: object({name: {type: "string"}}, ["name"]),
-      async call({name}) {
+      description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения." + (withFiles ? " У навыка могут быть файлы (образцы), они названы в его тексте: file — прочитать файл, save_to — положить его в рабочую папку, не читая." : ""),
+      inputSchema: object({name: {type: "string"}, ...(withFiles ? {file: {type: "string", maxLength: 200}, save_to: {type: "string", maxLength: 300}} : {})}, ["name"]),
+      async call({name, file, save_to}) {
         const skill = skills.get(name) ?? skills.get("skeeks/" + name) ?? skills.get("site/" + name);
         if (!skill) return refuse("Навык недоступен. Навыки: " + [...skills.keys()].join(", "));
+        if (file !== undefined) return skillFile(s, skill, file, save_to, {note, refuse});
         note("Применяю навык «" + String(name).replace(/^(skeeks|site)\//, "") + "»");
         return skill.body;
       },
@@ -460,6 +461,25 @@ async function referenceOf(s, ref, maxMb) {
   if (content.length > maxMb * 1048576) return "Образец «" + name + "» больше " + maxMb + " МБ.";
   if (!imageInfo(content)) return "Образец «" + name + "» — не картинка PNG, JPEG или WebP.";
   return {name, content};
+}
+
+/**
+ * A file of a skill: the service keeps it and gives it by its name from the skill's own list (agentSkillFile). With `save_to` it goes
+ * into the draft and the engine is told only where: a sample costs nothing of the model's words.
+ */
+async function skillFile(s, skill, file, target, {note, refuse}) {
+  if (!skill.files?.includes(file)) return refuse(skill.files ? "Такого файла у навыка нет. Файлы: " + skill.files.join(", ") : "У этого навыка нет файлов.");
+  if (target !== undefined && !s.workspace) return refuse("У поручения нет рабочей папки: файл некуда положить.");
+  const rel = target === undefined ? null : cleanPath(target);
+  if (rel?.startsWith(".attachments/")) return refuse("В папку .attachments файл не положить: выбери другое имя.");
+  const {text} = await s.run.bridge("agentSkillFile", {skill: skill.code, file});
+  if (typeof text !== "string") return refuse("Файл навыка сейчас недоступен. Работай без него.");
+  if (rel === null) { note("Читаю образец «" + file + "»"); return text; }
+  const {abs} = await resolveInside(s.workspace.draftDir, rel);
+  await mkdir(dirname(abs), {recursive: true});
+  await writeFile(abs, text);
+  note("Беру образец «" + file + "» в рабочую папку");
+  return "Файл «" + file + "» лежит в рабочей папке: " + rel + " (" + text.length + " знаков).";
 }
 
 /** `rel`, or `name-2.ext`, `name-3.ext`… when a file of that name is already in the draft. */

@@ -52,8 +52,8 @@ node tests/sandbox-scenarios.mjs      # 18 на любой системе; 79 н
 node tests/folder-scenarios.mjs       # 166 без изоляции; 169 на Linux — движок в папке в закрытой среде, подставные Codex и OpenCode
 node tests/image-scenarios.mjs        # 40 без изоляции; 41 на Linux — генератор картинок с подставным Codex
 node tests/site-scenarios.mjs         # 50, с --playwright 53: цели поручения, ключи, запись на сайт (подставной сайт tests/fake-site.mjs)
-node tests/approval-scenarios.mjs     # 50: режим «Подтверждать за меня» — запись внутри поручения, сбои, отдельная сессия без CRM
-node tests/check-scenarios.mjs        # 5 без браузера (6 на Linux); с --playwright=<модуль> 64: проверка сайта, по одной поломке на правило, проверка в конце поручения (--part — по частям)
+node tests/approval-scenarios.mjs     # 53: режим «Подтверждать за меня» — запись внутри поручения, сбои, отдельная сессия без CRM
+node tests/check-scenarios.mjs        # 5 без браузера (6 на Linux); с --playwright=<модуль> 65: проверка сайта, по одной поломке на правило, проверка в конце поручения (--part — по частям)
 node tests/revert-scenarios.mjs       # 60: возврат прежнего, сломанная страница, картинки (нужен Python с Pillow; общая заготовка — tests/approval-bench.mjs)
 node tests/web-scenarios.mjs          # 7 без браузера; с --playwright=<модуль> 23: просмотр сайтов через посредника
 node tests/backup-scenarios.mjs       # 28 (29 на Linux): резервные копии с подставной программой restic, права файлов секретов
