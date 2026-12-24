@@ -53,6 +53,8 @@ export function createEgress({policy, log, run, resolveHost}) {
   const stats = {allowed: 0, denied: 0, readBytesSent: 0, deniedHosts: []};
   const sockets = new Set();
   const privateAllowed = new Set(policy.allowPrivate ?? []);
+  // Addresses that are never a destination though public (this machine's own: web-view.mjs); empty for the engines' launches.
+  const ownAddresses = policy.denyAddresses instanceof Set ? policy.denyAddresses : new Set(policy.denyAddresses ?? []);
 
   const deny = (host, port, why) => {
     stats.denied++;
@@ -65,13 +67,14 @@ export function createEgress({policy, log, run, resolveHost}) {
     const list = net.isIP(host) ? [{address: host, family: net.isIP(host)}]
       : resolveHost ? await resolveHost(host) : await dnsLookup(host, {all: true, verbatim: false});
     for (const item of list) {
+      if (ownAddresses.has(item.address)) continue;
       if (!isPrivateAddress(item.address) || privateAllowed.has(item.address + ":" + port) || privateAllowed.has(host + ":" + port)) return item.address;
     }
-    throw Object.assign(Error("частный или локальный адрес"), {denied: true});
+    throw Object.assign(Error(list.some(item => ownAddresses.has(item.address)) ? "адрес этой машины" : "частный или локальный адрес"), {denied: true});
   }
 
   const server = http.createServer(async (req, res) => {
-    const fail = (status, text) => { res.writeHead(status, {"content-type": "text/plain; charset=utf-8", connection: "close"}); res.end("skeeks-ai: " + text + "\n"); };
+    const fail = (status, text) => { res.writeHead(status, {"content-type": "text/plain; charset=utf-8", connection: "close", "x-skeeks-ai-refused": "1"}); res.end("skeeks-ai: " + text + "\n"); };
     let url;
     try { url = new URL(req.url); } catch { return fail(400, "ожидается запрос посредника с полным адресом"); }
     if (url.protocol !== "http:") return fail(400, "поддерживаются http:// и CONNECT");
@@ -79,8 +82,11 @@ export function createEgress({policy, log, run, resolveHost}) {
     const verdict = decide(policy, url.hostname, port);
     if (verdict.kind === "deny") { deny(url.hostname, port, verdict.why); return fail(403, "адрес недоступен из среды: " + verdict.why); }
     if (verdict.kind === "read") {
-      if (!["GET", "HEAD"].includes(req.method)) { deny(url.hostname, port, "метод " + req.method); return fail(403, "на этот узел разрешено только чтение (GET, HEAD)"); }
+      // A small POST only where the caller allows it (web-view.mjs: a script of the page to its own site, checked in the browser).
+      const smallPost = req.method === "POST" && policy.readPostBytes > 0 && Number(req.headers["content-length"] ?? Infinity) <= policy.readPostBytes;
+      if (!["GET", "HEAD"].includes(req.method) && !smallPost) { deny(url.hostname, port, "метод " + req.method); return fail(403, "на этот узел разрешено только чтение (GET, HEAD)"); }
       if (req.url.length > policy.readUrlLength) { deny(url.hostname, port, "длинный адрес"); return fail(403, "слишком длинный адрес для узла, открытого только на чтение"); }
+      if (policy.httpPorts && !policy.httpPorts.includes(port) && !privateAllowed.has(url.hostname + ":" + port)) { deny(url.hostname, port, "порт"); return fail(403, "на узлы, открытые только на чтение, разрешён порт " + policy.httpPorts.join(", ")); }
     }
     let target;
     try { target = await address(url.hostname, port); } catch (error) {
@@ -91,7 +97,8 @@ export function createEgress({policy, log, run, resolveHost}) {
     const headers = {};
     for (const [name, value] of Object.entries(req.headers)) if (!HOP.has(name)) headers[name] = value;
     headers.host = url.host;
-    if (verdict.kind === "read") { delete headers["content-length"]; delete headers.cookie; delete headers.authorization; }
+    const posting = verdict.kind === "read" && req.method === "POST";
+    if (verdict.kind === "read") { if (!posting) delete headers["content-length"]; delete headers.cookie; delete headers.authorization; }
     const upstream = http.request({host: target, port, method: req.method, path: url.pathname + url.search, headers, timeout: 60000}, answer => {
       const out = {};
       for (const [name, value] of Object.entries(answer.headers)) if (!HOP.has(name)) out[name] = value;
@@ -100,7 +107,7 @@ export function createEgress({policy, log, run, resolveHost}) {
     });
     upstream.on("timeout", () => upstream.destroy(Error("timeout")));
     upstream.on("error", () => { if (!res.headersSent) fail(502, "узел не отвечает"); else res.destroy(); });
-    if (verdict.kind === "read") { req.resume(); upstream.end(); } else req.pipe(upstream);
+    if (verdict.kind === "read" && !posting) { req.resume(); upstream.end(); } else req.pipe(upstream);
   });
 
   server.on("connect", async (req, client, head) => {

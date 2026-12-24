@@ -14,6 +14,7 @@ import {probeBrowser} from "./browser-worker.mjs";
 import {createImages} from "./images.mjs";
 import {codeRevision} from "./revision.mjs";
 import {deliveryTargets} from "./targets.mjs";
+import {createWebView} from "./web-view.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -126,6 +127,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
     // The browser's state is shared: the start's trial launch, a later one by the tool (tools.mjs browserReady).
     browser: config.browser.enabled ? browserState ?? {playwright: config.browser.playwright, channel: config.browser.channel, state: null} : null,
+    // A look at public sites through the network mediator (web-view.mjs): one view at a time on the machine.
+    webView: config.browser.enabled && config.browser.web.enabled ? createWebView(config.browser, {log, network: config.sandbox.network}) : null,
     // The launch environment for engine commands (sandbox/index.mjs): engines in the folder mode start through it.
     sandbox,
     // The shared picture generator (images.mjs): one generation at a time for every run of the machine.
