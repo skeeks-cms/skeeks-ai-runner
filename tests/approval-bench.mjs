@@ -81,7 +81,7 @@ export const service = http.createServer(async (req, res) => {
         siteReverted: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["done", "partial"].includes(a.back?.state)).map(a => ({run: a.back.run, title: a.title, path: a.reported.path, number: a.reported.object, state: a.back.state, hidden: a.reported.way === "hide", reason: a.back.reason})),
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
-      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: []});
+      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: []});
       case "agentEvent": r.events.push(data.text); return send(200, {cancel: r.cancel, notes: []});
       case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: []});
       case "agentBack": {

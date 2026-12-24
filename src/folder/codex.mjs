@@ -1,4 +1,4 @@
-import {createReadStream} from "node:fs";
+import {createReadStream, readFileSync} from "node:fs";
 import {readdir} from "node:fs/promises";
 import {createInterface} from "node:readline";
 import {join} from "node:path";
@@ -17,23 +17,46 @@ const toml = value => JSON.stringify(String(value));
 /** Codex features switched off in every launch (`codex features list` names them; checked on 0.145 and 0.179). */
 export const DISABLED_FEATURES = ["plugins", "remote_plugin", "apps"];
 
-export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}} = {}) {
+/**
+ * The constant start of every request of a launch (README, «Начало поручения Codex»; measured on 0.169 and 0.180 against a
+ * provider that records the request): the program's own instructions, its tools and its developer messages come before
+ * the task text. `trim` (on by default) leaves out what an executor's engine never uses — the helper agents and their
+ * instructions, goals, sleep, questions to a person nobody watches, plugin suggestions, the program's own pictures and
+ * browser, its skills search and skills list, the collaboration-mode text. Tools the work needs stay: commands, file
+ * edits, view_image, the MCP server. Every key is accepted by both versions; a feature a version does not know is ignored
+ * by it in config.toml (unlike `-c`, which refuses it).
+ */
+export const TRIM_FEATURES = ["goals", "sleep_tool", "image_generation", "tool_suggest", "browser_use", "in_app_browser", "computer_use", "skill_search"];
+export const TRIM_CONFIG = ["include_collaboration_mode_instructions = false", "include_apps_instructions = false"];
+export const TRIM_TABLES = ["", "[agents]", "enabled = false", "", "[skills]", "include_instructions = false", "", "[tools.experimental_request_user_input]", "enabled = false"];
+/** The executor's own short instructions in place of the program's (`instructions: "skeeks"`); off by default. */
+export const INSTRUCTIONS_FILE = "skeeks-instructions.md";
+const OWN_INSTRUCTIONS = readFileSync(new URL("./codex-instructions.md", import.meta.url), "utf8");
+
+export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultModel = null, env: extra = {}, trim = true, webSearch = true, instructions = "codex"} = {}) {
   return {
     loginFiles: ["auth.json"],
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
-    launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+    launch({ctx, home, prompt, session, start = null, model, effort, mcp, gateway}) {
       const mode = ownSandbox ?? (ctx.isolated ? "off" : "workspace-write");
+      // A new session takes the settings; a resumed one the start it was made with ("" — before the start was recorded).
+      const form = session && typeof start === "string" ? startForm(start) : {trim, webSearch, instructions};
       const config = ["# Written by the SkeekS AI executor before every launch; edits are lost.",
         'approval_policy = "never"', ...(mode === "off" ? [] : ["sandbox_mode = " + toml(mode)])];
+      const own = form.instructions === "skeeks";
+      if (own) config.push("model_instructions_file = " + toml(pathsOf(ctx).join(home, INSTRUCTIONS_FILE)));
+      if (!form.webSearch) config.push('web_search = "disabled"');
+      if (form.trim) config.push(...TRIM_CONFIG);
       if (model) config.push("model = " + toml(model));
       if (effort) config.push("model_reasoning_effort = " + toml(effort));
       if (gateway) config.push('model_provider = "skeeks"');
       // Plugins and apps of the ChatGPT account are not for an engine of the executor: CRM and sites come through its
       // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
       // cache/codex_apps_tools — about 45 MB) in CODEX_HOME, that is in every chat's engine folder.
-      config.push("", "[features]", ...DISABLED_FEATURES.map(name => name + " = false"));
+      config.push("", "[features]", ...[...DISABLED_FEATURES, ...(form.trim ? TRIM_FEATURES : [])].map(name => name + " = false"));
+      if (form.trim) config.push(...TRIM_TABLES);
       config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 900",
         // The executor's tools are never held for Codex's own approval: what they may do is decided by the service
         // (a write becomes a confirmation of the employee). The turn waits for the server instead of starting without it.
@@ -46,8 +69,8 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       if (session) args.push("resume", session);
       args.push("-");
       return {
-        command: bin, args, stdin: prompt, model: model ?? null,
-        files: {"config.toml": config.join("\n") + "\n"},
+        command: bin, args, stdin: prompt, model: model ?? null, start: startKey(form),
+        files: {"config.toml": config.join("\n") + "\n", ...(own ? {[INSTRUCTIONS_FILE]: OWN_INSTRUCTIONS} : {})},
         env: {...homeEnv(ctx, home), CODEX_HOME: home, SKEEKS_AI_MCP_TOKEN: mcp.token, ...(gateway ? {SKEEKS_AI_MODEL_TOKEN: gateway.token} : {}), ...extra},
       };
     },
@@ -145,6 +168,13 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       return null;
     },
   };
+}
+
+/** The start of a session as kept in its pointer: "trim,web,codex"-like; "" — the program's full start (sessions made before). */
+export const startKey = form => [form.trim ? "trim" : "full", form.webSearch ? "web" : "noweb", form.instructions === "skeeks" ? "skeeks" : "codex"].join(",");
+export function startForm(key) {
+  const parts = String(key ?? "").split(",");
+  return {trim: parts.includes("trim"), webSearch: !parts.includes("noweb"), instructions: parts.includes("skeeks") ? "skeeks" : "codex"};
 }
 
 function refusal(message) {

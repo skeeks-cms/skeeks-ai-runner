@@ -243,6 +243,24 @@ try {
     const toml = codex.files["config.toml"];
     ok(/\n\[features\]\nplugins = false\nremote_plugin = false\napps = false\n/.test(toml) && toml.indexOf("[features]") > toml.indexOf("approval_policy") && toml.indexOf("[features]") < toml.indexOf("[mcp_servers.skeeks]"),
       "Codex: plugins and apps of the account are switched off in config.toml (no plugin cache in every chat's engine folder)");
+    // The constant start of Codex (README, «Начало поручения Codex»): trimmed by default, the program's own instructions unless
+    // `instructions: "skeeks"`; a resumed session keeps the start it was made with ("" — the program's full start of old chats).
+    const launchOf = async (options, extra = {}) => (await createFolderEngine("codex", options)).launch({ctx, home: "/engine/codex", prompt: "", mcp: {url: "http://127.0.0.1:3130/mcp", token: "t"}, ...extra});
+    const trimmed = await launchOf({}), full = await launchOf({trim: false}), own = await launchOf({instructions: "skeeks", webSearch: false});
+    const trimToml = trimmed.files["config.toml"];
+    ok(/\[agents\]\nenabled = false/.test(trimToml) && /\ngoals = false\n/.test(trimToml) && /\nimage_generation = false\n/.test(trimToml) && /\[tools\.experimental_request_user_input\]\nenabled = false/.test(trimToml)
+      && /include_collaboration_mode_instructions = false/.test(trimToml) && trimToml.indexOf("include_collaboration_mode_instructions") < trimToml.indexOf("[features]")
+      && !/model_instructions_file|web_search/.test(trimToml) && trimmed.start === "trim,web,codex",
+      "Codex: the trimmed start by default — no helper agents, goals, the program's own pictures or questions nobody answers; web search and the program's instructions stay");
+    ok(!/agents|goals|include_/.test(full.files["config.toml"]) && full.start === "full,web,codex" && !full.files["skeeks-instructions.md"],
+      "Codex: trim false — the program's full start as before");
+    ok(own.files["config.toml"].includes('model_instructions_file = "/engine/codex/skeeks-instructions.md"') && /web_search = "disabled"/.test(own.files["config.toml"])
+      && /^You are the SkeekS AI agent/.test(own.files["skeeks-instructions.md"]) && own.start === "trim,noweb,skeeks",
+      "Codex: instructions «skeeks» — the executor's own instructions file in place of the program's; webSearch false switches the search off");
+    const oldChat = await launchOf({instructions: "skeeks"}, {session: "s-old", start: ""}), keptChat = await launchOf({trim: false}, {session: "s-new", start: "trim,web,skeeks"});
+    ok(!/agents|model_instructions_file/.test(oldChat.files["config.toml"]) && oldChat.start === "full,web,codex"
+      && /\[agents\]/.test(keptChat.files["config.toml"]) && keptChat.files["skeeks-instructions.md"] && keptChat.start === "trim,web,skeeks",
+      "Codex: a resumed session goes on with the start it was made with — an old chat with the full one, whatever the settings say now");
     const opencode = await createFolderEngine("opencode", {});
     ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
       "OpenCode: a 1.x program (the npm package) is «not ready» with the reason, 2.x is accepted");
@@ -316,6 +334,8 @@ try {
   ok(noFolders.status === 78 && /mode «folder» требует раздел workspaces/.test(noFolders.stderr), "settings: an engine in the folder mode without working folders — exit 78 with the reason");
   const badAuth = check({engines: {test: {enabled: true, mode: "folder", auth: {type: "gateway", provider: "nobody"}, env: {API_KEY: "x"}}}});
   ok(badAuth.status === 78 && /auth\.provider/.test(badAuth.stderr) && /ключи и токены не задаются/.test(badAuth.stderr), "settings: an unknown gateway provider and a key in env are refused");
+  const badStart = check({engines: {codex: {enabled: true, mode: "folder", trim: "yes", instructions: "short"}}});
+  ok(badStart.status === 78 && /engines\.codex\.trim — true или false/.test(badStart.stderr) && /engines\.codex\.instructions — codex/.test(badStart.stderr), "settings: Codex's start settings are checked (trim, webSearch — true/false; instructions — codex or skeeks)");
   const good = check({});
   ok(good.status === 0 && /Движок test \(в папке\): готов/.test(good.stdout) && /Движок test-gw \(в папке\): готов \(.*ключ через шлюз, поставщик fake/.test(good.stdout)
     && /Движок test-steps: готов/.test(good.stdout) && !good.stdout.includes(MODEL_KEY), "check: engines in the folder mode and the step fallback listed, keys not printed");
@@ -345,6 +365,16 @@ try {
   const r2 = await go(2, "Дополни #fappend=site/index.html:! #fread=site/index.html", {chat: 3001});
   ok(/сессия продолжена, ход 2/.test(r2.finish.text) && /site\/index\.html=Привет!/.test(r2.finish.text), "the second run of the chat continues the engine session from its folder and sees the first run's files");
   ok(subjects(3001)[0].startsWith("Поручение №2") && subjects(3001)[1].startsWith("Поручение №1"), "one commit per run");
+
+  // --- the start a session was made with is kept next to it; an old pointer without it means the program's former start ---
+  const s1 = await go(61, "#start", {chat: 3061});
+  const pointerFile = join(ROOT, "projects", "6", "chats", "3061", "engine", "test", "skeeks-session.json");
+  const kept = JSON.parse(readFileSync(pointerFile, "utf8"));
+  const s2 = await go(62, "#start", {chat: 3061});
+  writeFileSync(pointerFile, JSON.stringify({...kept, start: undefined}));
+  const s3 = await go(63, "#start", {chat: 3061});
+  ok(/старт:нет/.test(s1.finish.text) && kept.start === "test-start" && /старт:test-start/.test(s2.finish.text) && /старт:прежний/.test(s3.finish.text),
+    "the session pointer keeps the start of the program; a resumed session gets it back, a session from before gets \"\" (the former start)");
 
   // --- the project cannot be changed, git is visible read-only (the closed environment) ---
   if (closed) {

@@ -12,10 +12,11 @@ const AGENT = fileURLToPath(new URL("./test-agent.mjs", import.meta.url));
 export function testFolder() {
   return {
     capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: true},
-    launch({ctx, home, prompt, message, session, mcp, gateway, resumed}) {
+    launch({ctx, home, prompt, message, session, start, mcp, gateway, resumed}) {
       return {
-        command: ctx.node, args: [AGENT],
-        stdin: JSON.stringify({prompt, message, session, resumed}),
+        // The start of a new session is «test-start»; the one the executor kept for a resumed session reaches the program.
+        command: ctx.node, args: [AGENT], start: "test-start",
+        stdin: JSON.stringify({prompt, message, session, resumed, start}),
         env: {...homeEnv(ctx, home), SKEEKS_AI_TEST_HOME: home, SKEEKS_AI_PROJECT: ctx.projectDir ?? "", SKEEKS_AI_MCP_URL: mcp.url, SKEEKS_AI_MCP_TOKEN: mcp.token,
           ...(gateway ? {SKEEKS_AI_GATEWAY_URL: gateway.url, SKEEKS_AI_MODEL_TOKEN: gateway.token} : {})},
       };

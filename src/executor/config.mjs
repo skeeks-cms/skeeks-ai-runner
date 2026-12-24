@@ -166,6 +166,15 @@ function folderEngine(id, raw, config, base, problems) {
     else if (Object.keys(raw.env).some(k => /KEY|TOKEN|SECRET|PASSWORD/i.test(k))) problems.push(label + ".env: ключи и токены не задаются в настройках — вход по подписке (auth.dir) или шлюз ключей (auth.provider)");
     else engine.env = raw.env;
   }
+  // The constant start of a Codex launch (README, «Начало поручения Codex»): what of the program's own start is left out.
+  if (raw.kind === "codex") {
+    for (const name of ["trim", "webSearch"]) {
+      if (raw[name] !== undefined && typeof raw[name] !== "boolean") problems.push(label + "." + name + " — true или false");
+      else if (raw[name] !== undefined) engine[name] = raw[name];
+    }
+    if (raw.instructions !== undefined && !["codex", "skeeks"].includes(raw.instructions)) problems.push(label + ".instructions — codex (общие указания программы) или skeeks (свои короткие указания исполнителя)");
+    else if (raw.instructions !== undefined) engine.instructions = raw.instructions;
+  }
   if (raw.config !== undefined) {
     if (!raw.config || typeof raw.config !== "object" || Array.isArray(raw.config)) problems.push(label + ".config — объект настроек программы движка");
     else engine.config = raw.config;
