@@ -127,7 +127,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
     promptParts: config.runs.promptParts, promptFullEvery: config.runs.promptFullEvery,
     // The browser's state is shared: the start's trial launch, a later one by the tool (tools.mjs browserReady).
-    browser: config.browser.enabled ? browserState ?? {playwright: config.browser.playwright, channel: config.browser.channel, state: null} : null,
+    browser: config.browser.enabled ? browserState ?? {playwright: config.browser.playwright, channel: config.browser.channel, check: config.browser.check, state: null} : null,
     // A look at public sites through the network mediator (web-view.mjs): one view at a time on the machine.
     webView: config.browser.enabled && config.browser.web.enabled ? createWebView(config.browser, {log, network: config.sandbox.network}) : null,
     // The launch environment for engine commands (sandbox/index.mjs): engines in the folder mode start through it.
@@ -318,7 +318,7 @@ export async function serve({config, log}) {
   // A browser that does not start does not stop the service: the tool refuses with the reason, /health/ready shows it.
   let browserState = null;
   if (config.browser.enabled) {
-    browserState = {playwright: config.browser.playwright, channel: config.browser.channel, state: null};
+    browserState = {playwright: config.browser.playwright, channel: config.browser.channel, check: config.browser.check, state: null};
     browserState.state = {...await probeBrowser(browserState), at: Date.now()};
     if (browserState.state.ok) log.info("browser.ready", {version: browserState.state.version});
     else log.error("browser.unavailable", {problem: browserState.state.problem});

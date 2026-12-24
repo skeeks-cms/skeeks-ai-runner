@@ -13,6 +13,7 @@ import {brief} from "../folder/index.mjs";
 import {keepLimits} from "../folder/limits.mjs";
 import {preparePublish, previewSite, sending} from "./site.mjs";
 import {act} from "./acts.mjs";
+import {pathGiven, siteCheck} from "./site-check.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
@@ -33,6 +34,7 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, s
  * memory_propose does the same for the project's memory (memory.mjs); it is there only when the service has named the memory.
  * image_generate makes a picture with the executor's shared generator (images.mjs) into the draft: every engine gets the
  * same means instead of installing drawing programs or sending prompts to public sites.
+ * site_check looks for the errors of the project's site by a program and answers with words (site-check.mjs).
  * site_publish proposes to send a file of the draft to the project's site (site.mjs): the bytes are kept at once, the confirmed
  * run sends exactly them.
  *
@@ -218,12 +220,15 @@ export function runTools(s) {
       description: "Открыть страницу в браузере исполнителя на телефоне или компьютере, проверить текст, нажать кнопку и приложить снимок к ответу. " +
         (run.target ? "tree_id — раздел " + (site ? "собственного сайта студии в CRM" : "сайта") + " (опубликованный или черновик); " : "") + (site ? "site_path — путь опубликованной страницы сайта проекта, например /about; " : "") + "path — HTML-файл из рабочей папки (только статика: стили, шрифты и картинки из той же папки).",
       inputSchema: object({...(run.target ? {tree_id: {type: "integer", minimum: 1}} : {}), ...(site ? {site_path: {type: "string"}} : {}), path: {type: "string"}, viewport: {enum: ["phone", "desktop"]},
+        full_page: {type: "boolean", description: "Вся страница, а не первый экран."}, attach: {type: "boolean", description: "false — только посмотреть, снимок к ответу не прикладывать."},
         expected_text: {type: "string", maxLength: 160}, click_button: {type: "string"}, selector: {type: "string"}}, ["viewport"]),
       async call(args) {
         if (!s.options.browser) return refuse("Браузер на исполнителе не настроен (раздел browser настроек): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
-        const {path, ...rest} = args;
+        const {path, attach, ...rest} = args, looks = s.options.browser.check?.looks ?? 30;
+        if ((s.looks ?? 0) >= looks) return refuse("За одно поручение можно посмотреть страницы не больше " + looks + " раз: этот просмотр не выполнен." + (site ? " Ошибки найдёт site_check." : ""));
+        s.looks = (s.looks ?? 0) + 1;
         let shot;
         if ([path || undefined, args.tree_id, args.site_path].filter(v => v !== undefined).length > 1) return refuse("Укажи одно: " + (site ? "site_path, " : "") + (run.target ? "tree_id или " : "") + "path.");
         if (typeof path === "string" && path) shot = await folderPage(s, cleanPath(path), rest);
@@ -233,11 +238,30 @@ export function runTools(s) {
         } else if (!run.target) return refuse("Укажи, что открыть: " + (site ? "site_path — страницу сайта проекта, " : "") + "path — HTML-файл из рабочей папки.");
         else shot = await previewTree(s, rest);
         if (!shot.base64) return shrink(shot.evidence);
-        if (s.screenshots.size >= 4 && !s.screenshots.has(shot.name)) return refuse("К одному ответу прикладывается не больше 4 снимков; этот не приложен. Результат проверки: " + shrink(shot.evidence, 6000));
-        s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64});
-        return {text: shrink({attachment: shot.name, ...shot.evidence}), image: shot.base64};
+        // Looking is one thing, the answer another: the engine sees every picture, the answer takes four, of a page and a window the last one.
+        const key = [path ? "f:" + path : args.site_path ?? "t:" + args.tree_id, args.viewport].join("|");
+        const taken = attach !== false && (s.screenshots.has(key) || s.screenshots.size < 4);
+        if (taken) { s.screenshots.delete(key); s.screenshots.set(key, {name: shot.name, base64: shot.base64}); }
+        return {text: shrink({attachment: taken ? shot.name : attach === false ? "не приложен" : "не приложен: к одному ответу прикладывается не больше 4 снимков", ...shot.evidence}), image: shot.base64};
       },
     },
+    ...(site ? [{
+      name: "site_check",
+      description: "Проверить сайт проекта программой, на телефоне и компьютере: прокрутка вбок, битые ссылки и картинки, ошибки скриптов, контраст, один h1, название и описание для поиска, временные тексты, меню, формы. " +
+        "Отвечает списком ошибок: страница, что не так, как исправить. Без параметров — изменённые страницы и страницы меню; pages — только эти пути (и неопубликованные); path — HTML-файл из рабочей папки до отправки на сайт. Исправь ошибки и проверь снова.",
+      inputSchema: object({pages: {type: "array", maxItems: 30, items: {type: "string"}}, path: {type: "string"}}),
+      async call({pages, path}) {
+        if (!s.options.browser?.check) return refuse("Браузер на исполнителе не настроен: проверить сайт программой нельзя. Скажи в ответе, что проверка не выполнена.");
+        const unavailable = await browserUnavailable(s.options.browser);
+        if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить сайт сейчас нельзя. Скажи в ответе, что проверка не выполнена.");
+        if (pages !== undefined && (!Array.isArray(pages) || !pages.every(pathGiven))) return refuse("pages — пути страниц сайта, например [\"/\", \"/about\"].");
+        if (path && pages) return refuse("Укажи одно: pages или path.");
+        const done = path ? await withDraft(s, cleanPath(path), local => siteCheck(s, {local})) : null;
+        if (!path) note("Проверяю страницы сайта на телефоне и компьютере");
+        const {text, refused} = done ?? await siteCheck(s, {pages});
+        return refused ? refuse(refused) : text;
+      },
+    }] : []),
     {
       // Any public site, only looking (web-view.mjs): not a page of the project's site or of the draft — those are browser_check.
       name: "web_view",
@@ -459,9 +483,9 @@ export async function browserUnavailable(browser) {
   return browser.state.ok ? null : browser.state.problem;
 }
 
-/** Serves the chat's draft read-only on loopback for one capture and opens `rel` in the executor's browser. */
+/** Serves the chat's draft read-only on loopback while `work` looks at `rel` in the executor's browser. */
 let pageNumber = 0;
-async function folderPage(s, rel, args) {
+async function withDraft(s, rel, work) {
   const root = s.workspace.draftDir;
   const read = async path => {
     const {abs} = await resolveInside(root, path, {mustExist: true});
@@ -475,24 +499,31 @@ async function folderPage(s, rel, args) {
   const prefix = "/" + randomBytes(12).toString("hex") + "/";
   const types = {css: "text/css", js: "text/javascript", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
     gif: "image/gif", ico: "image/x-icon", avif: "image/avif", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf"};
+  const fileOf = async address => {
+    if (!address.startsWith(prefix)) throw new Error();
+    const path = cleanPath(decodeURIComponent(address.slice(prefix.length)));
+    return {type: types[path.split(".").pop().toLowerCase()] ?? "application/octet-stream", body: await read(path)};
+  };
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, "http://draft");
-      if (req.method !== "GET" || !url.pathname.startsWith(prefix)) throw new Error();
-      const path = cleanPath(decodeURIComponent(url.pathname.slice(prefix.length)));
-      const body = await read(path);
-      res.writeHead(200, {"content-type": types[path.split(".").pop().toLowerCase()] ?? "application/octet-stream", "cache-control": "no-store"});
+      if (req.method !== "GET") throw new Error();
+      const {type, body} = await fileOf(new URL(req.url, "http://draft").pathname);
+      res.writeHead(200, {"content-type": type, "cache-control": "no-store"});
       res.end(body);
     } catch { res.writeHead(404); res.end(); }
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   try {
     const origin = "http://127.0.0.1:" + server.address().port;
-    s.run.event("Открываю страницу «" + rel + "» из рабочей папки в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
-    // The capture is named like a section's one: the service accepts only such names until snapshots leave the database.
-    return await capturePreview({...args, tree_id: 900000000 + (++pageNumber)}, html, origin, origin + prefix + rel.split("/").map(encodeURIComponent).join("/"), s.options.browser);
+    return await work({name: rel, html, origin, url: origin + prefix + rel.split("/").map(encodeURIComponent).join("/"),
+      read: address => fileOf(address).then(file => ({status: 200, ...file}), () => ({status: 404, body: null}))});
   } finally {
     server.closeAllConnections?.();
     server.close();
   }
 }
+const folderPage = (s, rel, args) => withDraft(s, rel, ({html, origin, url}) => {
+  s.run.event("Открываю страницу «" + rel + "» из рабочей папки в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");
+  // The capture is named like a section's one: the service accepts only such names until snapshots leave the database.
+  return capturePreview({...args, tree_id: 900000000 + (++pageNumber)}, html, origin, url, s.options.browser);
+});

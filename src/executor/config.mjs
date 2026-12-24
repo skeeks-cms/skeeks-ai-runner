@@ -8,6 +8,7 @@ import {normalizeBackup} from "./backup.mjs";
 import {normalizeImages} from "./images.mjs";
 import {normalizeSites, siteHost} from "./targets.mjs";
 import {normalizeWeb} from "./web-view.mjs";
+import {normalizeCheck} from "./site-check.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -299,7 +300,9 @@ export function normalize(raw, base = process.cwd()) {
     browser: {enabled: raw.browser?.enabled !== false, playwright: raw.browser?.playwright ? expand(raw.browser.playwright, base) : "playwright",
       channel: typeof raw.browser?.channel === "string" ? raw.browser.channel : "",
       // A look at public sites (web-view.mjs): the limits of a view and of a run.
-      web: normalizeWeb(raw.browser?.web, problems)},
+      web: normalizeWeb(raw.browser?.web, problems),
+      // The check of the project's site by a program (site-check.mjs) and the number of looks of a run.
+      check: normalizeCheck(raw.browser?.check, problems)},
     attachments: {python: typeof raw.attachments?.python === "string" && raw.attachments.python ? raw.attachments.python : (process.platform === "win32" ? "python" : "python3")},
     log: {level: ["debug", "info", "warn", "error"].includes(raw.log?.level) ? raw.log.level : "info"},
     // Working folders of projects and chats (src/executor/workspace); null — runs work without a folder.

@@ -1,4 +1,8 @@
 import {createRequire} from "node:module";
+import {VIEWS as viewports, browserLine, contextOf} from "./browser-guard.mjs";
+
+/** The highest picture of a whole page. */
+const FULL_HEIGHT=6000;
 
 export const previewTool = {
   name:"browser_preview", required_scope:"cms.tree.read",
@@ -10,8 +14,6 @@ export const previewTool = {
     selector:{type:"string",description:"CSS-селектор проверяемого элемента. При наличии он будет виден на снимке."}
   }}
 };
-
-const viewports={phone:{width:390,height:844},desktop:{width:1440,height:900}};
 
 /**
  * Why the browser of the executor does not start, in words for a person (check, /health/ready, the tool's refusal).
@@ -47,7 +49,12 @@ export async function probeBrowser(options={},timeoutMs=45000){
   }
 }
 /** options: {playwright (module name or path), channel} from the executor configuration (browser); fetch — another way to read styles, pictures and scripts of `origin` (site.mjs). */
-export async function capturePreview({tree_id,viewport,selector,click_button,expected_text},html,origin,pageURL,options={}){
+export async function capturePreview(args,html,origin,pageURL,options={}){
+  const shot=await browserLine.take(()=>captureOne(args,html,origin,pageURL,options),12);
+  if(!shot)throw Error("Браузер сейчас занят другими поручениями: повтори через минуту.");
+  return shot;
+}
+async function captureOne({tree_id,viewport,selector,click_button,expected_text,full_page},html,origin,pageURL,options){
   if(!Number.isSafeInteger(tree_id)||tree_id<1 || !Object.hasOwn(viewports,viewport) ||
     (expected_text!==undefined && (typeof expected_text!=="string" || !expected_text.trim() || expected_text.length>160)) ||
     (click_button!==undefined && (typeof click_button!=="string" || !click_button.trim() || click_button.length>180)) ||
@@ -55,8 +62,7 @@ export async function capturePreview({tree_id,viewport,selector,click_button,exp
   const {chromium}=createRequire(import.meta.url)(options.playwright || "playwright");
   const browser=await chromium.launch({channel:options.channel || undefined,chromiumSandbox:true});
   try{
-    const context=await browser.newContext({viewport:viewports[viewport],javaScriptEnabled:true,reducedMotion:"reduce",
-      serviceWorkers:"block",acceptDownloads:false});
+    const context=await browser.newContext(contextOf(viewport,browser.version()));
     const previewURL=pageURL || new URL("/__skeeks_preview__/"+tree_id,origin).href;
     const imageResponses=new Map();
     let served=false,failedAssets=0;
@@ -108,7 +114,7 @@ export async function capturePreview({tree_id,viewport,selector,click_button,exp
       },{targetId,before});
     }
     await page.emulateMedia({reducedMotion:"no-preference"});
-    const evidence=await page.evaluate(async ({selector,clicked,expected_text})=>{
+    const evidence=await page.evaluate(async ({selector,clicked,expected_text,width})=>{
       await document.fonts.ready;
       const el=selector ? document.querySelector(selector) : document.querySelector("main") || document.body;
       if(el && selector && !clicked)el.scrollIntoView({block:"center"});
@@ -144,11 +150,20 @@ export async function capturePreview({tree_id,viewport,selector,click_button,exp
       const normalize=t=>t.replace(/\s+/gu," ").trim().toLocaleLowerCase("ru");
       const textFound=expected_text===undefined ? undefined : !!el && el.checkVisibility() && normalize(el.innerText).includes(normalize(expected_text));
       return {layout,motion,images,textFound,found:!!el,text:el?.innerText?.slice(0,500),color:el && getComputedStyle(el).color,
-        width:innerWidth,documentWidth:document.documentElement.scrollWidth};
-    },{selector,clicked:!!click_button,expected_text});
+        width,documentWidth:document.documentElement.scrollWidth};
+    },{selector,clicked:!!click_button,expected_text,width:viewports[viewport].width});
     for(const img of evidence.images)img.httpStatus=imageResponses.get(img.src) ?? null;
     await page.emulateMedia({reducedMotion:"reduce"});
-    const bytes=await page.screenshot({type:"jpeg",quality:80,timeout:20000});
+    let whole;
+    if(full_page && !selector){
+      // Pictures that load on sight: the page is walked down once.
+      await page.evaluate(async limit=>{for(let y=0;y<Math.min(document.documentElement.scrollHeight,limit);y+=innerHeight*.8){scrollTo(0,y);await new Promise(r=>setTimeout(r,90));}scrollTo(0,0);await new Promise(r=>setTimeout(r,90));},FULL_HEIGHT);
+      const height=await page.evaluate(()=>document.documentElement.scrollHeight);
+      whole={fullPage:true,clip:{x:0,y:0,width:viewports[viewport].width,height:Math.min(height,FULL_HEIGHT)}};
+      evidence.height=height;
+      if(height>FULL_HEIGHT)evidence.cut="снимок обрезан по высоте "+FULL_HEIGHT+" px";
+    }
+    const bytes=await page.screenshot({type:"jpeg",quality:whole?70:80,timeout:20000,...whole});
     return {name:"preview-"+tree_id+"-"+viewport+".jpg",base64:bytes.toString("base64"),evidence:{...evidence,controls,interaction,failedAssets}};
   }finally{await browser.close();}
 }

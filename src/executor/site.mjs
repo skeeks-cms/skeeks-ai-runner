@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {extname} from "node:path";
 import {capturePreview} from "./browser-worker.mjs";
 import {siteFetch} from "./targets.mjs";
+import {phoneAgent} from "./browser-guard.mjs";
 import {MAX_SOURCE, pictureNote, webPicture} from "./pictures.mjs";
 import {imageInfo} from "../images/index.mjs";
 import {cleanPath, openFile, resolveInside} from "./workspace/paths.mjs";
@@ -24,8 +25,10 @@ export async function previewSite(s, {site_path: path, ...args}) {
   const url = new URL(path, target.origin);
   if (url.origin !== target.origin) throw new Error("Открыть можно только страницу сайта проекта.");
   s.run.ensureContact();
-  // A site with a domain of its own sends visitors of the technical address there; the header asks for the page here.
-  const response = await siteFetch(url, {timeoutMs: 30000, maxBytes: 5 * 1048576, stand, headers: {"x-skeeks-site-preview": "1"}});
+  // A site with a domain of its own sends visitors of the technical address there; the header asks for the page here. A site gives a
+  // phone its own header by the name of the browser.
+  const response = await siteFetch(url, {timeoutMs: 30000, maxBytes: 5 * 1048576, stand,
+    headers: {"x-skeeks-site-preview": "1", ...(args.viewport === "phone" ? {"user-agent": phoneAgent("")} : {})}});
   if (!response.ok) throw new Error("Страница «" + path + "» не открылась (HTTP " + response.status + ").");
   if (!/^text\/html\b/i.test(response.headers.get("content-type"))) throw new Error("По адресу «" + path + "» не страница, а файл.");
   s.run.event("Открываю страницу сайта «" + path + "» в браузере · " + (args.viewport === "phone" ? "телефон" : "компьютер"), "tool");

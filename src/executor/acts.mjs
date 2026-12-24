@@ -2,6 +2,7 @@ import {createHash, randomBytes} from "node:crypto";
 import {Stop} from "./run.mjs";
 import {siteRecord} from "./site.mjs";
 import {brokenPage, openPages} from "./pages.mjs";
+import {pageChanged, rememberPages} from "./site-check.mjs";
 import {FILES, LISTS, fileKept, inOrder, numbersOf, restoreRecord, shows} from "./restore.mjs";
 
 /**
@@ -109,6 +110,8 @@ async function before(s, target, tool, args, values) {
   }
   // Which pages open for a visitor now: only these can be broken by the change.
   state.pages = await openPages(s, target, tool, state.record ? pathOf(tool, state.record) : null);
+  // How they looked: the check at the end tells the errors of this run from the former ones.
+  if (/^cms_(tree|content_element|theme|site_\w+)_/.test(tool)) await rememberPages(s, state.pages);
   return state;
 }
 
@@ -303,6 +306,7 @@ async function finished(s, target, change, found, {title, data, record, notice, 
   const {broken, unsure, ...end} = await concluded(s, target, change, found);
   await report(s, {ref, ...end});
   if (end.state === "undone") return {state: "undone", reason: end.reason};
+  pageChanged(s, {tool: change.tool, path: found.path, former: change.former?.pages ?? []});
   return {state: "done", title, data, record, notice: [notice, broken ? end.reason + " Исправь это изменение." : unsure].filter(Boolean).join(" ") || undefined, ...(broken ? {broken} : {})};
 }
 

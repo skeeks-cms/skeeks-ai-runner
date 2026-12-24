@@ -180,7 +180,7 @@ export async function fakeSites({port = 0, host = "127.0.0.1", secret = randomBy
     if (element) return element.published ? html(200, "<!doctype html><html lang=\"ru\"><body><h1>" + element.name + "</h1>" + element.description_full + "</body></html>") : html(404, "Не найдено");
     if (url.pathname === "/moved") return html(302, "", {location: "http://127.0.0.1:1/inside"});
     if (url.pathname === "/logo.png") { res.writeHead(200, {"content-type": "image/png"}); return res.end(PNG); }
-    if (site.files.has(url.pathname)) { res.writeHead(200, {"content-type": "image/png"}); return res.end(site.files.get(url.pathname)); }
+    if (site.files.has(url.pathname)) { res.writeHead(200, {"content-type": {css: "text/css", js: "text/javascript", svg: "image/svg+xml"}[url.pathname.split(".").pop()] ?? "image/png"}); return res.end(site.files.get(url.pathname)); }
     const page = [...site.pages.values()].find(p => p.path === url.pathname && p.active === "Y");
     // An unpublished section opens by its direct address on a real site; here it is 404, but a broken template shows all the same.
     if ([...site.pages.values()].some(p => p.path === url.pathname && /^missing/.test(p.view_file ?? ""))) return html(500, "Internal Server Error");

@@ -1,0 +1,159 @@
+/**
+ * What is measured inside a page (site-check.mjs). These functions run in the browser: each is whole by itself, takes and returns
+ * plain data. They only look; `openMenu` presses the button of the menu, nothing else is ever pressed or sent.
+ */
+
+/** Installs the helpers of the probe into the page. */
+export function install() {
+  const zoneOf = el => el.closest(".modal,dialog,[role=dialog]") ? "window" : el.closest("header,#js-header,.shop-menu-footer,#sx-menu,.mm-menu") ? "header" : el.closest("footer") ? "footer"
+    : el.closest("[class*=cookie],[class*=legal],[id*=cookie]") ? "common" : "page";
+  const words = (el, size = 70) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, size);
+  const name = el => { const cls = [...el.classList].filter(c => !/^(g-|col|d-|ng-|js-)/.test(c)).slice(0, 2); return el.localName + (el.id ? "#" + el.id : "") + cls.map(c => "." + c).join(""); };
+  const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && el.checkVisibility({visibilityProperty: true}); };
+  const opacity = el => { let o = 1; for (let e = el; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; };
+  const fixed = el => { for (let e = el; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).position === "fixed") return true; return false; };
+  window.__skai = {zoneOf, words, name, shown, opacity, fixed, seen: new Map()};
+}
+
+/** The first screen as a visitor gets it: is the heading under a fixed header? */
+export function heading() {
+  const {name, shown, words} = window.__skai, h1 = [...document.querySelectorAll("h1")].find(shown);
+  if (!h1) return null;
+  const r = h1.getBoundingClientRect();
+  if (r.top >= innerHeight || r.bottom <= 0) return null;
+  const x = Math.min(innerWidth - 2, Math.max(1, r.left + Math.min(r.width, 200) / 2)), y = Math.max(1, r.top + Math.min(r.height / 2, 14));
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === h1 || h1.contains(top) || top.contains(h1)) return null;
+  for (let e = top; e && e !== document.body; e = e.parentElement) if (["fixed", "sticky"].includes(getComputedStyle(e).position)) return {by: name(e), text: words(h1)};
+  return null;
+}
+
+/** Walks the page down once: pictures that load on sight load, and of every text the best visibility it ever had is remembered. */
+export async function walk(limit) {
+  const {opacity, shown, seen} = window.__skai;
+  const texts = [...document.querySelectorAll("h1,h2,h3,p,li,blockquote")].filter(el => el.textContent.trim()).slice(0, 600);
+  const look = () => { for (const el of texts) { const r = el.getBoundingClientRect(); if (r.bottom > innerHeight * 0.15 && r.top < innerHeight * 0.75 && shown(el)) seen.set(el, Math.max(seen.get(el) ?? 0, opacity(el))); } };
+  const end = Math.min(document.documentElement.scrollHeight, limit);
+  for (let y = 0; y < end; y += innerHeight * 0.6) { scrollTo(0, y); await new Promise(r => setTimeout(r, 90)); look(); }
+  scrollTo(0, document.documentElement.scrollHeight); await new Promise(r => setTimeout(r, 90)); look();
+  scrollTo(0, 0); await new Promise(r => setTimeout(r, 90));
+}
+
+/** Everything that is told by the page itself. `width` — of the window, `limit` — of the height looked at. */
+export async function facts({width, limit}) {
+  const {zoneOf, words, name, shown, opacity, fixed, seen} = window.__skai, html = document.documentElement;
+  const out = {title: document.title.trim(), description: document.querySelector("meta[name=description]")?.content?.trim() ?? "", height: html.scrollHeight};
+
+  // Sideways: only what a finger really moves; a page that hides its overflow does not move.
+  scrollTo(60, 0);
+  const moved = window.scrollX;
+  scrollTo(0, 0);
+  if (moved > 1) {
+    const clipped = el => { for (let e = el.parentElement; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).overflowX !== "visible") return true; return false; };
+    const wide = [...document.body.querySelectorAll("*")].filter(el => shown(el) && el.getBoundingClientRect().right > width + 1 && !clipped(el));
+    const own = wide.filter(el => !wide.some(other => other !== el && el.contains(other)));
+    out.sideways = {by: html.scrollWidth - width, who: [...new Map((own.length ? own : wide).slice(0, 3).map(el => [name(el), {what: name(el), text: words(el, 40), zone: zoneOf(el)}])).values()]};
+  }
+
+  out.h1 = [...document.querySelectorAll("h1")].filter(el => getComputedStyle(el).display !== "none").map(el => words(el));
+  out.images = [...document.images].filter(shown).slice(0, 200).map(img => ({src: img.currentSrc || img.src, broken: img.complete && !img.naturalWidth, alt: img.hasAttribute("alt"), altText: (img.alt || "").slice(0, 120), zone: zoneOf(img)}));
+  out.links = [...document.querySelectorAll("a[href]")].slice(0, 400).map(a => {
+    const raw = a.getAttribute("href").trim(), helped = a.hasAttribute("data-toggle") || a.hasAttribute("role") || a.hasAttribute("onclick") || a.hasAttribute("aria-controls") || /(^|\s)(sx|js)-/.test(a.className);
+    const id = raw.startsWith("#") && raw.length > 1 ? decodeURIComponent(raw.slice(1)) : null;
+    return {raw: raw.slice(0, 300), href: a.href.slice(0, 400), text: words(a, 50) || a.getAttribute("aria-label") || "", zone: zoneOf(a), shown: shown(a), helped, lost: id !== null && !document.getElementById(id) && !document.getElementsByName(id).length};
+  });
+  out.forms = [...document.querySelectorAll("form")].slice(0, 30).map(f => ({action: f.getAttribute("action"), url: f.action && typeof f.action === "string" ? f.action.slice(0, 300) : "", method: (f.getAttribute("method") || "get").toLowerCase(),
+    code: f.dataset.form_code ?? null, zone: zoneOf(f), shown: shown(f), fields: f.querySelectorAll("input:not([type=hidden]),textarea,select").length, text: words(f, 50)}));
+
+  // Texts: what a person reads, with the place it is in.
+  const texts = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let all = "";
+  const covers = [...document.body.querySelectorAll("*")].filter(el => getComputedStyle(el).position === "fixed" && shown(el)).map(el => el.getBoundingClientRect());
+  const taken = new Set();
+  for (let node; (node = walker.nextNode());) {
+    const text = node.textContent.replace(/\s+/g, " ").trim(), el = node.parentElement;
+    if (!text || !el || ["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION"].includes(el.tagName)) continue;
+    if (!shown(el)) continue;
+    all += text + "\n";
+    if (texts.length >= 400 || text.length < 2 || taken.has(el) || el.closest("[disabled],[aria-disabled=true],svg")) continue;
+    const range = document.createRange(); range.selectNodeContents(node);
+    const r = [...range.getClientRects()].find(b => b.width > 3 && b.height > 3);
+    if (!r || r.left < 0 || r.right > width + 1 || r.top < 0 || r.bottom > limit) continue;
+    const st = getComputedStyle(el), dim = opacity(el);
+    if (dim < 0.1) continue;
+    if (!fixed(el) && covers.some(c => c.left < r.right && c.right > r.left && c.top < r.bottom && c.bottom > r.top)) continue;
+    taken.add(el);
+    const clip = (st.webkitBackgroundClip || st.backgroundClip || "").includes("text");
+    texts.push({x: r.left, y: r.top, w: r.width, h: r.height, color: st.webkitTextFillColor || st.color, clip, dim, size: parseFloat(st.fontSize), bold: Number(st.fontWeight) >= 700, tag: el.localName, what: name(el), text: text.slice(0, 50), zone: zoneOf(el)});
+  }
+  out.texts = texts;
+  out.text = all.slice(0, 60000);
+
+  // Shown to nobody: a text that waits for an animation this visitor has switched off.
+  out.unseen = [...seen].filter(([el, best]) => best < 0.1 && el.textContent.trim().length > (/^h/.test(el.localName) ? 2 : 40) && zoneOf(el) === "page"
+    && (() => { for (let e = el; e && e !== document.body; e = e.parentElement) if (["absolute", "fixed"].includes(getComputedStyle(e).position) || e.getAttribute("aria-hidden") === "true") return false; return true; })())
+    .slice(0, 5).map(([el]) => ({what: name(el), text: words(el, 50) || el.textContent.trim().slice(0, 50)}));
+
+  out.small = [...document.querySelectorAll("a[href],button,summary,[role=button],input[type=submit]")].filter(el => shown(el) && !el.closest("p,li,td,label") && zoneOf(el) !== "window")
+    .map(el => [el, el.getBoundingClientRect()]).filter(([, r]) => r.height < 40 || r.width < 24).slice(0, 12).map(([el, r]) => ({what: name(el), text: words(el, 30), w: Math.round(r.width), h: Math.round(r.height), zone: zoneOf(el)}));
+  out.long = [...document.querySelectorAll("p,li")].filter(el => shown(el) && zoneOf(el) === "page" && el.children.length < 4 && words(el, 400).length > 200).map(el => {
+    const lines = el.getBoundingClientRect().height / (parseFloat(getComputedStyle(el).lineHeight) || parseFloat(getComputedStyle(el).fontSize) * 1.4);
+    return {what: name(el), text: words(el, 40), chars: Math.round(el.innerText.trim().length / Math.max(1, Math.round(lines)))};
+  }).filter(p => p.chars > 90).slice(0, 5);
+  out.shop = [...document.querySelectorAll('a[href*="/~shop-"],a[href*="/shop/"]')].filter(shown).map(a => words(a, 30) || a.getAttribute("aria-label") || a.getAttribute("href")).slice(0, 6);
+  out.logo = [...document.images].some(img => shown(img) && /\/ac7d2eb6c2a42c32c0ae693c2960822d\./.test(img.src));
+  out.foreignFonts = [...document.querySelectorAll("link[rel=stylesheet]")].some(l => /fonts\.googleapis\.com/.test(l.href));
+  return out;
+}
+
+/** The page without its letters: under them the picture has only the background. */
+export function blank() {
+  const style = document.createElement("style");
+  style.textContent = "*,*::before,*::after{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important;caret-color:transparent!important;transition:none!important}";
+  document.documentElement.append(style);
+}
+
+/** Contrast of every text with the pixels behind it: half of them (`mid`) and the worst part (`low`). */
+export async function contrast({image, texts}) {
+  const bitmap = await createImageBitmap(await (await fetch("data:image/png;base64," + image)).blob());
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), g = canvas.getContext("2d", {willReadFrequently: true});
+  g.drawImage(bitmap, 0, 0);
+  const swatch = new OffscreenCanvas(1, 1).getContext("2d", {willReadFrequently: true});
+  const rgba = color => { swatch.clearRect(0, 0, 1, 1); swatch.fillStyle = "#000"; swatch.fillStyle = color; swatch.fillRect(0, 0, 1, 1); const [r, gg, b, a] = swatch.getImageData(0, 0, 1, 1).data; return [r, gg, b, a / 255]; };
+  const light = ([r, gg, b]) => { const [x, y, z] = [r, gg, b].map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * x + 0.7152 * y + 0.0722 * z; };
+  const hex = c => "#" + c.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+  return texts.map(t => {
+    const x = Math.max(0, Math.floor(t.x)), y = Math.max(0, Math.floor(t.y)), w = Math.min(bitmap.width - x, Math.ceil(t.w)), h = Math.min(bitmap.height - y, Math.ceil(t.h));
+    if (w < 2 || h < 2) return null;
+    const data = g.getImageData(x, y, w, h).data, step = Math.max(1, Math.floor(w * h / 240)), ink = rgba(t.color), alpha = ink[3] * t.dim, ratios = [];
+    for (let i = 0; i < w * h; i += step) {
+      const back = [data[i * 4], data[i * 4 + 1], data[i * 4 + 2]], front = back.map((v, n) => ink[n] * alpha + v * (1 - alpha)), a = light(front), b = light(back);
+      ratios.push([(Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), back, front]);
+    }
+    ratios.sort((p, q) => p[0] - q[0]);
+    const mid = ratios[ratios.length >> 1], low = ratios[Math.floor(ratios.length * 0.12)];
+    return {mid: Math.round(mid[0] * 100) / 100, low: Math.round(low[0] * 100) / 100, ink: hex(mid[2]), back: hex(mid[1])};
+  });
+}
+
+/** Can a person with a phone get to the other pages? Presses the button of the menu when the links are not in sight. */
+export async function openMenu() {
+  scrollTo(0, 0);
+  const {shown, words, name, opacity} = window.__skai, wait = ms => new Promise(r => setTimeout(r, ms));
+  const links = () => new Set([...document.querySelectorAll("a[href]")].filter(a => {
+    const r = a.getBoundingClientRect();
+    return shown(a) && opacity(a) > 0.5 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && words(a, 40) && a.origin === location.origin && a.pathname !== "/" && !a.getAttribute("href").startsWith("#") && a.closest("header,nav,menu,dialog,[popover],[class*=menu],[id*=menu]");
+  }).map(a => a.getAttribute("href")));
+  const before = links();
+  if (before.size >= 2) return {ok: true};
+  const buttons = [...document.querySelectorAll('button,summary,[role=button],label[for],a[href^="#"],[popovertarget],[class*=burger],[class*=toggler]')].filter(el => {
+    const r = el.getBoundingClientRect();
+    return shown(el) && r.top < 180 && r.width >= 14 && !el.closest("form") && !/search|поиск|callback|звон|cookie|принима/i.test(name(el) + " " + words(el) + " " + (el.getAttribute("href") ?? "") + (el.dataset.target ?? ""));
+  });
+  const top = buttons.filter(el => !buttons.some(other => other !== el && other.contains(el))).sort((a, b) => /menu|меню|burger|toggler/i.test(b.outerHTML.slice(0, 300)) - /menu|меню|burger|toggler/i.test(a.outerHTML.slice(0, 300))).slice(0, 3);
+  for (const el of top) {
+    el.click();
+    for (let i = 0; i < 8; i++) { await wait(150); if ([...links()].filter(href => !before.has(href)).length >= 2) return {ok: true, by: name(el)}; }
+  }
+  return {ok: false, by: top[0] ? name(top[0]) : null};
+}

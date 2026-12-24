@@ -25,6 +25,7 @@
  *   #refuse             the provider refuses (exit 3)                    #silent   end without an answer
  *   #totals=N           report the session's totals (as Codex does): the executor saves the session pointer at once
  *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
+ *   #later=BASE64     directives for the turn after the check of the site (site-check.mjs, continuation)
  *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
  *
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
@@ -70,7 +71,8 @@ async function mcp(method, params) {
 }
 
 const shown = [];
-const directives = [...message.matchAll(/#([a-z]+)(?:=(\S+))?/g)].map(match => ({op: match[1], arg: match[2] ?? ""}));
+const orders = /Проверка сайта после твоей работы/.test(message) ? state.later ?? "" : message;
+const directives = [...orders.matchAll(/#([a-z]+)(?:=(\S+))?/g)].map(match => ({op: match[1], arg: match[2] ?? ""}));
 const start = input.resumed ? Number(state.done[key]) || 0 : 0;
 if (start) shown.push("продолжено с указания " + (start + 1));
 for (let index = start; index < directives.length; index++) {
@@ -169,6 +171,7 @@ for (let index = start; index < directives.length; index++) {
       break;
     }
     case "envdump": writeFileSync(inside(arg), JSON.stringify(process.env)); break;
+    case "later": state.later = Buffer.from(arg, "base64").toString("utf8"); break;
     case "sleep": await sleep(Number(arg) || 0); break;
     case "hang": await sleep(24 * 3600); break;
     case "steps":

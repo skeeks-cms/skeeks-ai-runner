@@ -1,0 +1,148 @@
+import {createHash} from "node:crypto";
+
+/**
+ * What of the measured page is an error, what is a remark, and how it is told (README, «Проверка сайта»). No browser and no network
+ * here: facts in, words out. An error is what a visitor sees broken; a remark never sends the engine back to work by itself.
+ *
+ * A finding: {id, level: "error"|"note", rule, page, view, common, what, fix}. `id` names the trouble, not its place on the page:
+ * the same trouble before and after a change has one id. `common` — it is in the header, the footer or the whole site.
+ */
+const VIEW = {phone: "телефон", desktop: "компьютер"};
+const quote = text => "«" + String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 60) + "»";
+/** A colour without its shades: 64 steps to a channel. */
+const coarse = hex => [1, 3, 5].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) / 64)).join("");
+const idOf = (...parts) => createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
+
+const STUBS = [
+  [/\{\{[^{}]{0,80}\}\}/, "метка образца"], [/lorem\s+ipsum|dolor\s+sit\s+amet/i, "«Lorem ipsum»"], [/текст[- ]заглушк|здесь (будет|должен быть) (ваш )?текст|вставьте (сюда )?текст|ваш текст здесь/i, "заглушка"],
+  [/\b(example\.(com|ru|org)|your-?(site|domain|company))\b/i, "адрес из примера"], [/(?:\+7|\b8)[\s(-]*(?:999|000|123|900)[\s)-]*(?:999|000|123)[\s-]*(?:99|00|45)[\s-]*(?:99|00|67)(?!\d)/, "телефон из примера"],
+  [/\[(телефон|адрес|почта|email|имя|название|цена|фото|дата)[^\]]{0,30}\]/i, "незаполненное место"], [/Мой магазин/, "заводское название сайта"],
+];
+/** Factory hours of the template: a real shop may keep the same, so this is only a remark. */
+const FACTORY_HOURS = /Пн, Вт, Ср, Чт, Пт\s+09:00\s*-\s*18:00[\s\S]{0,40}Сб\s+09:00\s*-\s*16:00/;
+const digits = text => String(text).replace(/\D/g, "").replace(/^8(?=\d{10}$)/, "7");
+
+/** Findings of one page in one window. `site`: {own(url) → path|null, broken: Map(path → status), shop, menu, phones, own404}. */
+export function judge(facts, {page, view, site = {}, file = false}) {
+  const out = [], seen = new Set();
+  const add = (level, rule, key, what, fix, common = false) => {
+    const id = idOf(rule, key);
+    if (seen.has(id)) return;
+    seen.add(id); out.push({id, level, rule, page, view, common, what, fix});
+  };
+  const away = zone => zone !== "page";
+
+  if (facts.sideways) {
+    const who = facts.sideways.who[0];
+    add("error", "прокрутка вбок", view, "страница шире экрана на " + facts.sideways.by + " px" + (who ? ", выступает " + who.what + (who.text ? " " + quote(who.text) : "") : ""),
+      "убери жёсткую ширину и большие отступы, дай блоку max-width:100% или свою прокрутку overflow-x:auto", !!who && away(who.zone));
+  }
+  if (facts.covered) add("error", "заголовок закрыт", facts.covered.text, "заголовок " + quote(facts.covered.text) + " закрыт прилипшей шапкой " + facts.covered.by, "добавь отступ сверху на высоту шапки");
+  if (facts.h1.length !== 1) add("error", "h1", facts.h1.length ? "many" : "none", facts.h1.length ? "заголовков h1 " + facts.h1.length + ": " + facts.h1.slice(0, 3).map(quote).join(", ") : "нет заголовка h1", facts.h1.length ? "оставь один h1, остальные сделай h2" : "добавь один h1 — о чём страница");
+  if (!file) {
+    if (!facts.title || /^(Мой магазин|Магазин одежды)$/.test(facts.title)) add("error", "название для поиска", facts.title, facts.title ? "у страницы заводское название " + quote(facts.title) : "у страницы нет названия (title)", "запиши meta_title раздела");
+    if (!facts.description || /^(Мой магазин|Магазин одежды)$/.test(facts.description)) add("error", "описание для поиска", facts.description, facts.description ? "у страницы заводское описание " + quote(facts.description) : "у страницы нет описания для поиска", "запиши meta_description раздела: одно-два предложения");
+  }
+
+  for (const image of facts.images.filter(i => i.broken)) {
+    if (!site.own?.(image.src) && !/^data:/.test(image.src)) { add("note", "чужая картинка", image.src, "картинка с чужого адреса " + image.src.slice(0, 100) + " не проверялась", "положи картинку на сайт через site_publish"); continue; }
+    add("error", "картинка не открывается", site.own?.(image.src) ?? image.src.slice(0, 80), "картинка " + (site.own?.(image.src) ?? "").slice(0, 120) + (image.altText ? " " + quote(image.altText) : "") + " не показывается", "проверь адрес: он должен быть из ответа сайта, /uploads/…", away(image.zone));
+  }
+  const shownBroken = facts.images.filter(i => i.broken).map(i => site.own?.(i.src));
+  for (const [path, status] of facts.lost ?? []) if (!shownBroken.includes(path)) add("error", "файл не открывается", path, "файл " + path.slice(0, 120) + " не открывается (" + status + ")", "исправь адрес в стилях или в тексте страницы", /^\/assets\//.test(path));
+  for (const link of facts.links) {
+    const common = away(link.zone), label = link.text ? " " + quote(link.text) : "";
+    if (link.lost && !link.helped && link.zone !== "window") add(common ? "note" : "error", "ссылка", link.raw, "ссылка" + label + " ведёт на место " + link.raw + ", которого на странице нет", "поставь такой id нужному блоку или исправь ссылку", common);
+    else if (/^(#|)$/.test(link.raw) && !link.helped && !common && link.shown) add("error", "ссылка", "пустая " + link.text, "ссылка" + label + " никуда не ведёт", "поставь адрес или убери ссылку");
+    const path = site.own?.(link.href);
+    if (path && site.broken?.has(path)) add("error", "ссылка", path, "ссылка" + label + " ведёт на " + path + ", а там страницы нет (" + site.broken.get(path) + ")", "исправь адрес ссылки", common);
+  }
+  for (const form of facts.forms) {
+    if (!form.fields) continue;
+    const path = site.own?.(form.url);
+    // Taken: the site's own forms (form2), its service addresses («/~…») and a search by GET.
+    const taken = form.code !== null || (path !== null && path !== undefined && (/^\/(~|form2\/)/.test(path) || (form.method === "get" && /search|poisk/i.test(path))));
+    if (!taken) add("error", "форма", form.action ?? "", "форму" + (form.text ? " " + quote(form.text) : "") + " никто не принимает: заявка пропадёт", "вместо неё поставь форму сайта [sx]w=form&form_code=callback[/sx] или кнопку, которая открывает «Заказать звонок»", away(form.zone));
+  }
+  for (const error of facts.scripts ?? []) add(error.own ? "error" : "note", "скрипт", error.text, "ошибка скрипта: " + error.text, error.own ? "исправь или убери этот скрипт" : "это общий код сайта, тебе его не исправить: скажи человеку", !error.own);
+
+  const all = [facts.text, facts.title, facts.description, ...facts.images.map(i => i.altText), ...facts.links.filter(l => /^(tel|mailto):/.test(l.raw)).map(l => l.raw.replace(/^\w+:/, ""))].join("\n");
+  for (const [pattern, kind] of STUBS) {
+    const found = pattern.exec(all);
+    if (found) add("error", "временный текст", found[0].toLowerCase(), "на странице остался временный текст " + quote(found[0]) + " (" + kind + ")", kind === "заводское название сайта" ? "название сайта меняет человек в карточке сайта; из своих текстов убери" : "впиши настоящее или убери; настоящего не знаешь — спроси человека", kind === "заводское название сайта");
+  }
+  if (FACTORY_HOURS.test(facts.text)) add("note", "часы работы", "factory", "показаны заводские часы работы: пн–пт 9–18, сб 9–16", "уточни часы у человека; если они другие, сделай «Контакты» своей страницей");
+  if (facts.logo) add("error", "заводской логотип", "logo", "показан заводской логотип", "поставь логотип или название человека: своя шапка либо ключ темы logo", true);
+  if (site.shop === false && facts.shop.length) add("error", "магазин не нужен", "shop", "видны ссылки магазина, хотя каталога на сайте нет: " + facts.shop.slice(0, 4).map(quote).join(", "), "скрой их общими стилями или сделай свою шапку (header = custom)", true);
+  if (facts.menu && !facts.menu.ok) add("error", "меню на телефоне", "menu", facts.menu.by ? "меню на телефоне не открывается: нажата " + facts.menu.by + ", ссылок на страницы не появилось" : "на телефоне нет меню: до других страниц не добраться", "сделай видимые ссылки или кнопку, которая открывает меню", true);
+  for (const item of facts.unseen) add("error", "текст не виден", item.what, "текст " + quote(item.text) + " не появляется, если у посетителя отключено движение", "в @media (prefers-reduced-motion: reduce) показывай его сразу: opacity:1, без анимации");
+
+  const shaky = [], dim = new Map();
+  for (const text of facts.texts) {
+    const c = text.contrast;
+    if (!c || text.clip) { if (text.clip) shaky.push(text); continue; }
+    const need = text.size >= 24 || (text.size >= 18.6 && text.bold) ? 3 : 4.5;
+    if (c.mid < need - 0.05) {
+      // One pair of colours is one trouble, whatever texts it has: a gradient under a menu is not ten errors.
+      const key = [away(text.zone) ? "common" : "page", coarse(c.ink), coarse(c.back)].join("|"), found = dim.get(key);
+      if (!found) dim.set(key, {key, texts: [text.text], c, need, common: away(text.zone)});
+      else { if (!found.texts.includes(text.text)) found.texts.push(text.text); if (c.mid < found.c.mid) Object.assign(found, {c, need}); }
+    }
+    else if (c.low < need - 0.3) shaky.push(text);
+  }
+  for (const {key, texts, c, need, common} of dim.values()) add("error", "контраст", key, "плохо виден текст " + texts.slice(0, 3).map(quote).join(", ") + (texts.length > 3 ? " и ещё " + (texts.length - 3) : "") + ": " + c.ink + " на " + c.back + ", контраст " + c.mid + " при норме " + need,
+    common ? "поправь цвета темы (main_theme_color1, menu_font_color, footer_color…) или сделай свою шапку" : "сделай текст темнее или светлее фона", common);
+  if (shaky.length) add("note", "контраст на картинке", shaky[0].what, "текст " + shaky.slice(0, 3).map(t => quote(t.text)).join(", ") + " местами сливается с фоном", "посмотри глазами; подложи под текст затемнение или ровный фон", shaky.every(t => away(t.zone)));
+
+  if (view === "phone") {
+    const small = facts.small.filter(b => !away(b.zone));
+    if (small.length) add("note", "мелкие кнопки", "small", "на телефоне трудно попасть: " + small.slice(0, 4).map(b => quote(b.text || b.what) + " " + b.w + "×" + b.h).join(", "), "сделай кнопки и ссылки высотой от 44 px");
+  } else for (const p of facts.long.slice(0, 1)) add("note", "длинные строки", p.what, "в тексте " + quote(p.text) + " строки по " + p.chars + " знаков", "ограничь ширину текста: max-width около 65ch");
+  for (const [path, bytes] of facts.heavy ?? []) add("note", "тяжёлая картинка", path, "картинка " + path.slice(0, 120) + " весит " + Math.round(bytes / 1024) + " КБ", "уменьши её до показываемого размера", /^\/assets\//.test(path));
+  const noAlt = facts.images.filter(i => !i.alt && !away(i.zone));
+  if (noAlt.length) add("note", "нет подписи картинки", "alt", "у картинок нет alt: " + noAlt.length, "опиши, что на картинке; украшению поставь пустой alt");
+  if (facts.foreignFonts) add("note", "чужой шрифт", "fonts", "шрифт пока загружается с чужого адреса", "обычно сайт сам кладёт копию к себе за несколько минут; на снимках до этого запасной шрифт", true);
+  if (site.phones?.length) for (const link of facts.links.filter(l => /^tel:/.test(l.raw))) if (!site.phones.includes(digits(link.raw))) add("note", "телефон", digits(link.raw), "телефон " + link.raw.slice(4) + " не совпадает с контактами сайта", "сверь номер у человека", away(link.zone));
+  return out;
+}
+
+/** What concerns the whole site, once. */
+export function judgeSite({unknown}) {
+  return unknown && unknown !== 404 ? [{id: idOf("404", ""), level: "error", rule: "страница 404", page: "", view: null, common: true, what: "несуществующий адрес отвечает кодом " + unknown + " вместо 404", fix: "это общий код сайта, тебе его не исправить: скажи человеку"}] : [];
+}
+export const pageError = (page, view, why) => ({id: idOf("страница", page), level: "error", rule: "страница", page, view, common: false, what: "страница не открывается: " + why, fix: "найди ошибку в последнем изменении"});
+
+/** One trouble on several pages and windows is told once. */
+export function merge(findings, label = page => page) {
+  const found = new Map();
+  for (const f of findings) {
+    const was = found.get(f.id) ?? found.set(f.id, {...f, places: new Map()}).get(f.id);
+    if (f.page) was.places.set(f.page, new Set([...(was.places.get(f.page) ?? []), ...(f.view ? [f.view] : [])]));
+  }
+  const where = places => { const list = [...places].map(([page, views]) => label(page) + (views.size === 1 ? " (" + VIEW[[...views][0]] + ")" : "")); return list.length > 4 ? list.slice(0, 3).join(", ") + " и ещё " + (list.length - 3) : list.join(", ") || "весь сайт"; };
+  return [...found.values()].sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1)).map(f => ({level: f.level, id: f.id, rule: f.rule, where: where(f.places), what: f.what, fix: f.fix}));
+}
+
+const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return n + " " + (a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many); };
+const errors = n => plural(n, "ошибка", "ошибки", "ошибок");
+const list = found => found.slice(0, 3).map(f => f.what + " (" + f.where + ")").join("; ") + (found.length > 3 ? "; и ещё " + (found.length - 3) : "");
+
+/** The last line of the answer, for the person: {fresh, old: merged errors, pages, missed: [paths], failed: why}. Never better than it is. */
+export function verdict({fresh = [], old = [], pages = 0, missed = [], failed = null}) {
+  if (failed) return "Проверка сайта не выполнена: " + failed + ".";
+  const parts = [];
+  const looked = plural(pages, "страница", "страницы", "страниц") + ", телефон и компьютер";
+  if (fresh.length) parts.push((fresh.length === 1 ? "осталась " : "осталось ") + errors(fresh.length) + ": " + list(fresh));
+  else if (pages) parts.push((old.length ? "новых ошибок нет" : "ошибок не найдено") + " (" + looked + ")");
+  if (old.length) parts.push((old.length === 1 ? "была и раньше " : "были и раньше ") + errors(old.length) + ": " + list(old));
+  if (missed.length) parts.push("не проверено: " + missed.slice(0, 5).join(", ") + (missed.length > 5 ? " и ещё " + (missed.length - 5) : ""));
+  return "Проверка сайта: " + parts.join(". Кроме того, ") + ".";
+}
+
+/** For the engine: errors first, then remarks, no more than it can take in at once. */
+export function report(merged, {pages, missed, left}) {
+  const cut = (level, size) => { const all = merged.filter(f => f.level === level), shown = all.slice(0, size).map(({rule, where, what, fix}) => ({rule, where, what, fix})); return all.length > size ? [...shown, "и ещё " + (all.length - size)] : shown; };
+  const bad = merged.some(f => f.level === "error");
+  return {result: bad ? "есть ошибки" : missed.length ? "на проверенных страницах ошибок нет" : "ошибок нет", pages, ...(missed.length ? {notChecked: missed} : {}), errors: cut("error", 20), remarks: cut("note", 12), checksLeft: left,
+    advice: bad ? "Исправь ошибки и проверь снова. Замечания — на твоё усмотрение. Не исправить — скажи об этом в ответе прямо." : "Замечания — на твоё усмотрение. Посмотри страницы и глазами: программа не судит о красоте."};
+}

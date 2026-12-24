@@ -136,7 +136,7 @@ try { chmodSync(keyFile, 0o600); } catch {}
 writeFileSync(configFile, JSON.stringify({
   listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile, sites: {hosts: ["*.sites.localhost"], stand: true}},
   runs: {maxConcurrent: 16, heartbeatSeconds: 1, contactTimeoutSeconds: 10, stepTimeoutSeconds: 20, drainSeconds: 1, finishRetrySeconds: [0.2], settleSeconds: 3},
-  engines: {test: {enabled: true, mode: "folder", network: false}, "test-steps": {enabled: true}}, browser: {enabled: false}, attachments: {python: PYTHON},
+  engines: {test: {enabled: true, mode: "folder", network: false}, "test-steps": {enabled: true}}, browser: flag("playwright") ? {enabled: true, playwright: flag("playwright"), channel: flag("channel") ?? "", check: JSON.parse(flag("check") ?? "{}")} : {enabled: false}, attachments: {python: PYTHON},
   workspaces: {root: ROOT, quota: {diskFullPercent: 100}}, sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}}, log: {level: "debug"},
 }));
 export const journal = [];
