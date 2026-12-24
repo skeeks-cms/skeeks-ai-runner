@@ -151,7 +151,7 @@ function propose(s, action, site, {note, refuse}) {
   if (s.pending) return refuse(WAITING(s.pending.tool));
   s.pending = {id: random(), ...action, messageId: s.messageId, ...(site ? {target: "site", site: s.run.targets.site.origin} : {})};
   note("Готовлю действие " + (site ? "на сайте " : "") + "на подтверждение: " + action.tool);
-  return "Действие «" + action.tool + "» " + (site ? "на сайте проекта " : "") + "поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.";
+  return (s.say ?? (text => text))("Действие «" + action.tool + "» " + (site ? "на сайте проекта " : "") + "поставлено на подтверждение сотрудником и ещё НЕ выполнено. Заверши работу сейчас: коротко ответь, что сделано и какое действие ждёт подтверждения. После подтверждения поручение продолжится с результатом действия.");
 }
 
 /**
@@ -180,7 +180,9 @@ async function change(s, target, operation, action, {note, refuse}) {
 export function runTools(s) {
   const run = s.run, site = run.targets.site ?? null;
   const note = (label, type = "tool") => { s.labels.push(label); run.event(label, type); };
-  const refuse = text => ({text, isError: true});
+  // The executor's own sentences reach the engine in the words of the audience (audience.mjs); data never passes through it.
+  const say = s.say ?? (text => text);
+  const refuse = text => ({text: say(text), isError: true});
   const skills = knowledge(s.knowledge).skills;
 
   const tools = [
@@ -256,7 +258,7 @@ export function runTools(s) {
         if (shot.refused) return refuse(shot.refused);
         const evidence = shot.evidence;
         if (!shot.base64) return refuse("Страницу посмотреть не удалось: " + (evidence.error ?? "неизвестная ошибка") + ". Не обходи это, скажи сотруднику, что помешало.");
-        if (evidence.obstacle) evidence.advice = "Страницу закрывает " + evidence.obstacle + ": не обходи это и не притворяйся другим браузером, скажи сотруднику, что именно помешало.";
+        if (evidence.obstacle) evidence.advice = say("Страницу закрывает " + evidence.obstacle + ": не обходи это и не притворяйся другим браузером, скажи сотруднику, что именно помешало.");
         if (args.attach) {
           if (s.screenshots.size >= 4 && !s.screenshots.has(shot.name)) evidence.attachment = "не приложен: к одному ответу прикладывается не больше 4 снимков";
           else { s.screenshots.set(shot.name, {name: shot.name, base64: shot.base64}); evidence.attachment = shot.name; }
@@ -316,7 +318,7 @@ export function runTools(s) {
         run.event("Картинка готова за " + made.seconds + " с: " + free + " · " + made.width + "×" + made.height + " · " + human(made.bytes) + tokens, "tool");
         if (s.usage) s.usage.tools++;
         return shrink({path: free, format: made.format, width: made.width, height: made.height, bytes: made.bytes, seconds: made.seconds,
-          next: "Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path."});
+          next: say("Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path.")});
       },
     },
     {
@@ -341,7 +343,7 @@ export function runTools(s) {
         catch (error) { if (error?.status === 507) return refuse(error.message + " Файл остаётся в черновике чата."); throw error; }
         s.attachments = [...others, {name, kind: "file", path: rel, ...stored}];
         note("Прикладываю к ответу файл «" + name + "»");
-        return "Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.";
+        return say("Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.");
       },
     },
     ...(site ? [{
@@ -368,12 +370,12 @@ export function runTools(s) {
         const list = [...new Set(files.map(f => cleanPath(f)))];
         s.transferProposal = {files: list, note: String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 500)};
         note(list.length ? "Предлагаю перенести в проект: " + list.slice(0, 5).join(", ") + (list.length > 5 ? " и ещё " + (list.length - 5) : "") : "Предлагаю перенести изменения черновика в проект");
-        return "Предложение переноса показано сотруднику вместе с ответом. Сам перенос выполнит сотрудник кнопкой — до этого проект не меняется. Закончи ответ и назови файлы, которые готовы.";
+        return say("Предложение переноса показано сотруднику вместе с ответом. Сам перенос выполнит сотрудник кнопкой — до этого проект не меняется. Закончи ответ и назови файлы, которые готовы.");
       },
     },
   ];
   // Whatever a tool answers goes to the engine without the keys of the run: a site may send back the request it got.
-  return tools.map(tool => ({...tool, call: async args => {
+  return tools.map(tool => ({...tool, description: say(tool.description), call: async args => {
     try {
       const result = await tool.call(args);
       return typeof result === "string" ? run.hide(result) : {...result, text: run.hide(result.text)};

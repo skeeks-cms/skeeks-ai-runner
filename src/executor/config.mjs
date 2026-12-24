@@ -290,6 +290,10 @@ export function normalize(raw, base = process.cwd()) {
       finishRetrySeconds: finishRetries(runs.finishRetrySeconds, problems),
       // A change of a site whose answer was lost is taken for «not made» only after this time (acts.mjs).
       settleSeconds: int(runs.settleSeconds, 65, 1, 600, "runs.settleSeconds", problems),
+      // The prompt by parts (prompt.mjs): a continued session of an engine gets only what changed; false — the full text every
+      // run, as before. The full text comes again at least every promptFullEvery runs of a session.
+      promptParts: runs.promptParts === undefined ? true : runs.promptParts === true,
+      promptFullEvery: int(runs.promptFullEvery, 8, 1, 100, "runs.promptFullEvery", problems),
     },
     engines: {},
     browser: {enabled: raw.browser?.enabled !== false, playwright: raw.browser?.playwright ? expand(raw.browser.playwright, base) : "playwright",
@@ -314,6 +318,7 @@ export function normalize(raw, base = process.cwd()) {
   if (!LOCAL_HOSTS.includes(config.listen.host) && !config.listen.allowFrom.length) {
     problems.push("listen.host " + config.listen.host + " не локальный: задайте listen.allowFrom — адреса CRM, которым разрешено обращаться к службе");
   }
+  if (runs.promptParts !== undefined && typeof runs.promptParts !== "boolean") problems.push("runs.promptParts — true или false (указания движку по частям)");
   if (config.runs.heartbeatSeconds * 2 > config.runs.contactTimeoutSeconds) {
     problems.push("runs.contactTimeoutSeconds должен быть не меньше двух runs.heartbeatSeconds");
   }

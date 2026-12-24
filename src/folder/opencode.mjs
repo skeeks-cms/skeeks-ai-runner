@@ -62,6 +62,8 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
         const id = event.sessionID ?? part.sessionID;
         if (typeof id === "string" && id && id !== session) { session = id; out.push({type: "session", id}); }
         if (event.type === "error") { out.push({type: "error", message: failureText(event.error ?? {})}); return out; }
+        // The session compacted its history (a «compaction» part, OpenCode 2.x): the executor tells the whole prompt next time.
+        if (part.type === "compaction" || event.type === "compaction" || event.type === "session.compacted") out.push({type: "compacted"});
         if (event.type === "text" && typeof part.text === "string" && part.text.trim()) {
           texts.set(part.id ?? texts.size, part.text);
           lastText = part.text;

@@ -6,6 +6,7 @@ import {Stop} from "./run.mjs";
 import {folderLoop} from "./folder.mjs";
 import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
 import {act, actsOver, settleOpen} from "./acts.mjs";
+import {audienceOf, wording} from "./audience.mjs";
 
 /**
  * The work of one run. Two ways to do it, chosen by the engine's setting `mode`:
@@ -513,6 +514,9 @@ export async function work(run, {engines, options, workspaces = null}) {
   s.model = typeof job.model === "string" ? job.model : null;
   s.effort = typeof job.effort === "string" ? job.effort : null;
   s.knowledge = job.knowledge ?? {};
+  // Who gives the order (agentStart.audience, audience.mjs): the words of the executor's own texts for the engine.
+  s.audience = audienceOf(job, run.log, run.id);
+  s.say = wording(s.audience);
   if (job.cancel) return run.finish({text: "Поручение остановлено.", canceled: true});
   const chat = await run.bridge("get", {});
   // The site bounds what is read of the CRM's content; the project is the chat's folder. An older service has one number for both.

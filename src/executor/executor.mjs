@@ -125,6 +125,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
 
   const options = {
     maxSteps: config.runs.maxSteps, stepTimeoutSeconds: config.runs.stepTimeoutSeconds, python: config.attachments.python,
+    promptParts: config.runs.promptParts, promptFullEvery: config.runs.promptFullEvery,
     // The browser's state is shared: the start's trial launch, a later one by the tool (tools.mjs browserReady).
     browser: config.browser.enabled ? browserState ?? {playwright: config.browser.playwright, channel: config.browser.channel, state: null} : null,
     // A look at public sites through the network mediator (web-view.mjs): one view at a time on the machine.
