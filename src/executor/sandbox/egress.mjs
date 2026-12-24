@@ -50,7 +50,13 @@ const HOP = new Set(["connection", "proxy-connection", "keep-alive", "proxy-auth
  * @param resolveHost optional DNS for tests: async host => [{address, family}]
  */
 export function createEgress({policy, log, run, resolveHost}) {
-  const stats = {allowed: 0, denied: 0, readBytesSent: 0, deniedHosts: []};
+  const stats = {allowed: 0, denied: 0, readBytesSent: 0, bytesReceived: 0, deniedHosts: []};
+  // A limit of what the caller may receive through this mediator (web-view.mjs: a page's volume, chunked answers included); none for engines.
+  const received = (chunk, stop) => {
+    stats.bytesReceived += chunk.length;
+    if (policy.receiveBytes && stats.bytesReceived > policy.receiveBytes) { if (!stats.overReceived) { stats.overReceived = true; log?.info("sandbox.net.denied", {run, host: "*", port: 0, why: "превышен объём"}); } stop(); return false; }
+    return true;
+  };
   const sockets = new Set();
   const privateAllowed = new Set(policy.allowPrivate ?? []);
   // Addresses that are never a destination though public (this machine's own: web-view.mjs); empty for the engines' launches.
@@ -103,7 +109,8 @@ export function createEgress({policy, log, run, resolveHost}) {
       const out = {};
       for (const [name, value] of Object.entries(answer.headers)) if (!HOP.has(name)) out[name] = value;
       res.writeHead(answer.statusCode, out);
-      answer.pipe(res);
+      if (policy.receiveBytes) answer.on("data", chunk => { if (received(chunk, () => { answer.destroy(); res.destroy(); })) res.write(chunk); }).on("end", () => res.end());
+      else answer.pipe(res);
     });
     upstream.on("timeout", () => upstream.destroy(Error("timeout")));
     upstream.on("error", () => { if (!res.headersSent) fail(502, "узел не отвечает"); else res.destroy(); });
@@ -154,7 +161,8 @@ export function createEgress({policy, log, run, resolveHost}) {
         client.on("data", forward);
         client.on("end", () => upstream.end());
       }
-      upstream.pipe(client);
+      if (policy.receiveBytes) upstream.on("data", chunk => { if (received(chunk, close)) client.write(chunk); });
+      else upstream.pipe(client);
     });
     client.on("close", close);
     upstream.on("close", close);

@@ -17,6 +17,8 @@ import {join} from "node:path";
 import {checkAddress, createWebView, normalizeWeb, siteOf, WEB_DEFAULTS} from "../src/executor/web-view.mjs";
 import {createEgress} from "../src/executor/sandbox/egress.mjs";
 
+/** The width of a JPEG picture (its SOF marker). */
+const jpegWidth = base64 => { const b = Buffer.from(base64, "base64"); for (let i = 2; i < b.length - 9;) { if (b[i] !== 0xff) return null; const m = b[i + 1], len = b.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xc3) return b.readUInt16BE(i + 7); i += 2 + len; } return null; };
 const flag = name => process.argv.find(a => a.startsWith("--" + name + "="))?.slice(name.length + 3);
 let checks = 0;
 const ok = (condition, label, detail = "") => { if (!condition) throw new Error("FAILED: " + label + (detail ? "\n" + detail : "")); checks++; console.log("ok " + checks + " — " + label); };
@@ -33,9 +35,10 @@ try {
     "web_view: other schemes, credentials in the address, unusual ports and too long addresses are refused");
   ok(!refused("labtile.ru") && checkAddress("labtile.ru", limits, {}).url.href === "https://labtile.ru/" && !refused("http://example.com/page?x=1#top"),
     "web_view: a bare name opens as https, an ordinary address with a short query passes");
-  ok(refused("https://evil.example/?d=" + "x".repeat(120), true) && !refused("https://evil.example/?d=" + "x".repeat(120), false) && !refused("https://shop.example/?page=2", true)
+  // Owner's decision 24.12.2026: an address in a run with the CRM is limited like any other (the risk is accepted); the setting can narrow it.
+  ok(!refused("https://evil.example/?d=" + "x".repeat(120), true) && !!checkAddress("https://evil.example/?d=" + "x".repeat(120), {...limits, crmQueryChars: 100}, {crm: true}).refused
     && !!checkAddress("https://a.example/?q=1", {...limits, crmQueryChars: 0}, {crm: true}).refused,
-    "web_view: with access to the CRM the query of an address is short (crmQueryChars, 0 — no query), so the CRM's data cannot leave in it");
+    "web_view: with access to the CRM an address is limited like any other by default; crmQueryChars narrows its query (0 — none) without a release");
   ok(siteOf("www.shop.example.co.uk") === "example.co.uk" && siteOf("api.shop.ru") === "shop.ru" && siteOf("shop.ru") === "shop.ru", "web_view: a script's POST is allowed only to the site of the page itself (the last labels of the name)");
   ok(WEB_DEFAULTS.perRun > 0 && normalizeWeb({timeoutSeconds: "x"}, (p => p)([])).timeoutSeconds === WEB_DEFAULTS.timeoutSeconds, "web_view: settings browser.web with their defaults");
 
@@ -65,11 +68,15 @@ try {
       const url = new URL(req.url, "http://x");
       let body = ""; for await (const c of req) body += c;
       if (req.method === "POST") { posts.push({path: url.pathname, bytes: body.length, host: req.headers.host}); res.writeHead(200, {"content-type": "application/json"}); return res.end('{"items":["из POST"]}'); }
-      const html = (inner, extra = "") => { res.writeHead(200, {"content-type": "text/html; charset=utf-8", ...extra}); res.end("<!doctype html><html lang=ru><head><title>Тест</title></head><body>" + inner + "</body></html>"); };
+      const html = (inner, extra = "") => { res.writeHead(200, {"content-type": "text/html; charset=utf-8", ...extra}); res.end("<!doctype html><html lang=ru><head><meta name=viewport content=\"width=device-width\"><title>Тест</title></head><body>" + inner + "</body></html>"); };
       switch (url.pathname) {
         case "/": return html("<header style='background:#123456;color:#fff;font-family:Georgia'><h1>Цветочный магазин</h1></header><main><h2>Букеты</h2><p>Свежие цветы каждый день.</p><a href='/about'>О нас</a></main>" +
           "<div id=far style='margin-top:1500px'>низ</div>");
         case "/to-inside": res.writeHead(302, {location: "http://127.0.0.1:" + secret.address().port + "/secret"}); return res.end();
+        case "/ua": return html("<h1>" + (/Mobile/.test(req.headers["user-agent"] ?? "") ? "MOBILE" : "DESKTOP") + "</h1>");
+        case "/cookie-small": return html("<main><h1>Контент</h1><p>Текст под плашкой.</p></main><div style='position:fixed;bottom:0;left:0;width:300px;height:40px;background:#000;color:#fff'>Мы используем файлы cookie</div>" +
+          "<nav style='position:fixed;top:0;left:0;right:0;height:50px'>Меню сайта: каталог, контакты</nav>");
+        case "/chunked": { res.writeHead(200, {"content-type": "text/html; charset=utf-8"}); res.write("<h1>Большая</h1><p>"); let n = 0; const t = setInterval(() => { if (n++ > 400 || res.destroyed) { clearInterval(t); return res.end(); } res.write("x".repeat(65536)); }, 2); return; }
         case "/to-rebound": res.writeHead(302, {location: "http://evil-rebind.test/"}); return res.end();
         case "/to-numeric": res.writeHead(302, {location: "http://2130706433:" + secret.address().port + "/secret"}); return res.end();
         case "/frame": return html("<p>Страница с фреймом</p><iframe src='http://127.0.0.1:" + secret.address().port + "/secret'></iframe><img src='http://169.254.169.254/x.png'>");
@@ -109,6 +116,10 @@ try {
     ok(home.base64 && home.evidence.title === "Тест" && home.evidence.status === 200 && /Свежие цветы/.test(home.evidence.text) && home.evidence.headings.includes("h1: Цветочный магазин")
       && home.evidence.colors.backgrounds.includes("rgb(18, 52, 86)") && /Georgia/.test(home.evidence.fonts.common.join(",")) && home.evidence.links.some(l => l.text === "О нас") && home.evidence.selectorFound === true
       && /данные чужого сайта/.test(home.evidence.note), "web_view: a page is looked at — title, status, text, headings, links, colors and fonts, a picture, scrolled to an element (" + firstMs + " ms)");
+    const phone = await look("/", {viewport: "phone"}), wide = await look("/", {full_page: true}), mobileUa = await look("/ua", {viewport: "phone"}), desktopUa = await look("/ua");
+    ok(home.evidence.width === 1440 && jpegWidth(home.base64) === 1440 && phone.evidence.width === 390 && jpegWidth(phone.base64) === 390 && jpegWidth(wide.base64) === 1440
+      && /MOBILE/.test(mobileUa.evidence.text) && /DESKTOP/.test(desktopUa.evidence.text),
+      "web_view: a phone is 390 px wide with a phone's browser name, a computer 1440 px — in the page and in the picture, the whole page too", JSON.stringify([home.evidence.width, jpegWidth(home.base64), phone.evidence.width, jpegWidth(phone.base64), jpegWidth(wide.base64)]));
     const inside = await look("/to-inside"), numeric = await look("/to-numeric"), framed = await look("/frame");
     ok(inside.evidence.error && /закрыт/.test(inside.evidence.error) && numeric.evidence.error && !events.some(e => e.startsWith("secret:")) && framed.base64 && /фреймом/.test(framed.evidence.text),
       "web_view: a redirect inside (also by a numeric address) and a frame or a picture from a private or link-local address are refused; the page itself is shown", JSON.stringify([inside.evidence, numeric.evidence]));
@@ -125,6 +136,8 @@ try {
     ok(/капча/.test(captcha.evidence.obstacle ?? ""), "web_view: a captcha is named as what stands in the way; nothing is solved or bypassed");
     const file = await look("/file.pdf");
     ok(!file.base64 && /не страница, а файл/.test(file.evidence.error ?? "") || /файл|скачива/.test(JSON.stringify(file.evidence)), "web_view: not a page (a file) — told, not downloaded", JSON.stringify(file.evidence));
+    const small = await look("/cookie-small");
+    ok(small.evidence.covered.includes("плашка о cookie") && /Меню сайта/.test(small.evidence.text) && /Текст под плашкой/.test(small.evidence.text), "web_view: a small cookie notice over the text is hidden too; a fixed menu stays");
     const cookie = await look("/cookie");
     ok(cookie.evidence.covered.includes("плашка о cookie") && /Контент/.test(cookie.evidence.text), "web_view: a consent banner over the page is hidden for the picture and said so; no button is pressed");
     // Service workers are refused by the context (serviceWorkers: "block"); on an http page of a stand a worker cannot register
@@ -133,12 +146,16 @@ try {
       const bad = await view.view({url: "https://bad.test:" + tls.address().port + "/", viewport: "phone"}, {run: 1});
       ok(/сертификат/.test(bad.evidence.error ?? ""), "web_view: a bad certificate is refused and said so", JSON.stringify(bad.evidence));
     } else console.log("SKIP — certificate: no openssl");
-    const dns = await look("/to-rebound");
-    ok(/закрыт/.test(dns.evidence?.error ?? "") && !dns.base64, "web_view: a name that resolves to a private address at the moment of the connection is refused (the mediator resolves and connects itself)", JSON.stringify(dns.evidence));
+    const dns = await look("/to-rebound"), direct = await view.view({url: "http://evil-rebind.test/", viewport: "desktop"}, {run: 1});
+    ok(/закрыт/.test(dns.evidence?.error ?? "") && !dns.base64 && /ведёт на частный или локальный адрес/.test(direct.evidence?.error ?? ""), "web_view: a name that resolves to a private address at the moment of the connection is refused (the mediator resolves and connects itself)", JSON.stringify(dns.evidence));
+    // Volume is counted by the mediator: an answer without content-length (chunked) is cut at the limit too.
+    const tight = createWebView({playwright, channel: flag("channel") ?? "", web: {...normalizeWeb({}, []), maxMb: 2, timeoutSeconds: 30}}, {network: {deny: [], allowPrivate, resolveHost: async host => [{address: names[host] ?? "10.9.9.9", family: 4}]}});
+    const chunked = await tight.view({url: "http://pub.test:" + P + "/chunked", viewport: "desktop"}, {run: 1});
+    ok(/превышен предел объёма/.test(chunked.evidence.volume ?? chunked.evidence.error ?? ""), "web_view: an answer without its length (chunked) is cut by the mediator at the volume limit", JSON.stringify({...chunked.evidence, text: undefined}).slice(0, 400));
     // The tool as the engine calls it (tools.mjs): the address in the run's progress, the picture attached on request, a limit per run.
     const {runTools} = await import("../src/executor/tools.mjs");
     const progress = [], state = {run: {targets: {}, target: null, auto: false, id: 9, hide: t => t, secrets: [], event: text => progress.push(text)}, labels: [], screenshots: new Map(), attachments: [],
-      knowledge: {}, workspace: null, siteDone: [], siteReverted: [], options: {browser: {state: {ok: true}}, webView: createWebView({playwright, web: {...normalizeWeb({}, []), perRun: 2}}, {network: {deny: [], allowPrivate, resolveHost: async host => [{address: names[host] ?? "10.9.9.9", family: 4}]}})}};
+      knowledge: {}, workspace: null, siteDone: [], siteReverted: [], options: {browser: {state: {ok: true}}, webView: createWebView({playwright, channel: flag("channel") ?? "", web: {...normalizeWeb({}, []), perRun: 2}}, {network: {deny: [], allowPrivate, resolveHost: async host => [{address: names[host] ?? "10.9.9.9", family: 4}]}})}};
     const tool = runTools(state).find(t => t.name === "web_view");
     const first = await tool.call({url: "http://pub.test:" + P + "/", viewport: "phone", attach: true});
     const local = await tool.call({url: "http://127.0.0.1/"});
