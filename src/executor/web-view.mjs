@@ -114,8 +114,10 @@ export function createWebView(config, {log, network = {}} = {}) {
     const proxy = await egress.listen({host: "127.0.0.1", port: 0});
     const {chromium} = createRequire(import.meta.url)(config.playwright || "playwright");
     let browser = null;
-    const stats = {requests: 0, bytes: 0, blocked: {}, posts: 0};
-    const block = why => { stats.blocked[why] = (stats.blocked[why] ?? 0) + 1; };
+    const stats = {requests: 0, bytes: 0, blocked: {}, posts: 0, blockedDocument: null};
+    const chain = new Set([url.hostname.toLowerCase().replace(/^\[|\]$/g, "")]);
+    let current = null, page = null;
+    const block = why => { stats.blocked[why] = (stats.blocked[why] ?? 0) + 1; try { if (current?.isNavigationRequest() && current.frame() === page?.mainFrame()) stats.blockedDocument ??= why; } catch {} };
     const deadline = setTimeout(() => browser?.close().catch(() => {}), web.timeoutSeconds * 1000 + 5000);
     try {
       browser = await chromium.launch({channel: config.channel || undefined, chromiumSandbox: true, timeout: 30000,
@@ -126,9 +128,10 @@ export function createWebView(config, {log, network = {}} = {}) {
           "--disable-dev-shm-usage", "--mute-audio", "--autoplay-policy=user-gesture-required"]});
       const context = await browser.newContext({...VIEWPORTS[viewport], ...(viewport === "phone" ? {userAgent: phoneAgent(browser.version())} : {}), locale: "ru-RU", javaScriptEnabled: true, serviceWorkers: "block", acceptDownloads: false,
         permissions: [], geolocation: undefined, bypassCSP: false, ignoreHTTPSErrors: false, offline: false});
-      let documentSite = null, page = null;
+      let documentSite = null;
       await context.route("**/*", async route => {
         const req = route.request();
+        current = req;
         let target;
         try { target = new URL(req.url()); } catch { block("адрес"); return route.abort("blockedbyclient"); }
         if (!PORTS[target.protocol]) { block("схема"); return route.abort("blockedbyclient"); }
@@ -148,6 +151,8 @@ export function createWebView(config, {log, network = {}} = {}) {
       });
       if (typeof context.routeWebSocket === "function") await context.routeWebSocket(/.*/, ws => { block("websocket"); ws.close().catch?.(() => {}); });
       page = await context.newPage();
+      // The main document's chain: the address asked for and every navigation of the main frame (redirects emit requests too).
+      page.on("request", request => { try { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) chain.add(new URL(request.url()).hostname.toLowerCase().replace(/^\[|\]$/g, "")); } catch {} });
       page.on("response", response => { const length = Number(response.headers()["content-length"]); if (Number.isFinite(length)) stats.bytes += length; });
       page.on("download", download => { block("скачивание"); download.cancel().catch(() => {}); });
       page.on("dialog", dialog => dialog.dismiss().catch(() => {}));
@@ -158,10 +163,10 @@ export function createWebView(config, {log, network = {}} = {}) {
         await page.waitForLoadState("load", {timeout: Math.min(15000, web.timeoutSeconds * 500)}).catch(() => {});
         await page.waitForLoadState("networkidle", {timeout: 3000}).catch(() => {});
       } catch (error) { failure = netError(error); }
-      if (failure && !response) return {evidence: {url: url.href, error: reasonOf(url, refusals, stats) ?? failure, blocked: stats.blocked, requests: stats.requests, seconds: secs(started)}};
+      if (failure && !response) return {evidence: {url: url.href, error: reasonOf(refusals, stats, chain) ?? failure, blocked: stats.blocked, requests: stats.requests, seconds: secs(started)}};
       const headers = response?.headers() ?? {};
       // The mediator refused the address (a redirect inside, a private or this machine's address): its own short answer.
-      if (headers["x-skeeks-ai-refused"]) return {evidence: {url: url.href, finalUrl: page.url(), status: response.status(), error: reasonOf(new URL(page.url()), refusals, stats) ?? "адрес закрыт для просмотра: " +
+      if (headers["x-skeeks-ai-refused"]) return {evidence: {url: url.href, finalUrl: page.url(), status: response.status(), error: reasonOf(refusals, stats, chain) ?? "адрес закрыт для просмотра: " +
         String(await response.text().catch(() => "")).replace(/^skeeks-ai: /, "").trim().slice(0, 200), seconds: secs(started)}};
       const type = String(headers["content-type"] ?? "").split(";")[0].trim();
       if (type && !/html|xml/i.test(type)) return {evidence: {url: url.href, finalUrl: page.url(), status: response.status(), contentType: type,
@@ -230,16 +235,16 @@ export function createWebView(config, {log, network = {}} = {}) {
 }
 
 /** The exact reason a page did not open when the mediator or a rule of the view refused it (not the browser's generic error). */
-function reasonOf(url, refusals, stats) {
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const own = refusals.find(r => String(r.host).toLowerCase() === host) ?? refusals[0];
+export function reasonOf(refusals, stats, chain) {
+  // Only the main document's own chain: the address asked for and its redirects; a refused picture, frame or a background
+  // request of the browser is not why the page did not open. «*» — the page's volume, cut by the mediator.
+  const own = refusals.find(r => chain.has(String(r.host).toLowerCase().replace(/^\[|\]$/g, ""))) ?? refusals.find(r => r.host === "*");
   if (own) {
     const why = /частный|локальный/.test(own.why) ? "имя «" + own.host + "» ведёт на частный или локальный адрес" : /этой машины/.test(own.why) ? "имя «" + own.host + "» ведёт на адрес машины исполнителя"
       : /порт/.test(own.why) ? "порт " + own.port + " закрыт для просмотра" : /объём/.test(own.why) ? "превышен предел объёма страницы" : own.why;
     return "адрес закрыт для просмотра: " + why;
   }
-  const rule = Object.keys(stats.blocked)[0];
-  return rule ? "запрос заблокирован правилами просмотра (" + rule + ")" : null;
+  return stats.blockedDocument ? "страница заблокирована правилами просмотра (" + stats.blockedDocument + ")" : null;
 }
 
 const secs = started => Math.round((Date.now() - started) / 100) / 10;
@@ -252,6 +257,7 @@ export function siteOf(host) {
 const shortName = href => { try { return new URL(href).hostname.replace(/[^a-z0-9.-]/gi, "").slice(0, 60); } catch { return "page"; } };
 function netError(error) {
   const text = String(error?.message ?? error);
+  if (/Download is starting|ERR_ABORTED|net::ERR_FILE/i.test(text)) return "это не страница, а файл: файлы с сайтов не скачиваются и не открываются";
   if (/ERR_CERT|SSL|certificate/i.test(text)) return "ошибка сертификата сайта (соединение небезопасно) — страница не открыта";
   if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|узел не найден/i.test(text)) return "сайт не найден (нет такого имени)";
   if (/ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|403|недоступен/i.test(text)) return "адрес закрыт для просмотра (частный, локальный или запрещённый)";

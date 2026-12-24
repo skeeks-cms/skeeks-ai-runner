@@ -49,7 +49,7 @@ node tests/image-scenarios.mjs        # 38 без изоляции; 39 на Linu
 node tests/site-scenarios.mjs         # 50, с --playwright 53: цели поручения, ключи, запись на сайт (подставной сайт tests/fake-site.mjs)
 node tests/approval-scenarios.mjs     # 50: режим «Подтверждать за меня» — запись внутри поручения, сбои, отдельная сессия без CRM
 node tests/revert-scenarios.mjs       # 60: возврат прежнего, сломанная страница, картинки (нужен Python с Pillow; общая заготовка — tests/approval-bench.mjs)
-node tests/web-scenarios.mjs          # 7 без браузера; с --playwright=<модуль> 22: просмотр сайтов через посредника
+node tests/web-scenarios.mjs          # 7 без браузера; с --playwright=<модуль> 23: просмотр сайтов через посредника
 node tests/backup-scenarios.mjs       # 28 (29 на Linux): резервные копии с подставной программой restic, права файлов секретов
 node tests/services-scenarios.mjs     # 42: несколько сервисов — одинаковые номера у боевого и стенда, изоляция по ключу
 node tests/install-scenarios.mjs      # 19: шаг службы ops/install.sh — перезапуск после git checkout (подставной systemctl; нужны bash и git)

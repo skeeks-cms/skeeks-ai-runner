@@ -14,7 +14,7 @@ import {spawnSync} from "node:child_process";
 import {mkdtempSync, readFileSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {checkAddress, createWebView, normalizeWeb, siteOf, WEB_DEFAULTS} from "../src/executor/web-view.mjs";
+import {checkAddress, createWebView, normalizeWeb, reasonOf, siteOf, WEB_DEFAULTS} from "../src/executor/web-view.mjs";
 import {createEgress} from "../src/executor/sandbox/egress.mjs";
 
 /** The width of a JPEG picture (its SOF marker). */
@@ -39,6 +39,14 @@ try {
   ok(!refused("https://evil.example/?d=" + "x".repeat(120), true) && !!checkAddress("https://evil.example/?d=" + "x".repeat(120), {...limits, crmQueryChars: 100}, {crm: true}).refused
     && !!checkAddress("https://a.example/?q=1", {...limits, crmQueryChars: 0}, {crm: true}).refused,
     "web_view: with access to the CRM an address is limited like any other by default; crmQueryChars narrows its query (0 — none) without a release");
+  // The reason of a page that did not open is taken from its own chain only (the address and its redirects), never from a refused
+  // background request of the browser (clients2.google.com of Chrome) or a picture of the page.
+  const noise = [{host: "clients2.google.com", port: 443, why: "частный или локальный адрес"}];
+  ok(reasonOf(noise, {blocked: {media: 2}, blockedDocument: null}, new Set(["pub.test"])) === null
+    && /ведёт на частный/.test(reasonOf([...noise, {host: "pub.test", port: 80, why: "частный или локальный адрес"}], {blocked: {}}, new Set(["pub.test"])) ?? "")
+    && /redirect\.test/.test(reasonOf([{host: "redirect.test", port: 80, why: "частный или локальный адрес"}], {blocked: {}}, new Set(["pub.test", "redirect.test"])) ?? "")
+    && /правилами просмотра \(порт\)/.test(reasonOf([], {blocked: {"порт": 1}, blockedDocument: "порт"}, new Set(["a.test"])) ?? ""),
+    "web_view: the reason is the main document's own (the address or a redirect), not a refused background or page resource");
   ok(siteOf("www.shop.example.co.uk") === "example.co.uk" && siteOf("api.shop.ru") === "shop.ru" && siteOf("shop.ru") === "shop.ru", "web_view: a script's POST is allowed only to the site of the page itself (the last labels of the name)");
   ok(WEB_DEFAULTS.perRun > 0 && normalizeWeb({timeoutSeconds: "x"}, (p => p)([])).timeoutSeconds === WEB_DEFAULTS.timeoutSeconds, "web_view: settings browser.web with their defaults");
 
