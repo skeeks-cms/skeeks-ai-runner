@@ -75,6 +75,8 @@ export function normalizeImages(raw, engines, expand, problems) {
     else settings.ownSandbox = own.ownSandbox;
   }
   return {
+    // The connection whose limit the generator spends (agentFinish.limits): only when the sign-in is that engine's own.
+    account: engine?.auth?.type === "subscription" && engine.auth.dir === authDir ? Object.keys(engines).find(key => engines[key] === engine) ?? null : null,
     provider, settings, engine: engine ? r.engine ?? Object.keys(engines).find(key => engines[key] === engine) : null,
     timeoutSeconds: int(r.timeoutSeconds, 300, 30, 1800, "images.timeoutSeconds", problems),
     memoryMb: int(r.memoryMb, 700, 128, 65536, "images.memoryMb", problems),
@@ -111,7 +113,7 @@ export async function createImages(cfg, {sandbox, log = null}) {
     },
     get waiting() { return waiting; },
     /**
-     * One picture: {prompt, references: [{name, content}], aspect, tmpRoot, projectId, runId, signal, onQueue}
+     * One picture: {prompt, references: [{name, content}], aspect, tmpRoot, projectId, runId, signal, onQueue, onLimits}
      * → {content, format, width, height, bytes, seconds, waited, usage, message}; throws ImageFailure with a text
      * for the employee, or the signal's reason when the run is stopped.
      */
@@ -143,7 +145,7 @@ export async function createImages(cfg, {sandbox, log = null}) {
     },
   };
 
-  async function launch({prompt, references = [], aspect, tmpRoot, projectId, runId, signal}, waited) {
+  async function launch({prompt, references = [], aspect, tmpRoot, projectId, runId, signal, onLimits}, waited) {
     const problem = images.unavailable();
     if (problem) throw new ImageFailure("Создание картинок недоступно: " + problem + ".", "unavailable");
     const dir = join(tmpRoot, "image-" + randomBytes(6).toString("hex"));
@@ -200,10 +202,14 @@ export async function createImages(cfg, {sandbox, log = null}) {
       const done = await run.done;
       await Promise.race([drained, new Promise(resolve => setTimeout(resolve, 2000))]);
       take(reader.end());
+      // The limits its session recorded, whatever the end was — a stop too; the home is removed right after.
+      const spent = await provider.limits?.(home).catch(error => { log?.warn("image.limits", {run: runId, error}); return null; }) ?? null;
+      if (spent?.limits.length) onLimits?.(spent.limits);
       if (signal?.aborted) throw signal.reason;
       const said = [...new Set([...errors, ...messages])].join(" ");
-      // What the provider said in its events may be quoted to the employee; its stderr only recognised, never quoted.
-      const refusal = provider.failure(masked(said)) ?? provider.failure(stderr, {quote: false});
+      // What the provider said is only recognised; its own words stay in the journal (`fail`).
+      const limitUntil = spent?.limitUntil ?? null;
+      const refusal = provider.failure(said, {limitUntil}) ?? provider.failure(stderr, {limitUntil});
       if (done.reason === "timeout") throw fail("Картинка не создана: " + provider.title + " не уложился в " + cfg.timeoutSeconds + " с.", "timeout");
       if (done.reason === "memory") throw fail("Картинка не создана: генерации не хватило памяти (" + cfg.memoryMb + " МБ).", "memory");
       if (done.reason !== "exit") throw fail("Картинка не создана: " + (done.error ?? "запуск не удался") , done.reason);

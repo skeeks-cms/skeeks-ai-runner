@@ -7,6 +7,7 @@ import {createMcpServer} from "./mcp.mjs";
 import {runTools} from "./tools.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
+import {keepLimits, troubleText} from "../folder/limits.mjs";
 import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
 import {documentsLine} from "./sandbox/tools.mjs";
@@ -254,7 +255,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
 
   async function turn(text, continuing) {
     const mcp = createMcpServer({tools, log: run.log, run: run.id, instructions: (s.say ?? (t => t))(mcpInstructions(run))});
-    let answer = null, last = null, held = null, failure = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token, ...run.secrets], launchStartedAt = Date.now();
+    let answer = null, last = null, held = null, failure = null, trouble = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token, ...run.secrets], launchStartedAt = Date.now();
     // What the program's output reported in this launch (compared with its journal afterwards).
     const launchSeen = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};
     // The session's totals when this launch started: the journal counts the launch's model calls after them.
@@ -340,6 +341,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           break;
         case "error":
           failure = String(event.message || "Движок сообщил об ошибке.").slice(0, 600);
+          trouble = event.kind ? {kind: event.kind, detail: event.detail, limit: event.limit ?? null} : null;
+          break;
+        case "limits":
+          keepLimits(s.limits ??= new Map(), event.windows);
           break;
       }
     };
@@ -409,6 +414,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         if (session && engine.journal) {
           try {
             const found = await engine.journal({home, session, since: sessionTotals, launchSince, startedAt: launchStartedAt, model: built.model ?? null});
+            if (found?.limits?.length) keepLimits(s.limits ??= new Map(), found.limits);
+            // A refusal names its time only in the program's local clock; the journal has the moment itself.
+            if (trouble?.limit && !trouble.limit.resetsAt && found?.limitUntil) { trouble.limit = {resetsAt: found.limitUntil}; failure = troubleText("limit", found.limitUntil); }
             let extra = found?.usage ?? null;
             if (extra?.launchTotals) {
               // The totals of this launch: only what the output did not show.
@@ -439,7 +447,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           // Why the program failed stays in the executor's journal: the tail of its output, secrets masked (mask.mjs).
           run.log.warn("engine.failed", {run: run.id, chat: run.chat, engine: engine.id, reason: done.reason, code: done.code, started: done.started,
             seconds: Math.round(done.seconds), memoryPeakMb: done.memoryPeakBytes ? Math.round(done.memoryPeakBytes / 1048576) : undefined,
-            error: failure ? masked(failure, secrets) : undefined, notes: notes.length ? notes.map(note => masked(note, secrets)) : undefined,
+            error: failure ? masked(trouble?.detail || failure, secrets) : undefined, trouble: trouble?.kind, notes: notes.length ? notes.map(note => masked(note, secrets)) : undefined,
             stderr: masked(tailOf(stderr, 1500), secrets) || undefined, stdout: masked(tailOf(stdout, 1500), secrets) || undefined});
         }
         if (signal.aborted) throw signal.reason;
@@ -460,7 +468,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         throw Object.assign(new Error("Работа движка «" + engine.id + "» остановлена через " + duration(result.seconds) + ": " + (result.error ?? "")), {engineFailure: true});
       }
       if (failure || result.code !== 0) {
-        throw Object.assign(new Error(failure || engine.failure(stderr, result.code) || crashText(engine.id, result)), {engineFailure: true});
+        throw Object.assign(new Error(failure || engine.failure(stderr, result.code) || crashText(engine.id, result)), {engineFailure: true, ...(failure && trouble ? {kind: trouble.kind, limitReached: trouble.limit} : {})});
       }
       const reply = (answer ?? last ?? "").trim();
       if (!reply) throw Object.assign(new Error("Движок «" + engine.id + "» закончил работу без ответа."), {engineFailure: true});

@@ -1,6 +1,7 @@
 import {spawnSync} from "node:child_process";
-import {brief, homeEnv, jsonLines, pathsOf} from "../folder/index.mjs";
-import {DISABLED_FEATURES} from "../folder/codex.mjs";
+import {homeEnv, jsonLines, pathsOf} from "../folder/index.mjs";
+import {DISABLED_FEATURES, freshLimits} from "../folder/codex.mjs";
+import {retryWhen, troubleOf} from "../folder/limits.mjs";
 import {ASPECTS} from "./index.mjs";
 
 /**
@@ -66,11 +67,14 @@ export function codexImages({bin = "codex", binArgs = [], authDir, network = {al
         }
       });
     },
-    failure(text, {quote = true} = {}) {
+    /** The subscription's limits after a generation: its CODEX_HOME holds this one session only. */
+    limits: home => freshLimits(home),
+    failure(text, {limitUntil = null} = {}) {
       const value = String(text ?? "");
-      if (/usage limit|rate.?limit|quota|429|too many requests|limit (has been )?reached/i.test(value)) {
-        return "исчерпан лимит подписки ChatGPT, через которую Codex создаёт картинки. Попробуйте позже." + (quote && value ? " Ответ Codex: " + brief(value, 200) : "");
-      }
+      const kind = /\bimage(?: generation)? limit\b/i.test(value) ? "limit" : troubleOf(value);
+      if (kind === "limit") return "лимит подключения, через которое создаются картинки, исчерпан. Попробуйте снова " + retryWhen(limitUntil) + ".";
+      if (kind === "balance") return "на подключении, через которое создаются картинки, закончились средства или оно не оплачено.";
+      if (kind === "rate" || kind === "busy") return "сервис создания картинок сейчас перегружен. Попробуйте через несколько минут.";
       if (/401|unauthorized|not logged in|login required|refresh token|sign in/i.test(value)) {
         return "Codex на машине исполнения не вошёл в аккаунт ChatGPT: нужен вход (codex login) в папке входа инструмента картинок.";
       }

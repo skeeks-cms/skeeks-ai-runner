@@ -5,6 +5,7 @@
  * cost in its session database (XDG_DATA_HOME/opencode/opencode.db) when the call ends, while the step's line with the
  * tokens reaches the output only after the step's tools. Words of the request: FAKE:longtool — the second call starts a
  * tool that never ends (a stop finds its tokens only in the database); otherwise one call and an answer.
+ * FAKE:spent — the free limit is spent: the program's `error` line with `retryAfterMs`, exit 1.
  * Needs node:sqlite (Node 22.13 or newer).
  */
 import {mkdirSync} from "node:fs";
@@ -24,6 +25,11 @@ db.exec("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS session_v2 (id te
   "CREATE TABLE IF NOT EXISTS session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, time_created integer NOT NULL, data text NOT NULL);" +
   "CREATE TABLE IF NOT EXISTS account (id text PRIMARY KEY, access_token text NOT NULL)");
 db.prepare("INSERT OR IGNORE INTO session_v2 VALUES (?, NULL)").run(session);
+if (/FAKE:spent/.test(prompt)) {
+  out({type: "error", sessionID: session, error: {type: "provider.free-limit", status: 429, retryAfterMs: 7200000,
+    message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."}});
+  process.exit(1);
+}
 let n = 0;
 const call = (input, read, output, cost) => {
   const tokens = {input, output, reasoning: 0, cache: {read, write: 0}};

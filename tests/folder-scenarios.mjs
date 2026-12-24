@@ -536,7 +536,7 @@ try {
     && committed(3050).includes("pics/room.png"), "image_generate: the picture is a file of the draft (named by its real format), committed with the run");
   ok(r50.finish.attachments?.some(a => a.name === "room.png" && a.kind === "file") && r50.events.some(e => /^tool: Картинка готова за \d+ с: pics\/room\.png · 1×9 · .*токены генератора: 1200 вх\. \(из кеша 200\) \/ 50 вых\./.test(e))
     && r50.events.includes("tool: Создаю картинку: Светлая_гостиная_FAKE:ok"), "image_generate: progress events with seconds, size and the generator's tokens; attach_to_answer sends it to the chat");
-  ok(/image_generate=ошибка:Картинка не создана: исчерпан лимит подписки ChatGPT.*Не ищи обходных путей/.test(r50.finish.text) && r50.events.some(e => /^tool: Картинка не создана за \d+ с: /.test(e)),
+  ok(/image_generate=ошибка:Картинка не создана: лимит подключения, через которое создаются картинки, исчерпан\. Попробуйте снова позже\..*Не ищи обходных путей/.test(r50.finish.text) && r50.events.some(e => /^tool: Картинка не создана за \d+ с: /.test(e)),
     "image_generate: a spent limit is a clear refusal with «no workarounds», and an event of the run");
   ok(/image_generate=ошибка:Образец «ref\.txt» — не картинка PNG, JPEG или WebP/.test(r50.finish.text) && /pics\/room-2\.png/.test(r50.finish.text) && existsSync(join(draft(3050), "pics", "room-2.png")),
     "image_generate: a reference that is not a picture is refused; an existing file is never overwritten");
@@ -742,6 +742,100 @@ try {
     const ocModels = await twoAtOnce("opencode-fake", 68, 69);
     ok(ocModels.join() === "fake-model-a,fake-model-b", "OpenCode: two runs at once keep each its own model in the usage (" + ocModels + ")");
   } else ok(true, "OpenCode stopped during a tool: node:sqlite is absent on this Node, not checked");
+
+  // --- limits of the subscriptions (src/folder/limits.mjs): what is known goes with the run's end, a spent limit is told in words ---
+  {
+    const {codexLimits, renewedAt, retryWhen, troubleOf, troubleText} = await import("../src/folder/limits.mjs");
+    const {createFolderEngine} = await import("../src/folder/index.mjs");
+    const now = Date.now() / 1000, NAMES = /codex|openai|chatgpt|claude|anthropic|kimi|moonshot|opencode|openrouter/i;
+    const brief = list => (list ?? []).map(w => [w.engine, w.window, w.usedPercent, w.resetsAt ? Math.round((w.resetsAt - now) / 3600) : null].join(":")).sort().join(" ");
+    const fresh = list => (list ?? []).every(w => Math.abs(w.at - Date.now() / 1000) < 120 && Number.isInteger(w.at));
+
+    const r200 = await go(200, "Работа FAKE:rate=two", {chat: 3200, engine: "codex-fake"});
+    ok(r200.status === "succeeded" && brief(r200.finish.limits) === ":10080:12:140 :300:41.5:1" && fresh(r200.finish.limits) && !("limitReached" in r200.finish) && !("engine" in r200.finish.limits[0]),
+      "limits: Codex's five-hour and weekly windows come with the end of the run, by their minutes, with the moment they were received");
+    const r201 = await go(201, "Работа FAKE:rate=week,other", {chat: 3201, engine: "codex-fake"});
+    ok(brief(r201.finish.limits) === ":10080:3:140", "limits: only a weekly window (it is the primary one then); a separate limit of one model does not replace it");
+    const r202 = await go(202, "Работа", {chat: 3202, engine: "codex-fake"}), r203 = await go(203, "Работа FAKE:rate=rubbish,null", {chat: 3203, engine: "codex-fake"});
+    ok(r202.status === "succeeded" && !("limits" in r202.finish) && r203.status === "succeeded" && !("limits" in r203.finish), "limits: an old journal without the field, null and rubbish instead of it — no field, the run is fine");
+    const r204 = await go(204, "Работа FAKE:rate=junk", {chat: 3204, engine: "codex-fake"});
+    ok(brief(r204.finish.limits) === ":10080:7:", "limits: a window with a percent that is no number is dropped, a time that is no number is «not known»");
+    const r205 = await go(205, "Дальше", {chat: 3200, engine: "codex-fake"});
+    ok(r205.status === "succeeded" && !("limits" in r205.finish), "limits: what an earlier run of the session received is not told again as this run's");
+
+    const stopped = record(206, "Долгая работа FAKE:longtool FAKE:rate=two", {chat: 3206, engine: "codex-fake"});
+    await deliver(stopped);
+    await waitFor(() => stopped.events.some(e => /sleep 3600/.test(e)), 15000, "codex-fake runs its long tool");
+    stopped.cancel = true;
+    await finished(stopped);
+    ok(stopped.status === "canceled" && brief(stopped.finish.limits) === ":10080:12:140 :300:41.5:1" && !("limitReached" in stopped.finish), "limits: a stopped run tells them too, and a stop is not a spent limit");
+
+    const r207 = await go(207, "Работа FAKE:spent FAKE:rate=two", {chat: 3207, engine: "codex-fake"});
+    const at207 = r207.finish.limitReached?.resetsAt;
+    ok(r207.status === "failed" && Math.abs(at207 - now - 3600) < 120 && brief(r207.finish.limits) === ":10080:12:140 :300:100:1" && !NAMES.test(r207.finish.text)
+      && r207.finish.text === "Лимит подключения этого движка исчерпан. Попробуйте снова " + retryWhen(at207) + ". Если ответ нужен сейчас, выберите другой движок в новом чате.",
+      "a spent limit: the end has limitReached with the time from the journal, the text names no supplier (" + r207.finish.text + ")");
+    ok(journal.some(l => l.includes('"engine.failed"') && l.includes('"run":207') && l.includes('"trouble":"limit"') && /"error":"You.{1,8}ve hit your usage limit/.test(l)), "a spent limit: the program's own words stay in the executor's journal");
+    const r208 = await go(208, "Работа FAKE:spent FAKE:rate=both", {chat: 3208, engine: "codex-fake", audience: "client"});
+    ok(Math.abs(r208.finish.limitReached?.resetsAt - now - 503600) < 120 && /^Помощник временно недоступен: его лимит на это время исчерпан\. Попробуйте снова после \d+ [а-я]+, \d\d:\d\d по московскому времени\.$/.test(r208.finish.text),
+      "a spent limit for a client: both periods are over — the later one is told, in a client's words (" + r208.finish.text + ")");
+    const r209 = await go(209, "Работа FAKE:spent FAKE:rate=unknown", {chat: 3209, engine: "codex-fake"}), r210 = await go(210, "Работа FAKE:spent", {chat: 3210, engine: "codex-fake"});
+    ok([r209, r210].every(r => r.status === "failed" && r.finish.limitReached && r.finish.limitReached.resetsAt === null && /Попробуйте снова позже\./.test(r.finish.text)) && !("limits" in r210.finish),
+      "a spent limit whose renewal is not known: resetsAt null and «позже», nothing guessed from the program's local clock");
+    if (SQLITE) {
+      const r211 = await go(211, "Работа FAKE:spent", {chat: 3211, engine: "opencode-fake"});
+      ok(r211.status === "failed" && Math.abs(r211.finish.limitReached?.resetsAt - Date.now() / 1000 - 7200) < 120 && /^Лимит подключения.* после .*по московскому времени/.test(r211.finish.text) && !NAMES.test(r211.finish.text)
+        && !("limits" in r211.finish), "OpenCode: a spent free limit with the time it named; it reports no remainder — no limits");
+    } else ok(true, "OpenCode's spent limit: node:sqlite is absent on this Node, not checked");
+
+    // The generator of pictures spends the limit of its connection, whichever engine asked for the picture.
+    const r212 = await go(212, '#mcp=image_generate:{"prompt":"Кот_FAKE:ok,FAKE:rate=two"}', {chat: 3212});
+    ok(r212.status === "succeeded" && brief(r212.finish.limits) === "codex-fake:10080:12:140 codex-fake:300:41.5:1" && fresh(r212.finish.limits), "limits: a picture drawn for another engine — the windows of the generator's connection, marked with its id");
+    const r213 = await go(213, '#mcp=image_generate:{"prompt":"Кот_FAKE:limit,FAKE:rate=two"}', {chat: 3213});
+    ok(r213.status === "succeeded" && brief(r213.finish.limits) === "codex-fake:10080:12:140 codex-fake:300:100:1" && !("limitReached" in r213.finish)
+      && /лимит подключения, через которое создаются картинки, исчерпан\. Попробуйте снова после /.test(r213.finish.text), "limits: a refused picture tells them too; the run itself has not reached a limit");
+
+    // What the programs write, told apart: a spent limit, money, an overload, a burst, the network — and something else.
+    const said = {
+      limit: ["You\u2019ve hit your usage limit. Upgrade to Pro or try again at 6:40 PM.", "You\u2019ve hit your usage limit for Some-Model. Switch to another model now, or try again later.", "You hit your spend cap set by the owner of your workspace.",
+        "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.", "You've hit your session limit \u00b7 resets 6:40pm (Europe/Moscow)", "You've hit your weekly limit", "Claude AI usage limit reached|1766600000",
+        "API Error: 429 You've reached your 5-hour usage limit. It will reset later.", "You've reached your weekly (7-day) usage limit.", "You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle.",
+        "Your organization's Extra Usage balance has run out", '{"response":{"body":"{\\"type\\":\\"FreeUsageLimitError\\"}"}}'],
+      balance: ["Quota exceeded. Check your plan and billing details.", "Credit balance is too low", "Your credit balance is insufficient", "insufficient_quota"],
+      busy: ["Selected model is at capacity. Please try a different model.", "We\u2019re currently experiencing high demand, which may cause temporary errors.", "API Error: 429 The engine is currently overloaded, please try again later", 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}',
+        "unexpected status 503 Service Unavailable"],
+      rate: ["exceeded retry limit, last status: 429 Too Many Requests", "rate limit exceeded: 30 requests per minute", "API Error: Server is temporarily limiting requests (not your usage limit)", "You've reached your concurrent request limit", "We're receiving too many requests at the moment"],
+      network: ["stream disconnected before completion: error sending request", "request timed out"],
+      null: ["agent thread limit reached", "Codex ran out of room in the model's context window.", "required MCP server skeeks failed: request timed out", "prompt is too long: 429000 tokens", "401 Unauthorized", ""],
+    };
+    const wrong = Object.entries(said).flatMap(([kind, texts]) => texts.filter(text => String(troubleOf(text)) !== kind).map(text => kind + " ← " + troubleOf(text) + ": " + text));
+    ok(!wrong.length, "troubles of the model are told apart by what the programs write (" + (wrong.join(" | ") || Object.values(said).flat().length + " текстов") + ")");
+    ok(["limit", "balance", "busy", "rate", "network"].every(kind => troubleText(kind, 1) && !NAMES.test(troubleText(kind, 1))), "no text about a trouble names a supplier or a program");
+    ok(retryWhen(Date.parse("2026-12-24T15:39:30Z") / 1000, Date.parse("2026-12-24T12:00:00Z")) === "после 18:40 по московскому времени"
+      && retryWhen(Date.parse("2026-12-24T21:05:00Z") / 1000, Date.parse("2026-12-24T20:00:00Z")) === "после 25 декабря, 00:05 по московскому времени" && retryWhen(null) === "позже" && retryWhen(1766000000) === "позже",
+      "the time to retry: Moscow time rounded up to a minute, the day when it is not today, «позже» when it is past or not known");
+    const w = (used_percent, window_minutes, resets_at = 1799000000) => ({used_percent, window_minutes, resets_at});
+    const one = (a, b) => codexLimits({primary: a, secondary: b}, 1798000000)?.windows.map(x => [x.window, x.usedPercent, x.resetsAt].join(":")).join(" ");
+    ok(one(w(104.2, 300), w(33.333, 10080, 1799000000000)) === "300:100:1799000000 10080:33.3:" && [w(-1, 300), w(NaN, 300), w(null, 300), w(5, 0), w(5, "300"), w(5, 30.5), w(5, null), [], "x"].every(bad => one(bad, null) === "")
+      && codexLimits([], 1798000000) === null && codexLimits({primary: w(5, 300)}, NaN).windows.length === 0 && renewedAt([{usedPercent: 99.9, resetsAt: now + 60}]) === null && renewedAt([{usedPercent: 100, resetsAt: now - 60}]) === null,
+      "windows: an overrun is 100, milliseconds are no time, rubbish is dropped window by window; a renewal is told only for a full window and only in the future");
+
+    // Claude Code: a sign-in by a subscription reports its windows; Kimi through the gateway only refuses, in its own words.
+    const soon = Math.floor(now) + 1800;
+    const claude = async lines => { const reader = (await createFolderEngine("claude", {})).reader({}); return lines.flatMap(line => reader.push(JSON.stringify(line))); };
+    const event = info => ({type: "rate_limit_event", rate_limit_info: info}), failed = (result, status) => ({type: "result", subtype: "success", is_error: true, result, ...(status ? {api_error_status: status} : {})});
+    const subscribed = await claude([event({status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.83, resetsAt: soon}), event({status: "allowed", rateLimitType: "seven_day_opus", utilization: 0.5, resetsAt: soon}), event({status: "allowed", rateLimitType: "seven_day", resetsAt: soon})]);
+    ok(subscribed.length === 1 && subscribed[0].windows.length === 1 && subscribed[0].windows[0].window === 300 && subscribed[0].windows[0].usedPercent === 83 && subscribed[0].windows[0].resetsAt === soon, "Claude Code: rate_limit_event of the subscription is a window; a limit of one model and an event without a share are not");
+    const refused = (await claude([event({status: "rejected", rateLimitType: "five_hour", resetsAt: soon}), failed("API Error: Request rejected (429)", 429)])).find(e => e.type === "error");
+    const kimi = (await claude([failed("API Error: 429 You've reached your 5-hour usage limit", 429)])).find(e => e.type === "error");
+    const heavy = (await claude([failed("API Error: 429 The engine is currently overloaded, please try again later", 429)])).find(e => e.type === "error");
+    ok(refused?.limit?.resetsAt === soon && kimi?.limit && kimi.limit.resetsAt === null && heavy?.kind === "busy" && !heavy.limit, "Claude Code: a refusal by the subscription has its time, Kimi's has none, an overload with the same 429 is not a limit");
+    const {opencodeError} = await import("../src/folder/opencode.mjs");
+    const kinds = [{type: "provider.go-limit", status: 429, message: "x"}, {type: "provider.rate-limit", status: 429, message: "x"}, {status: 429, message: "x"}, {type: "provider.quota", status: 402, message: "x"}, {type: "provider.internal", status: 503, message: "x"}, {type: "provider.transport", message: "Can't reach a.b"}, {type: "provider.auth", status: 401, message: "x"}, {type: "provider.invalid-request", status: 400, message: "плохой запрос"}].map(e => opencodeError(e));
+    ok(kinds.map(e => e.kind ?? "-").join() === "limit,rate,rate,balance,busy,network,-,-" && kinds.every(e => !!e.limit === (e.kind === "limit")) && /плохой запрос/.test(kinds[7].message), "OpenCode: the program's own error types; 429 without a type is a burst, not a spent limit");
+    const health = await (await fetch("http://127.0.0.1:" + PORT + "/health/ready")).text();
+    ok(!/usedPercent|resetsAt|limits|41\.5/.test(health), "/health/ready answers without a key: no limits of the connections there");
+  }
 
   // --- deadline, a silent engine, a refusal, no answer ---
   const r10 = await go(10, "#fwrite=d.txt:1 #sleep=30", {chat: 3010}, {timeLimitSeconds: 3});

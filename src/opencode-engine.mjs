@@ -1,3 +1,4 @@
+import {opencodeError} from "./folder/opencode.mjs";
 import {spawn} from "node:child_process";
 import {mkdir, writeFile, rm, mkdtemp} from "node:fs/promises";
 import {homedir} from "node:os";
@@ -105,7 +106,7 @@ export function read(events, chosen) {
   const usage = {input: 0, cached: 0, output: 0, model: chosen, costUsd: 0};
   for (const event of events) {
     const part = event.part || {};
-    if (event.type === "error") throw new Error(failure(event.error || {}));
+    if (event.type === "error") throw failure(event.error || {});
     if (event.type === "tool_use" || part.type === "tool") {
       throw new Error("Модель OpenCode попыталась вызвать собственный инструмент. Повторите поручение.");
     }
@@ -142,14 +143,9 @@ function step(text) {
   return {action: "answer", tool: "", arguments_json: "{}", answer: text};
 }
 
+/** The same words and the same spent limit as in the folder mode (src/folder/limits.mjs). */
 function failure(error) {
-  const status = Number(error.status) || 0;
-  if (error.type === "provider.free-limit" || status === 429) {
-    const hours = Math.ceil((Number(error.retryAfterMs) || 0) / 3600000);
-    return "Бесплатный лимит модели в OpenCode исчерпан" + (hours ? ", повторить можно примерно через " + hours + " ч" : "") +
-      ". Другой движок не подключается сам: выберите его в новом чате, если ответ нужен сейчас.";
-  }
-  if (status === 401 || status === 403) return "OpenCode отказал в доступе к модели (" + status + ").";
-  if (status >= 500 || status === 0) return "Модель OpenCode сейчас недоступна. Повторите позже.";
-  return "OpenCode завершил запрос с ошибкой (" + status + ").";
+  const known = opencodeError(error);
+  if (!known.kind && !Number(error.status)) return new Error("Модель сейчас недоступна. Повторите позже.");
+  return Object.assign(new Error(known.message), known.kind ? {engineFailure: true, kind: known.kind, limitReached: known.limit} : {});
 }

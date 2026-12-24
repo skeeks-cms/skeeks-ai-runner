@@ -10,6 +10,7 @@ import {human} from "./workspace/storage.mjs";
 import {ImageFailure} from "./images.mjs";
 import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
 import {brief} from "../folder/index.mjs";
+import {keepLimits} from "../folder/limits.mjs";
 import {preparePublish, previewSite, sending} from "./site.mjs";
 import {act} from "./acts.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
@@ -293,8 +294,12 @@ export function runTools(s) {
         const started = Date.now();
         let made;
         try {
-          made = await images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
-            onQueue: ahead => run.event("Жду очереди на создание картинки (впереди " + ahead + ")", "thinking")});
+          const drawn = images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
+            onQueue: ahead => run.event("Жду очереди на создание картинки (впереди " + ahead + ")", "thinking"),
+            // Limits of the generator's connection; one that is nobody's (a sign-in of its own) cannot be named to the service.
+            onLimits: windows => { const account = images.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); }});
+          s.drawing = drawn.catch(() => {});
+          made = await drawn;
         } catch (error) {
           if (!(error instanceof ImageFailure)) throw error;
           const seconds = error.seconds ?? Math.round((Date.now() - started) / 1000);

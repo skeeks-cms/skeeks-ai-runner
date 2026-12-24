@@ -10,6 +10,9 @@
  *   FAKE:refused       answers «REFUSED: …»            FAKE:sleep=N   waits N seconds first
  *   FAKE:memory        takes memory until stopped      FAKE:crash     exit 3 without output
  *
+ * FAKE:rate=<form> — the session journal keeps `rate_limits` in a form of a real Codex (see rateOf); in the folder mode
+ * FAKE:spent — the subscription's limit is spent: the journal gets it, the turn fails, exit 1.
+ *
  * Every launch first checks what the executor must give it: the sign-in file and config.toml with the image tool in its
  * own CODEX_HOME, nothing but the references in the folder, no variable of the executor's environment; a broken
  * promise is an error line and exit 2 (the scenario then sees «Codex завершился с ошибкой»). The picture's width is
@@ -35,6 +38,25 @@ function png(width, height) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
+/** `token_count.rate_limits` as the journals of 0.145–0.180 hold them; the account's texts and plan are left out. */
+const hour = Math.floor(Date.now() / 1000) + 3600, week = hour + 500000;
+function rateOf(form, spent = false) {
+  const w = (used_percent, window_minutes, resets_at) => ({used_percent, window_minutes, resets_at});
+  const limits = (primary, secondary = null, name = null) => ({limit_id: name ? "codex_other" : "codex", limit_name: name, primary, secondary, credits: null, plan_type: "plus", rate_limit_reached_type: null});
+  switch (form) {
+    case "two": return limits(w(spent ? 100 : 41.5, 300, hour), w(12, 10080, week));
+    case "both": return limits(w(100, 300, hour), w(100, 10080, week));
+    case "week": return limits(w(spent ? 100 : 3, 10080, week));
+    case "unknown": return limits(w(100, 300, null));
+    case "junk": return {limit_id: "codex", limit_name: null, primary: w("41", 300, hour), secondary: w(7, 10080, "soon")};
+    case "rubbish": return "none";
+    case "other": return limits(w(0, 10080, week), null, "Another model");
+    default: return null;
+  }
+}
+/** The forms of FAKE:rate=a,b one after another, a record each. */
+const forms = text => (/FAKE:rate=([\w,]+)/.exec(text)?.[1] ?? "").split(",").filter(Boolean);
+
 let prompt = "";
 for await (const part of process.stdin) prompt += part;
 const dir = args[args.indexOf("-C") + 1];
@@ -56,6 +78,11 @@ out({type: "thread.started", thread_id: "00000000-0000-4000-8000-000000000001"})
 if (broken.length) { out({type: "error", message: "fake codex: " + broken.join("; ")}); process.exit(2); }
 
 const usage = {input_tokens: 1200, cached_input_tokens: 200, output_tokens: 40, reasoning_output_tokens: 10};
+if (forms(prompt).length) {
+  mkdirSync(join(home, "sessions", "2026", "12", "24"), {recursive: true});
+  writeFileSync(join(home, "sessions", "2026", "12", "24", "rollout-2026-12-24T10-00-00-00000000-0000-4000-8000-000000000001.jsonl"), forms(prompt).map(form =>
+    JSON.stringify({timestamp: new Date().toISOString(), type: "event_msg", payload: {type: "token_count", info: null, rate_limits: rateOf(form, /FAKE:limit/.test(prompt))}}) + "\n").join(""));
+}
 const size = [refs.length + 1, /16:9/.test(prompt) ? 9 : 16];
 switch (mode[1]) {
   case "sleep": await sleep(Number(mode[2]) || 1); break;
@@ -107,7 +134,19 @@ async function folderEngine() {
     totals.input_tokens += input; totals.cached_input_tokens += cached; totals.output_tokens += output;
     write({type: "token_usage_record", payload: {thread_id: session, model: FAKE_MODEL, usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output}, thread_token_usage: {...totals}}});
   };
-  const counted = () => write({type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {...totals}, model_context_window: 258400}}});
+  const counted = () => {
+    const usage = {total_token_usage: {...totals}, model_context_window: 258400}, rates = forms(prompt);
+    if (!rates.length) return write({type: "event_msg", payload: {type: "token_count", info: usage}});
+    for (const form of rates) write({type: "event_msg", payload: {type: "token_count", info: usage, rate_limits: rateOf(form)}});
+  };
+  if (/FAKE:spent/.test(prompt)) {
+    // A refusal at the first call: no totals yet, the limits only (core/src/session/turn.rs: update_rate_limits).
+    for (const form of forms(prompt)) write({type: "event_msg", payload: {type: "token_count", info: null, rate_limits: rateOf(form, true)}});
+    const message = "You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 6:40 PM.";
+    out({type: "error", message});
+    out({type: "turn.failed", error: {message}});
+    process.exit(1);
+  }
   call(1000, 800, 20);
   out({type: "item.started", item: {id: "item_1", type: "command_execution", command: "echo один"}});
   out({type: "item.completed", item: {id: "item_1", type: "command_execution", command: "echo один", exit_code: 0}});

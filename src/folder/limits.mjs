@@ -1,0 +1,110 @@
+/**
+ * Limits of an engine's subscription (README, «Лимиты подключений»): how much of each period is spent, as the program itself
+ * recorded it, and a refusal because of a spent limit told apart from an overloaded model, too many requests at once and a
+ * broken connection. The programs' own words are only recognised here: people read the texts of `troubleText`, which name
+ * neither the supplier nor the program.
+ *
+ * A window: {window: minutes, usedPercent: 0–100, resetsAt: unix seconds or null, at: unix seconds when it was received}.
+ * What a program did not say is absent — nothing is guessed.
+ */
+const YEAR = 366 * 24 * 60;
+/** Unix seconds; milliseconds, text and other rubbish are not a time. */
+const unix = value => typeof value === "number" && Number.isFinite(value) && value > 1e9 && value < 1e11 ? Math.floor(value) : null;
+
+/** One window checked, or null. Above 100 is a real overrun of a limit (the programs do report it) and is told as 100. */
+export function limitWindow({window, usedPercent, resetsAt, at}) {
+  if (!Number.isInteger(window) || window < 1 || window > YEAR) return null;
+  if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent) || usedPercent < 0) return null;
+  const received = unix(at);
+  if (!received) return null;
+  return {window, usedPercent: Math.min(100, Math.round(usedPercent * 10) / 10), resetsAt: unix(resetsAt), at: received};
+}
+
+/**
+ * `rate_limits` of a Codex session journal (`token_count`, 0.145–0.180): primary and secondary, whose places say nothing —
+ * the weekly window is the primary one when there is no five-hour one — so a window is told by its minutes.
+ * `other` — a separate limit of one model (limit_name, limit_id of its own), not the subscription's.
+ */
+export function codexLimits(raw, at) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const windows = [raw.primary, raw.secondary].filter(w => w && typeof w === "object")
+    .map(w => limitWindow({window: w.window_minutes, usedPercent: w.used_percent, resetsAt: w.resets_at, at})).filter(Boolean);
+  return {windows, other: !!raw.limit_name || (typeof raw.limit_id === "string" && raw.limit_id !== "codex")};
+}
+
+/** When a spent limit is renewed: the latest of its full windows (all of them must be over), or null when it is not known. */
+export function renewedAt(windows, now = Date.now() / 1000) {
+  const full = (windows ?? []).filter(w => w.usedPercent >= 100);
+  if (!full.length || full.some(w => !w.resetsAt)) return null;
+  const at = Math.max(...full.map(w => w.resetsAt));
+  return at > now ? at : null;
+}
+
+/** The latest known windows: one per connection and period. `engine` is null for the run's own connection. */
+export function keepLimits(known, windows, engine = null) {
+  for (const w of windows ?? []) {
+    const key = (engine ?? "") + ":" + w.window, before = known.get(key);
+    if (!before || w.at >= before.at) known.set(key, engine ? {...w, engine} : w);
+  }
+  return known;
+}
+
+const LIMIT = [
+  // Codex («You’ve hit your usage limit…», «You hit your spend cap…»), Claude Code («You've hit your session limit»),
+  // Kimi («You've reached your weekly (7-day) usage limit», «… monthly usage limit for this billing cycle»).
+  /\b(?:hit|reached|exceeded) (?:your|the|its) (?:[\w'’()-]+ ){0,4}?(?:usage|session|weekly|daily|monthly|spend|spending|opus|sonnet)\b[^."\n]{0,30}?\b(?:limit|cap)\b/i,
+  /\bhit your limit\b/i, /\busage[ _]limit(?: has been| was)?[ _](?:reached|exceeded)/i,
+  /\bextra usage (?:balance|limit)\b/i, /\bout of (?:usage )?credits\b/i,
+  // OpenCode keeps the supplier's answer: FreeUsageLimitError, GoUsageLimitError, BudgetLimitError.
+  /\b(?:free|go)?usagelimiterror|\bbudgetlimiterror/i,
+];
+const BALANCE = /credit balance|insufficient[ _](?:funds|balance|quota)|exceeded your current quota|quota exceeded|billing details|with your chatgpt plan, upgrade/i;
+const BUSY = /overloaded|at capacity|capacity (?:is )?unavailable|high demand|high load|bad gateway|service unavailable|internal server error|(?:status|error|code)\W{0,4}5\d\d\b/i;
+const RATE = /\b429\b|too many (?:concurrent )?requests|rate[ _-]?limit|concurrent request|temporarily limiting requests/i;
+const NETWORK = /stream disconnected|request timed out|error sending request|connection error|stream idle timeout|fetch failed|network error|\bECONN(?:RESET|REFUSED|ABORTED)\b|\bETIMEDOUT\b/i;
+
+/**
+ * What stopped the model, by the program's words and the HTTP status it named: "limit" (the subscription's period is spent),
+ * "balance", "busy" (the supplier is overloaded), "rate" (too many requests at once), "network", or null — something else.
+ * The words come first: suppliers answer 429 to a spent limit, to an overload and to a burst alike.
+ */
+export function troubleOf(text, status = 0) {
+  // Claude Code: «Server is temporarily limiting requests (not your usage limit)».
+  const said = String(text ?? "").replace(/\(not your usage limit\)/gi, "");
+  if (LIMIT.some(pattern => pattern.test(said))) return "limit";
+  if (status === 402 || BALANCE.test(said)) return "balance";
+  if (status >= 500 || BUSY.test(said)) return "busy";
+  if (status === 429 || RATE.test(said)) return "rate";
+  if (NETWORK.test(said) && !/\bmcp\b/i.test(said)) return "network";
+  return null;
+}
+
+/** «после 18:40», «после 25 декабря, 03:10» — Moscow time, rounded up to a minute; without a known time — «позже». */
+export function retryWhen(resetsAt, now = Date.now()) {
+  if (!resetsAt || resetsAt * 1000 <= now) return "позже";
+  const at = new Date(Math.ceil(resetsAt / 60) * 60000), zone = {timeZone: "Europe/Moscow"};
+  const day = date => new Intl.DateTimeFormat("ru-RU", {...zone, day: "numeric", month: "long"}).format(date);
+  const time = new Intl.DateTimeFormat("ru-RU", {...zone, hour: "2-digit", minute: "2-digit"}).format(at);
+  return "после " + (day(at) === day(new Date(now)) ? "" : day(at) + ", ") + time + " по московскому времени";
+}
+
+/** The text for a person: written for an employee, a client reads it in the words of audience.mjs. */
+export function troubleText(kind, resetsAt = null) {
+  switch (kind) {
+    case "limit": return "Лимит подключения этого движка исчерпан. Попробуйте снова " + retryWhen(resetsAt) + ". Если ответ нужен сейчас, выберите другой движок в новом чате.";
+    case "balance": return "На подключении этого движка закончились средства или оно не оплачено. Сообщите администратору.";
+    case "busy": return "Модель сейчас перегружена или недоступна. Повторите поручение через несколько минут.";
+    case "rate": return "Модель получила слишком много запросов сразу. Повторите поручение " + (resetsAt ? retryWhen(resetsAt) : "через несколько минут") + ".";
+    case "network": return "Связь с моделью прервалась. Повторите поручение.";
+    default: return null;
+  }
+}
+
+/**
+ * The error event of an adapter for a recognised trouble, or null. `limit` is there only for a spent limit; its time may still
+ * come from the program's journal (folder.mjs). `detail` is the program's own text, for the executor's journal only.
+ */
+export function troubleEvent(kind, detail, resetsAt = null) {
+  if (!kind) return null;
+  return {type: "error", kind, message: troubleText(kind, resetsAt), detail: String(detail ?? "").slice(0, 600), ...(kind === "limit" ? {limit: {resetsAt}} : {})};
+}

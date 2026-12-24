@@ -77,6 +77,7 @@ try {
     && borrowed.settings.network.allow[0] === "chatgpt.com" && borrowed.timeoutSeconds === 300 && borrowed.memoryMb === 700 && borrowed.queue === 3,
     "settings: without a section the generator takes the program, sign-in and hosts of the Codex engine with a subscription");
   ok(norm(undefined, {opencode: engines.opencode}).value === null && norm({enabled: false}).value === null, "settings: off without a Codex engine and with enabled: false");
+  ok(borrowed.account === "codex" && norm({codex: {auth: {dir: "/srv/login"}}}).value.account === null, "settings: the connection whose limit is spent is the engine's; a sign-in of its own is nobody's");
   const strict = norm({enabled: true}, {opencode: engines.opencode});
   ok(strict.value === null && /images: нет входа для codex/.test(strict.problems[0]), "settings: enabled without a sign-in is a settings error naming what to set");
   const own = norm({codex: {bin: "/opt/codex", auth: {dir: "/srv/login"}, network: {allow: ["*.chatgpt.com"]}}, timeoutSeconds: 240, memoryMb: 900, queue: 1});
@@ -121,7 +122,7 @@ try {
   const cases = [
     ["FAKE:nofile", "no-file", /закончил работу, но файла картинки нет \(ответ: Готово\.\)/],
     ["FAKE:notimage", "no-file", /файла картинки нет/],
-    ["FAKE:limit", "refused", /исчерпан лимит подписки ChatGPT.*Ответ Codex: You've hit your usage limit\. Upgrade to Plus or try again later\.$/],
+    ["FAKE:limit", "refused", /: лимит подключения, через которое создаются картинки, исчерпан\. Попробуйте снова позже\.$/],
     ["FAKE:login", "refused", /не вошёл в аккаунт ChatGPT/],
     ["FAKE:refused", "refused", /отказал — the request breaks the content policy/],
     ["FAKE:crash", "error", /завершился с ошибкой \(код 3\)/],
@@ -132,6 +133,18 @@ try {
   }
   const limitLine = journal.filter(e => e.event === "image.failed").find(e => /usage limit/.test(e.output));
   ok(limitLine && /\[скрыто\]/.test(limitLine.output) && !/c2lnbmF0dXJl/.test(limitLine.output), "journal: the tail of the provider's output is written with tokens masked");
+  // The limits of the generator's connection: whatever the end was, before its folder is removed.
+  const spent = [];
+  await images.generate(job("FAKE:ok FAKE:rate=two", {onLimits: windows => spent.push(windows)}));
+  await images.generate(job("FAKE:ok", {onLimits: windows => spent.push(windows)}));
+  const full = await failure(images.generate(job("FAKE:limit FAKE:rate=two", {onLimits: windows => spent.push(windows)})));
+  const halt = new AbortController();
+  const halted = failure(images.generate(job("FAKE:sleep=20 FAKE:rate=week", {signal: halt.signal, onLimits: windows => spent.push(windows)})));
+  await sleep(1500);
+  halt.abort(new Error("stop"));
+  await halted;
+  ok(spent.map(list => list.map(w => w.window + ":" + w.usedPercent).join()).join(" ") === "300:41.5,10080:12 300:100,10080:12 10080:3" && /исчерпан\. Попробуйте снова после .* по московскому времени\.$/.test(full.message),
+    "limits: told after a picture, a refusal (with the time) and a stop; a session without them tells nothing");
   ok(readdirSync(tmpRoot).length === 0, "refusals leave no temporary folders");
   const quick = await createImages(cfg({timeoutSeconds: 2}), {sandbox, log});
   const late = await failure(quick.generate(job("FAKE:sleep=30")));

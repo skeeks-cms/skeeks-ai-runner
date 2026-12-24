@@ -659,7 +659,11 @@ async function steps(s, run, job, options, folder) {
     } else if (reason === "step-timeout") {
       text = "Движок не ответил за " + (s.idleSeconds ?? options.stepTimeoutSeconds) + " с, поручение остановлено." + doneSummary(s); result = {failed: true};
     } else if (reason) throw error; // fenced or lost: the service closes or redelivers the run, nothing more is written here
-    else if (error?.engineFailure === true) { text = error.message; result = {failed: true}; }
+    else if (error?.engineFailure === true) {
+      // A recognised trouble of the model is the executor's own text: told in the audience's words. The rest may quote the program.
+      text = error.kind ? s.say(error.message) : error.message;
+      result = {failed: true, ...(error.limitReached ? {limitReached: error.limitReached} : {})};
+    }
     else { run.log.warn("run.error", {run: run.id, error}); text = "Не удалось выполнить поручение: " + String(error?.message || "ошибка исполнителя").slice(0, 300); result = {failed: true}; }
   }
   // Calls whose cost never came (a launch stopped before its result) leave the run's cost unknown.
@@ -694,7 +698,9 @@ async function steps(s, run, job, options, folder) {
     }
     attachments.push(...s.attachments.map(({path, forSite, ...item}) => item));
   }
+  // A generation stopped with the run still tells its limits: its launch ends right after the stop.
+  if (s.drawing) await Promise.race([s.drawing, new Promise(resolve => setTimeout(resolve, 3000))]);
   const ok = !(result.canceled || result.failed);
-  return run.finish({...result, text, pending: ok ? s.pending : null, record: s.record,
+  return run.finish({...result, ...(s.limits?.size ? {limits: [...s.limits.values()]} : {}), text, pending: ok ? s.pending : null, record: s.record,
     usage: s.usage ?? null, screenshots, attachments, transferProposal: ok ? s.transferProposal : null});
 }

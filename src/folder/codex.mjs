@@ -3,6 +3,7 @@ import {readdir} from "node:fs/promises";
 import {createInterface} from "node:readline";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
+import {codexLimits, keepLimits, renewedAt, troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * Codex CLI in the folder mode: `codex exec --json` in the chat's draft, sessions and settings in the chat's
@@ -81,9 +82,9 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
               output: Number(u.output_tokens) || 0, model: model ?? undefined, last: true}];
           }
           case "turn.failed":
-            return [{type: "error", message: refusal(event.error?.message)}];
+            return [refusal(event.error?.message)];
           case "error":
-            return [{type: "error", message: refusal(event.message)}];
+            return [refusal(event.message)];
           default:
             return [];
         }
@@ -102,12 +103,17 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
      *    started): `turn.completed` gives the totals of a whole turn — one or many calls (one per round of tools) — so the
      *    output alone counts a turn as one call. A call is a growth of the thread's input totals (both records of one call
      *    carry the same totals).
+     *  - the subscription's limits (`limits`: the windows of `token_count.rate_limits` this launch received, limits.mjs). Codex
+     *    records them with every answer and with a refusal because of a spent limit too, before it ends (0.169,
+     *    core/src/session/turn.rs). `limitUntil` — when the limit of the last record is renewed, if that one is spent.
      */
     async journal({home, session, since, launchSince = since, model: asked = null, startedAt = 0}) {
       const file = await findRollout(join(home, "sessions"), session);
       if (!file) return null;
       let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
       let launchCalls = 0, launchPrevious = launchSince?.input ?? 0, compacted = 0;
+      const limits = new Map();
+      let latest = null;
       const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
       for await (const line of lines) {
         if (!/"(token_usage_record|token_count|turn_context|compacted)"/.test(line)) continue;
@@ -127,6 +133,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         } else if (event.type === "turn_context") {
           if (typeof payload.model === "string" && payload.model) model = payload.model;
         } else if (payload.type === "token_count") {
+          if (!startedAt || Date.parse(event.timestamp) >= startedAt - 1000) latest = takeLimits(event, limits) ?? latest;
           t = payload.info?.total_token_usage;
           const one = payload.info?.last_token_usage;
           if (Number(one?.input_tokens) > 0) context = {input: Number(one.input_tokens), cached: Number(one.cached_input_tokens) || 0};
@@ -140,7 +147,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: asked ?? model ?? undefined};
-      return {usage, compacted, calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
+      return {usage, compacted, limits: [...limits.values()], limitUntil: renewedAt(latest), calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";
@@ -151,17 +158,40 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
 
 function refusal(message) {
   const text = String(message ?? "");
-  if (/usage limit|rate limit|quota|429/i.test(text)) return "Codex: лимит аккаунта или частоты запросов исчерпан. " + brief(text, 200);
-  if (/401|unauthorized|not logged in|login/i.test(text)) return "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200);
-  return "Codex завершил работу с ошибкой: " + brief(text, 300);
+  const trouble = troubleEvent(troubleOf(text), text);
+  if (trouble) return trouble;
+  if (/401|unauthorized|not logged in|login/i.test(text)) return {type: "error", message: "Codex не вошёл в аккаунт на машине исполнения. " + brief(text, 200)};
+  return {type: "error", message: "Codex завершил работу с ошибкой: " + brief(text, 300)};
 }
 
-/** The session journal of one Codex session: sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl. */
+/** Limits recorded by the only session of a CODEX_HOME (a generation of a picture): {limits, limitUntil} or null. */
+export async function freshLimits(home) {
+  const file = await findRollout(join(home, "sessions"), null);
+  if (!file) return null;
+  const limits = new Map();
+  let latest = null;
+  for await (const line of createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity})) {
+    if (!line.includes('"token_count"')) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.payload?.type === "token_count") latest = takeLimits(event, limits) ?? latest;
+  }
+  return {limits: [...limits.values()], limitUntil: renewedAt(latest)};
+}
+
+/** Adds the subscription's windows of one `token_count` record to `limits`; returns the record's own windows (null — it has none). */
+function takeLimits(event, limits) {
+  const found = codexLimits(event.payload.rate_limits, Date.parse(event.timestamp) / 1000);
+  if (found && !found.other) keepLimits(limits, found.windows);
+  return found?.windows ?? null;
+}
+
+/** The session journal of one Codex session (null — any): sessions/<year>/<month>/<day>/rollout-<time>-<session>.jsonl. */
 async function findRollout(dir, session, depth = 0) {
   let entries;
   try { entries = await readdir(dir, {withFileTypes: true}); } catch { return null; }
   for (const entry of entries.sort((a, b) => b.name.localeCompare(a.name))) {
-    if (entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith("-" + session + ".jsonl")) return join(dir, entry.name);
+    if (entry.isFile() && entry.name.startsWith("rollout-") && (session ? entry.name.endsWith("-" + session + ".jsonl") : entry.name.endsWith(".jsonl"))) return join(dir, entry.name);
     if (entry.isDirectory() && depth < 3) { const found = await findRollout(join(dir, entry.name), session, depth + 1); if (found) return found; }
   }
   return null;

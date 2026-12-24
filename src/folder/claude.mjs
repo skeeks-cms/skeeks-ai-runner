@@ -1,4 +1,5 @@
 import {brief, homeEnv, jsonLines} from "./index.mjs";
+import {limitWindow, troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * Claude Code CLI (the program of the Claude Agent SDK) in the folder mode: `claude -p --output-format stream-json`
@@ -12,6 +13,8 @@ import {brief, homeEnv, jsonLines} from "./index.mjs";
  * auth: {type: "subscription", dir} — .credentials.json of the sign-in is copied into the chat's engine folder;
  *       {type: "gateway", provider} — ANTHROPIC_BASE_URL is the gateway, the token is the launch token.
  */
+/** Periods of a subscription in `rate_limit_event` (minutes); limits of single models and extra usage are not the subscription's. */
+const PERIODS = {five_hour: 300, seven_day: 10080};
 const TOOLS = ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "NotebookEdit", "TodoWrite"];
 
 export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defaultModel = null, env: extra = {}} = {}) {
@@ -65,7 +68,16 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         return [{type: "usage", ...delta, calls: before ? 0 : 1, model: typeof message.model === "string" && message.model ? message.model : undefined, partial: true,
           context: {input: call.input, cached: call.cached}}];
       };
+      let rejected = null;
       return jsonLines(event => {
+        // The subscription's limits as Claude Code reads them from its supplier's headers (`rate_limit_event`): only a sign-in by
+        // a subscription has them, never a key or another provider through the gateway (Kimi). `utilization` is a share of 1.
+        if (event.type === "rate_limit_event") {
+          const info = event.rate_limit_info ?? {};
+          rejected = info.status === "rejected" ? {resetsAt: Number.isInteger(info.resetsAt) && info.resetsAt > Date.now() / 1000 ? info.resetsAt : null} : null;
+          const window = limitWindow({window: PERIODS[info.rateLimitType], usedPercent: typeof info.utilization === "number" ? info.utilization * 100 : null, resetsAt: info.resetsAt, at: Date.now() / 1000});
+          return window ? [{type: "limits", windows: [window]}] : [];
+        }
         if (event.type === "system" && event.subtype === "init" && typeof event.session_id === "string") return [{type: "session", id: event.session_id}];
         // Claude Code compacted the conversation (stream-json «system/compact_boundary»): the next run gets the whole prompt.
         if (event.type === "system" && event.subtype === "compact_boundary") return [{type: "compacted"}];
@@ -93,7 +105,7 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
             contextWindow: window || undefined,
             // The CLI reports the cost of the whole session, earlier runs of a resumed session included.
             sessionCostUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined});
-          if (event.subtype !== "success" || event.is_error) out.push({type: "error", message: refusal(JSON.stringify([event.subtype, event.errors, event.result]))});
+          if (event.subtype !== "success" || event.is_error) out.push(refusal(JSON.stringify([event.subtype, event.errors, event.result]), Number(event.api_error_status) || 0, rejected));
           else if (typeof event.result === "string") out.push({type: "result", text: event.result, last: true});
           return out;
         }
@@ -121,9 +133,13 @@ function toolLabel(name, input) {
   }
 }
 
-function refusal(reason) {
-  if (/quota|balance|credit|лимит|баланс|insufficient funds|402|usage limit/i.test(reason)) return "Поставщик сообщил об ограничении тарифа или баланса.";
-  if (/rate.limit|429|overloaded/i.test(reason)) return "Поставщик ограничил частоту запросов.";
+/** `status` — api_error_status of the result; `rejected` — the subscription's limit refused the last request (rate_limit_event). */
+function refusal(reason, status, rejected) {
+  const found = troubleOf(reason, status), kind = rejected && found === "rate" ? "limit" : found;
+  return troubleEvent(kind, reason, kind === "limit" ? rejected?.resetsAt ?? null : null) ?? {type: "error", message: otherError(reason)};
+}
+
+function otherError(reason) {
   if (/context.length|prompt is too long/i.test(reason)) return "Превышен размер контекста модели.";
   if (/401|authentication|api key|login/i.test(reason)) return "Claude не вошёл в аккаунт или ключ не принят поставщиком.";
   if (/max_turns/i.test(reason)) return "Claude остановился на пределе числа ходов.";

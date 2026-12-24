@@ -21,7 +21,8 @@ import path from "node:path";
  *   reader({model})      → {push(line) → events, end() → events}: the program's output as common events
  *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
  *                        | {type: "usage", input, cached, output, model?, costUsd?} | {type: "result", text}
- *                        | {type: "error", message}
+ *                        | {type: "error", message, kind?, detail?, limit?: {resetsAt}} (limits.mjs: troubleEvent)
+ *                        | {type: "limits", windows}: the subscription's limits (limits.mjs), when the output has them
  *                        `last: true` on an event — the program has nothing more to say and only has to end: one that does not within
  *                        runs.engineEndSeconds is ended by the executor, its answer stands
  *   failure(stderr, code) → a text for the employee or null

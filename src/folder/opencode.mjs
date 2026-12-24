@@ -1,6 +1,7 @@
 import {existsSync} from "node:fs";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
+import {troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * OpenCode CLI in the folder mode: `opencode run --format json` in the chat's draft with its own tools allowed
@@ -61,7 +62,7 @@ export function opencodeFolder({bin = "opencode", binArgs = [], defaultModel = "
         const part = event.part ?? {};
         const id = event.sessionID ?? part.sessionID;
         if (typeof id === "string" && id && id !== session) { session = id; out.push({type: "session", id}); }
-        if (event.type === "error") { out.push({type: "error", message: failureText(event.error ?? {})}); return out; }
+        if (event.type === "error") { out.push(opencodeError(event.error ?? {})); return out; }
         // The session compacted its history (a «compaction» part, OpenCode 2.x): the executor tells the whole prompt next time.
         if (part.type === "compaction" || event.type === "compaction" || event.type === "session.compacted") out.push({type: "compacted"});
         if (event.type === "text" && typeof part.text === "string" && part.text.trim()) {
@@ -132,15 +133,21 @@ function toolLabel(tool, input) {
   return "Использую инструмент " + brief(tool, 60);
 }
 
-function failureText(error) {
-  const status = Number(error.status ?? error.data?.statusCode) || 0;
-  const text = JSON.stringify(error);
-  if (error.type === "provider.free-limit" || status === 429 || /free.limit|rate.limit/i.test(text)) {
-    const hours = Math.ceil((Number(error.retryAfterMs) || 0) / 3600000);
-    return "Бесплатный лимит модели в OpenCode исчерпан" + (hours ? ", повторить можно примерно через " + hours + " ч" : "") +
-      ". Другой движок не подключается сам: выберите его в новом чате, если ответ нужен сейчас.";
-  }
-  if (status === 401 || status === 403) return "OpenCode отказал в доступе к модели (" + status + ").";
-  if (status >= 500) return "Модель OpenCode сейчас недоступна. Повторите позже.";
-  return "OpenCode завершил запрос с ошибкой" + (status ? " (" + status + ")" : "") + ": " + brief(error.message ?? error.data?.message ?? error.name ?? "", 200);
+/** What OpenCode 2 itself calls the error (`error.type`, seen in the program of 2026-12); the rest is told by the text and the status. */
+const TROUBLES = {
+  "provider.free-limit": "limit", "provider.go-limit": "limit", "provider.budget-limit": "limit", "provider.model-budget-limit": "limit",
+  "provider.chatgpt-limit": "limit", "provider.chatgpt-workspace-limit": "limit",
+  "provider.quota": "balance", "provider.rate-limit": "rate", "provider.internal": "busy", "provider.transport": "network", "provider.timeout": "network",
+};
+
+/** The error event of OpenCode's `error` line. The time to retry is `retryAfterMs`; OpenCode has it only when the supplier named it. */
+export function opencodeError(error) {
+  const status = Number(error.status ?? error.data?.statusCode) || 0, text = JSON.stringify(error);
+  const wait = Number(error.retryAfterMs), resetsAt = wait > 0 && wait < 366 * 86400000 ? Math.ceil((Date.now() + wait) / 1000) : null;
+  // The words of the supplier's answer first: 429 is a burst for one supplier and a spent limit for another.
+  const said = troubleOf(text), kind = said === "limit" ? said : TROUBLES[error.type] ?? (status === 401 || status === 403 ? null : troubleOf(text, status));
+  const trouble = troubleEvent(kind, text, resetsAt);
+  if (trouble) return trouble;
+  if (status === 401 || status === 403) return {type: "error", message: "OpenCode отказал в доступе к модели (" + status + ")."};
+  return {type: "error", message: "OpenCode завершил запрос с ошибкой" + (status ? " (" + status + ")" : "") + ": " + brief(error.message ?? error.data?.message ?? error.name ?? "", 200)};
 }
