@@ -223,7 +223,10 @@ if (LINUX) {
     const host = name => spawnSync("python3", ["-c", "import " + name], {stdio: "ignore"}).status === 0;
     const hostMagick = spawnSync("sh", ["-c", "command -v magick || command -v convert"], {stdio: "ignore"}).status === 0;
     ok(!tools.skipped && !!tools.found.python3 === (spawnSync("python3", ["-V"]).status === 0) && tools.found.numpy === host("numpy") && tools.found.PIL === host("PIL")
-      && tools.found.venv === host("ensurepip") && tools.found.magick === hostMagick && (tools.ok || /поставить на машине: /.test(tools.text)),
+      && tools.found.venv === host("ensurepip") && tools.found.magick === hostMagick
+      && ["docx", "openpyxl", "pypdf", "weasyprint"].every(name => tools.found[name] === host(name))
+      && tools.found.pdftotext === (spawnSync("sh", ["-c", "command -v pdftotext && command -v pdftoppm"], {stdio: "ignore"}).status === 0)
+      && tools.found.tesseract === (spawnSync("sh", ["-c", "tesseract --list-langs 2>/dev/null | grep -qx rus"], {stdio: "ignore"}).status === 0) && (tools.ok || /поставить на машине: /.test(tools.text)),
       "средства движков видны в среде так же, как на машине (" + tools.text + ")");
     r = await sh("python3 -c 'import sys; print(sys.prefix)' && echo $PATH");
     ok(r.ok && r.stdout.startsWith("/usr\n"), "системный Python запускается в среде", r.stdout + r.stderr);

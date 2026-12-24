@@ -9,6 +9,7 @@ import {revertRun} from "./revert.mjs";
 import {createWorkspaces} from "./workspace/store.mjs";
 import {storeRoute, trashRoute, workspaceRoute} from "./workspace/http.mjs";
 import {startSandbox} from "./sandbox/index.mjs";
+import {probeTools} from "./sandbox/tools.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
 import {createImages} from "./images.mjs";
 import {codeRevision} from "./revision.mjs";
@@ -96,7 +97,7 @@ export function serviceLog(log, service, many) {
  * service's: a run is known by (service, number), `workspaces` is a map «service id → its working folders» (a single
  * instance is the main service's).
  */
-export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null, sandbox = null, browserState = null, images = null}) {
+export function createExecutor({config, log, engines: loaded, problems = {}, workspaces = null, sandbox = null, browserState = null, images = null, tools = null}) {
   const services = config.services?.length ? config.services : [config.service];
   const many = services.length > 1;
   // The default of the in-process calls (tests) and the first summary of the cleanup: «main», otherwise the first one.
@@ -129,6 +130,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     sandbox,
     // The shared picture generator (images.mjs): one generation at a time for every run of the machine.
     images,
+    // What the closed environment has for documents (sandbox/tools.mjs, probed at the start): the engine is told of it.
+    tools,
   };
 
   function remember(run, state) {
@@ -324,7 +327,13 @@ export async function serve({config, log}) {
     if (images.state.ok) log.info("images.ready", {provider: images.provider.id, version: images.state.version});
     else log.error("images.unavailable", {provider: images.provider.id, problem: images.state.problem});
   }
-  const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox, browserState, images});
+  // The ordinary tools of the engines as the environment shows them; a missing one is a warning, not a refusal.
+  let tools = null;
+  try {
+    tools = await probeTools(sandbox);
+    if (!tools.skipped) (tools.ok ? log.info : log.warn)(tools.ok ? "tools.ready" : "tools.missing", {tools: tools.text});
+  } catch (error) { log.warn("tools.probe", {error}); }
+  const executor = createExecutor({config, log, engines: loaded, problems, workspaces, sandbox, browserState, images, tools});
   // Storage: the disk check and the executor's own cleanup timer (no external cron), for every service's folders.
   for (const ws of workspaces.values()) await ws.storage.start();
   const server = http.createServer(executor.handler);

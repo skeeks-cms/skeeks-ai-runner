@@ -9,6 +9,7 @@ import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
+import {documentsLine} from "./sandbox/tools.mjs";
 
 /**
  * A run of an engine that works in its folder (engines.<id>.mode: "folder"; technical project, section 5).
@@ -114,7 +115,8 @@ export async function readPointer(home) {
   } catch { return {}; }
 }
 
-function instructions(ctx, s, {currentUser, site, skills, policy, outcome, message, gitVisible, earlier = []}) {
+export function instructions(ctx, s, {currentUser, site, skills, policy, outcome, message, gitVisible, earlier = []}) {
+  const documents = ctx.isolated ? documentsLine(s.options?.tools?.found) : null;
   const lines = [
     "Ты — агент SkeekS AI. Ты работаешь сам: читаешь и правишь файлы, запускаешь программы своими инструментами и доводишь поручение до результата.",
     "",
@@ -133,7 +135,9 @@ function instructions(ctx, s, {currentUser, site, skills, policy, outcome, messa
     "",
     "## Программы и пакеты",
     "- Есть обычные средства: python3 (numpy и Pillow, если они есть на машине), ImageMagick (magick или convert), git, node. Системные пакеты (apt, sudo) не ставятся.",
-    "- Пакеты Python — только в окружение черновика: python3 -m venv --system-site-packages .venv, затем .venv/bin/pip install <пакет>. Папка .venv не попадает в Git и в проект; кеш pip — во временной папке.",
+    // Documents (sandbox/tools.mjs): only what the environment has; without it the line is not there and the rules are as before.
+    ...(documents ? [documents] : []),
+    (documents ? "- Другие пакеты Python" : "- Пакеты Python") + " — только в окружение черновика: python3 -m venv --system-site-packages .venv, затем .venv/bin/pip install <пакет>. Папка .venv не попадает в Git и в проект; кеш pip — во временной папке.",
     "- Если для поручения не хватает возможности, программы или доступа, не ищи обходных путей: не скачивай и не ставь тяжёлые программы (Blender, POV-Ray, браузеры, компиляторы, среды разработки) и не отправляй данные поручения на сторонние сайты и сервисы. Скажи сотруднику, чего не хватает, и предложи, как сделать иначе.",
     "",
     "## Правила",

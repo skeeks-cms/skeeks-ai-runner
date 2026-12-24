@@ -243,6 +243,23 @@ try {
     const toml = codex.files["config.toml"];
     ok(/\n\[features\]\nplugins = false\nremote_plugin = false\napps = false\n/.test(toml) && toml.indexOf("[features]") > toml.indexOf("approval_policy") && toml.indexOf("[features]") < toml.indexOf("[mcp_servers.skeeks]"),
       "Codex: plugins and apps of the account are switched off in config.toml (no plugin cache in every chat's engine folder)");
+    // Tools for documents (sandbox/tools.mjs): the engine is told only of what the environment has.
+    {
+      const {documentsLine} = await import("../src/executor/sandbox/tools.mjs");
+      const all = {docx: true, openpyxl: true, pypdf: true, weasyprint: true, pdftotext: true, tesseract: true};
+      const line = documentsLine(all), some = documentsLine({docx: true, openpyxl: false, pdftotext: false});
+      ok(line === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx, Excel — openpyxl, PDF — создавай из HTML через weasyprint (шрифт Noto Sans), читай pdftotext и pdftoppm, склеивай pypdf; сканы — tesseract -l rus+eng. Готовый документ посмотри глазами: переведи страницы в картинки в /tmp и проверь вид."
+        && some === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx." && documentsLine({numpy: true}) === null && documentsLine(null) === null && line.length < 330,
+        "documents: one short line names only the tools the environment has (" + line.length + " знаков); none — no line");
+      const {instructions} = await import("../src/executor/folder.mjs");
+      const base = {run: {target: {kind: "crm"}, targets: {}, auto: false, id: 1, hide: t => t}, site: null, siteDone: [], siteReverted: [], settled: [], files: []};
+      const opts = {currentUser: null, site: {globalRules: "", projectRules: ""}, skills: [], policy: "", outcome: null, message: "Сделай КП в PDF", gitVisible: true};
+      const ctxIn = {isolated: true, workDir: "/work", projectDir: "/project"};
+      const plain = instructions(ctxIn, {...base, options: {tools: null}}, opts), withDocs = instructions(ctxIn, {...base, options: {tools: {found: all}}}, opts);
+      const outside = instructions({...ctxIn, isolated: false}, {...base, options: {tools: {found: all}}}, opts);
+      ok(withDocs === plain.replace("- Пакеты Python — только", line + "\n- Другие пакеты Python — только") && outside === plain && !plain.includes("Для документов"),
+        "documents: the line stands before the one about .venv (which then says «Другие пакеты»); without the tools or without isolation the rules are as before");
+    }
     const opencode = await createFolderEngine("opencode", {});
     ok(/OpenCode 2/.test(opencode.versionProblem("1.19.3") ?? "") && opencode.versionProblem("2.4.6") === null && opencode.versionProblem("opencode 2.10.0") === null,
       "OpenCode: a 1.x program (the npm package) is «not ready» with the reason, 2.x is accepted");

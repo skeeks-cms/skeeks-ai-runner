@@ -89,7 +89,11 @@ installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q "install o
 PACKAGES=()
 # Tools of the engines (seen read-only through /usr in the closed environment): python3-numpy, python3-venv (pip inside a
 # draft's .venv; Debian strips ensurepip without it), imagemagick. Without recommended packages: no X, no office suites.
-for pkg in git python3 python3-pil bubblewrap dbus-user-session restic python3-numpy python3-venv imagemagick; do
+# Documents (owner's decision 24.12.2026): Word, Excel, PDF (read — poppler, make from HTML — WeasyPrint, join — pypdf), scans in
+# Russian and English (tesseract), fonts with Cyrillic for the PDF made.
+for pkg in git python3 python3-pil bubblewrap dbus-user-session restic python3-numpy python3-venv imagemagick \
+    python3-docx python3-openpyxl python3-lxml poppler-utils python3-pypdf weasyprint tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng \
+    fonts-dejavu-core fonts-liberation fonts-noto-core; do
   if installed "$pkg"; then have "пакет $pkg"
   elif [ "$CHECK" = 1 ]; then need "пакет $pkg (apt-get install -y $pkg)"
   else PACKAGES+=("$pkg"); fi

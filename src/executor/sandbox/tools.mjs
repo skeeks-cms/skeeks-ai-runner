@@ -14,15 +14,25 @@ export const ENGINE_TOOLS = [
   {name: "PIL", label: "Pillow", package: "python3-pil"},
   {name: "venv", label: "venv и pip (пакеты Python в .venv черновика)", package: "python3-venv"},
   {name: "magick", label: "ImageMagick", package: "imagemagick"},
+  // Documents (owner's decision 24.12.2026): Word, Excel, PDF — read, made from HTML, joined — and scans with Russian.
+  {name: "docx", label: "python-docx", package: "python3-docx"},
+  {name: "openpyxl", label: "openpyxl", package: "python3-openpyxl"},
+  {name: "pypdf", label: "pypdf", package: "python3-pypdf"},
+  {name: "weasyprint", label: "WeasyPrint", package: "weasyprint"},
+  {name: "pdftotext", label: "pdftotext и pdftoppm", package: "poppler-utils"},
+  {name: "tesseract", label: "Tesseract с русским", package: "tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng"},
 ];
 
 const SCRIPT = [
   'if command -v python3 >/dev/null 2>&1; then echo "python3 $(python3 -c "import sys; print(sys.version.split()[0])")";',
-  '  python3 -c "import importlib.util as u; [print(m, 1 if u.find_spec(m) else 0) for m in (\'numpy\', \'PIL\')]";',
+  '  python3 -c "import importlib.util as u; [print(m, 1 if u.find_spec(m) else 0) for m in (\'numpy\', \'PIL\', \'docx\', \'openpyxl\', \'pypdf\', \'weasyprint\')]";',
   // Debian strips ensurepip from the standard library: without python3-venv `python3 -m venv` cannot put pip into .venv.
   '  python3 -c "import ensurepip" >/dev/null 2>&1 && echo "venv 1" || echo "venv 0";',
   "else echo 'python3 0'; fi",
   "command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1 && echo 'magick 1' || echo 'magick 0'",
+  "command -v pdftotext >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1 && echo 'pdftotext 1' || echo 'pdftotext 0'",
+  // Without the Russian data tesseract reads Russian scans as garbage: it counts only with «rus».
+  "command -v tesseract >/dev/null 2>&1 && tesseract --list-langs 2>/dev/null | grep -qx rus && echo 'tesseract 1' || echo 'tesseract 0'",
 ].join("\n");
 
 /** {ok, found: {name: version|true|false}, missing: [{label, package}], text} — or {skipped} without isolation. */
@@ -51,4 +61,17 @@ export async function probeTools(sandbox) {
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+}
+
+/**
+ * The line of the engine's rules about documents (folder.mjs, «Программы и пакеты»): only the tools the environment has,
+ * null when it has none — then the rules are the ones there were before. Short: it is read in every order.
+ */
+export function documentsLine(found) {
+  if (!found) return null;
+  const pdf = [found.weasyprint ? "создавай из HTML через weasyprint (шрифт Noto Sans)" : null, found.pdftotext ? "читай pdftotext и pdftoppm" : null, found.pypdf ? "склеивай pypdf" : null].filter(Boolean);
+  const kinds = [found.docx ? "Word — python-docx" : null, found.openpyxl ? "Excel — openpyxl" : null, pdf.length ? "PDF — " + pdf.join(", ") : null].filter(Boolean);
+  if (!kinds.length && !found.tesseract) return null;
+  return "- Для документов всё уже установлено, ничего не ставь: " + [kinds.join(", "), found.tesseract ? "сканы — tesseract -l rus+eng" : null].filter(Boolean).join("; ") + "." +
+    (found.pdftotext ? " Готовый документ посмотри глазами: переведи страницы в картинки в /tmp и проверь вид." : "");
 }
