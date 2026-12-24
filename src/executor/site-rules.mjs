@@ -34,7 +34,7 @@ export function judge(facts, {page, view, site = {}, file = false}) {
 
   if (facts.sideways) {
     const who = facts.sideways.who[0];
-    add("error", "прокрутка вбок", view, "страница шире экрана на " + facts.sideways.by + " px" + (who ? ", выступает " + who.what + (who.text ? " " + quote(who.text) : "") : ""),
+    add("error", "прокрутка вбок", "sideways", "страница шире экрана на " + facts.sideways.by + " px" + (who ? ", выступает " + who.what + (who.text ? " " + quote(who.text) : "") : ""),
       "убери жёсткую ширину и большие отступы, дай блоку max-width:100% или свою прокрутку overflow-x:auto", !!who && away(who.zone));
   }
   if (facts.covered) add("error", "заголовок закрыт", facts.covered.text, "заголовок " + quote(facts.covered.text) + " закрыт прилипшей шапкой " + facts.covered.by, "добавь отступ сверху на высоту шапки");

@@ -196,7 +196,7 @@ try {
       "a new error: one more turn by itself, the engine corrects it, the page is checked again");
     rosa.pages.get(2).description_full = GOOD;
     const left = await go(change(2, wide));
-    ok(turns(left) === 2 && /^Проверка сайта: осталась 1 ошибка|осталось 2 ошибки/.test(lineOf(left)) && /страница шире экрана/.test(lineOf(left)) && left.status === "succeeded", "not corrected: no third turn, the line says what is left: " + lineOf(left));
+    ok(turns(left) === 2 && /^Проверка сайта: осталась 1 ошибка: страница шире экрана[^;]*\(«Хлеб на закваске»\)\.$/.test(lineOf(left)) && /страница шире экрана/.test(lineOf(left)) && left.status === "succeeded", "not corrected: no third turn, the line says what is left: " + lineOf(left));
     }
     if (part("runs-2")) {
     const remark = await go(change(3, GOOD + '<div><button style="padding:0;height:20px">Купить</button></div>'));
