@@ -38,7 +38,7 @@ const upload = async (path, bytes) => {
   const response = await fetch(EXEC + "/workspaces/6/files?path=" + encodeURIComponent(path), {method: "PUT", headers: {"x-skeeks-ai-bridge": BRIDGE, "x-skeeks-ai-user": "1"}, body: bytes});
   if (!response.ok) throw new Error("upload " + path + ": " + response.status);
 };
-const py = code => spawnSync("python3", ["-c", code], {encoding: "utf8"});
+const py = code => spawnSync(process.platform === "win32" ? "python" : "python3", ["-c", code], {encoding: "utf8"});
 /** The XML of a part of an OOXML file (a stdlib zip, no packages needed). */
 const part = (file, name) => { const r = py("import zipfile\nprint(zipfile.ZipFile(" + JSON.stringify(file) + ").read(" + JSON.stringify(name) + ").decode('utf8'))"); return r.status === 0 ? r.stdout : null; };
 const filesOf = r => { try { return readdirSync(draft(r), {recursive: true}).map(String); } catch { return []; } };
