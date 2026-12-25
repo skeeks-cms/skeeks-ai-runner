@@ -5,6 +5,7 @@ import {siteFetch} from "./targets.mjs";
 import {phoneAgent} from "./browser-guard.mjs";
 import {MAX_SOURCE, pictureNote, webPicture} from "./pictures.mjs";
 import {imageInfo} from "../images/index.mjs";
+import {typeset} from "./typeset.mjs";
 import {cleanPath, openFile, resolveInside} from "./workspace/paths.mjs";
 
 /**
@@ -113,7 +114,7 @@ export async function publish(s, target, p) {
 /** The operation of the site a sending comes to: {tool, args, file?, send?, timeoutMs} (acts.mjs, act). */
 export function sending({path, file, tree_id, parent_id, name, publish: published}, content) {
   if (tree_id === undefined && parent_id === undefined) return uploading(file ?? path.split("/").pop(), content);
-  const attributes = {description_full: pageContent(content.toString("utf8")), description_full_type: "html"};
+  const attributes = {description_full: typeset(pageContent(content.toString("utf8"))), description_full_type: "html"};
   return {tool: tree_id !== undefined ? "cms_tree_update" : "cms_tree_create", timeoutMs: 60000,
     args: tree_id !== undefined ? {id: tree_id, attributes} : {parent_id, name, publish: published === true, attributes}};
 }

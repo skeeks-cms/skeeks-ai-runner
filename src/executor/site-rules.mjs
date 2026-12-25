@@ -236,10 +236,10 @@ function wayOf(want, facts, seen) {
 export const MOTION_LEAST = 4;
 
 /** What must be found somewhere on the site: the way to reach the person, and a scene for each of his facts. `texts` — of all pages looked at, `scenes` — sections found on them. */
-export function judgeBriefSite(want, texts, scenes = []) {
+export function judgeBriefSite(want, texts, scenes = [], pressed = []) {
   const all = texts.join("\n"), out = [], add = (rule, what) => out.push({id: idOf("бриф", "нет", rule), level: "error", rule: "бриф: " + rule, page: "", view: null, common: true, brief: true, what, fix: "добавь из брифа там, где посетитель это ищет"});
   if (!texts.length) return out;
-  if (want.scenes?.length) judgeScenes(want.scenes, scenes, all, (level, key, what, fix) => out.push({id: idOf("бриф", "сцены", key), level, rule: "бриф: сцены", page: "", view: null, common: false, brief: true, what, fix}));
+  if (want.scenes?.length) judgeScenes(want.scenes, scenes, all, (level, key, what, fix) => out.push({id: idOf("бриф", "сцены", key), level, rule: "бриф: сцены", page: "", view: null, common: false, brief: true, what, fix}), pressed);
   if (want.phone && !phonesOf(all).some(p => p.key === digits(want.phone).slice(-10)) && !digits(all).includes(digits(want.phone).slice(-10))) add("телефон", "на сайте нет телефона " + want.phone);
   if (want.email && !all.toLowerCase().includes(want.email.toLowerCase())) add("почта", "на сайте нет почты " + want.email);
   if (want.messenger) {

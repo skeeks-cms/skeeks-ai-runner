@@ -19,6 +19,7 @@ import {MEMORY, memoryProposal} from "./memory.mjs";
 import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
+import {typesetArgs} from "./typeset.mjs";
 import {askSections} from "./brief-turn.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
@@ -137,7 +138,7 @@ function restTools(s, target, {note, refuse}) {
           if (early) return refuse(early);
           const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
           if (odd) return refuse(odd);
-          if (site) { const filled = await withPictures(s, target, args); if (filled.refused) return refuse(filled.refused); args = filled.values; }
+          if (site) { const filled = await withPictures(s, target, args); if (filled.refused) return refuse(filled.refused); args = typesetArgs(filled.values); }
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           let made = "";
           if (site && tool.name === "cms_storage_file_upload" && typeof args.base64 === "string") {
@@ -410,9 +411,9 @@ export function runTools(s) {
       name: "site_pictures",
       description: "Создать картинки для сайта проекта, все одним вызовом и до вёрстки. items — [{place — имя места, первая hero; subject — предмет или сцена из слов человека, одной фразой, без стиля; aspect; empty — где ровное пустое поле под текст; alt}]. Манеру, палитру и запреты добавит программа. Ответ сразу: верстай, не дожидаясь, а адрес пиши словом — src=\"picture:hero\" или url(picture:hero).",
       inputSchema: picturesSchema,
-      async call({items}) {
+      async call({items, colour}) {
         s.imageLimits ??= windows => { const account = s.options.images?.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); };
-        const {text, refused} = await sitePictures(s, items, {note});
+        const {text, refused} = await sitePictures(s, items, {note, colour});
         return refused ? refuse(refused) : say(text);
       },
     }] : [])] : []),

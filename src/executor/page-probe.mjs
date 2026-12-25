@@ -429,6 +429,10 @@ export function brief({families}) {
   };
   // Sections that name a fact of the person (scene-rules.mjs); sizes — in shares of the window.
   out.scenes = [...document.querySelectorAll("[data-scene]")].filter(el => shown(el) && page(el)).map(el => { const r = el.getBoundingClientRect(), text = el.innerText.replace(/\s+/g, " ").trim(); return {ids: el.dataset.scene.split(/[\s,]+/).filter(Boolean).slice(0, 9), text: text.slice(0, 3000), words: text.split(" ").length, w: r.width / W, h: r.height / H, nested: !!el.querySelector("[data-scene]") || !!el.parentElement.closest("[data-scene]"), look: build(el, r)}; });
+  // What is seen only after a press: the inside of a closed question, a window, whatever the styles hide. By places, each a text of its own.
+  const closed = el => el.localName === "details" && !el.open, inside = el => (el.localName === "details" ? [...el.childNodes].filter(n => !/^(summary|style|script|template|noscript)$/.test(n.localName)) : [el]).map(n => n.nodeType === 1 ? [...n.querySelectorAll("style,script,template,noscript")].reduce((t, x) => t.replace(x.textContent, " "), n.textContent) : n.nodeType === 3 ? n.data : "").join(" ").replace(/\s+/g, " ").trim();
+  out.pressed = [...document.querySelectorAll("body *")].filter(el => !/^(style|script|template|noscript|summary)$/.test(el.localName) && zoneOf(el) !== "common" && (closed(el) ? el.checkVisibility({visibilityProperty: true}) : !el.checkVisibility({visibilityProperty: true}) && el.parentElement.checkVisibility({visibilityProperty: true}) && !closed(el.parentElement)))
+    .map(inside).filter(Boolean).slice(0, 60).map(t => t.slice(0, 3000));
   // Everything read on the first screen, whatever tag it is in.
   const letters = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), first = [];
   for (let n; (n = letters.nextNode());) { if (!n.data.trim() || !n.parentElement || !shown(n.parentElement) || !page(n.parentElement)) continue; const range = document.createRange(); range.selectNodeContents(n); const r = range.getBoundingClientRect(); if (r.height && r.top < H - 8 && r.bottom > 0) first.push(n.data); }
