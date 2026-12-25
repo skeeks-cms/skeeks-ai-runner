@@ -13,7 +13,8 @@ import path from "node:path";
  *   home                 its folder inside the chat's engine folder (sessions, settings): engineDir/<home>
  *   loginFiles           files of a subscription sign-in, relative to home (copied from auth.dir, see folder.mjs)
  *   auth, network, limits, idleSeconds, defaultModel     from the settings
- *   async launch({ctx, home, homeReal, prompt, message, session, model, effort, mcp, gateway, resumed})
+ *   personal             an engine by one person's subscription: never for a client's order (agent.mjs), only for its owner (config.mjs)
+ *   async launch({ctx, home, homeReal, draftReal, prompt, message, session, model, effort, mcp, gateway, resumed})
  *                        → {command, args, env, stdin, model?, files?: {[relative to home]: content}}
  *                        `home` is the path inside the environment, `homeReal` on the machine; `files` are
  *                        written by the executor before the start (settings with the addresses of this launch);

@@ -534,6 +534,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The brief of the project's site (brief.mjs); a service that does not know it, or makes sites the former way, gives none.
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
   s.engine = engines(chat.engine, chat.owner_id, run.service?.id);
+  // An engine by one person's subscription never works for a client, whoever the client's number belongs to.
+  if (s.engine?.personal && s.audience !== "employee") s.engine = null;
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files;
   // The record whose card the chat was opened from; an older service gives only a company, by its number.

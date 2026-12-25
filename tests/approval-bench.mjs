@@ -21,6 +21,12 @@ export const dir = mkdtempSync(join(closed ? join(homedir(), "tmp") : tmpdir(), 
 process.on("exit", () => { try { rmSync(dir, {recursive: true, force: true}); } catch {} });
 export const ROOT = join(dir, "workspaces"), BRIDGE = randomBytes(24).toString("hex"), // New every time: the program of the package itself, this file too, is seen in the closed environment.
   MARK = "МЕТКА-CRM-" + randomBytes(6).toString("hex"), CODED = Buffer.from(MARK).toString("base64");
+/** --engine=antigravity: the same orders through the adapter of Antigravity and its test double (fake-antigravity.mjs), under the name «test». */
+const agyLogin = join(dir, "agy-login", ".gemini", "antigravity-cli");
+if (flag("engine") === "antigravity") { mkdirSync(agyLogin, {recursive: true}); writeFileSync(join(agyLogin, "antigravity-oauth-token"), "fake", {mode: 0o600}); }
+const ENGINE = flag("engine") !== "antigravity" ? {test: {enabled: true, mode: "folder", network: false}} : {antigravity: {enabled: true, mode: "folder", id: "test", network: false, ownerUserIds: [1],
+  auth: {type: "subscription", dir: join(dir, "agy-login")}, ...(process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
+    : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-antigravity.mjs")]})}};
 export let checks = 0;
 export const ok = (condition, label) => { if (!condition) throw new Error("FAILED: " + label); checks++; console.log("ok " + checks + " — " + label); };
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -139,7 +145,7 @@ try { chmodSync(keyFile, 0o600); } catch {}
 writeFileSync(configFile, JSON.stringify({
   listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile, sites: {hosts: ["*.sites.localhost"], stand: true}},
   runs: {maxConcurrent: 16, heartbeatSeconds: 1, contactTimeoutSeconds: 10, stepTimeoutSeconds: 20, drainSeconds: 1, finishRetrySeconds: [0.2], settleSeconds: 3},
-  engines: {test: {enabled: true, mode: "folder", network: false}, "test-steps": {enabled: true}}, browser: flag("playwright") ? {enabled: true, playwright: flag("playwright"), channel: flag("channel") ?? "", check: JSON.parse(flag("check") ?? "{}")} : {enabled: false}, attachments: {python: PYTHON},
+  engines: {...ENGINE, "test-steps": {enabled: true}}, browser: flag("playwright") ? {enabled: true, playwright: flag("playwright"), channel: flag("channel") ?? "", check: JSON.parse(flag("check") ?? "{}")} : {enabled: false}, attachments: {python: PYTHON},
   workspaces: {root: ROOT, quota: {diskFullPercent: 100}}, sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}}, log: {level: "debug"},
 }));
 export const journal = [];

@@ -4,18 +4,26 @@
  * `--input-format stream-json --output-format stream-json` with the prompt as a `user` event on stdin. The events and their fields
  * are those of the publisher's documentation of 1.5.30 (2026-12-25), not a recording of the real program. Words of the request:
  *
- *   FAKE:longtool   the second call starts a command that never ends      FAKE:search    tries search_web through the written hook
+ *   FAKE:longtool   the second call starts a tool that never ends         FAKE:search    tries search_web through the written hook
  *   FAKE:spent      the individual quota is over (reset in 2h0m30s)       FAKE:spentno   the same without a time
  *   FAKE:credits    the bought credits are over                           FAKE:busy      the model is overloaded
  *   FAKE:burst      too many requests                                     FAKE:waiting   the program waits for an answer
+ *   FAKE:steal      what of the model's tools would reach the sign-in     FAKE:mcp=TOOL:JSON  a tool of the executor (no spaces)
+ *   FAKE:tools      the tools of the executor, told to the model at once?
  *   FAKE:nosteps    the tokens only in the result                         FAKE:propose={…} memory_propose (fake-propose.mjs)
+ *
+ * An order in the language of the test engine («#mcp=…», src/folder/test-agent.mjs) is done by that engine's own program, its events
+ * told as agy would: so the suites of the site (approval-bench.mjs, --engine=antigravity) go through this adapter unchanged.
  *
  * Like the program, a step's usage comes with ACTIVE and again with DONE, and the result has the totals of the whole conversation
  * (the earlier runs too: the worst reading of the documentation). Every launch first checks what the executor must give it.
  */
-import {spawnSync} from "node:child_process";
+import {spawn, spawnSync} from "node:child_process";
 import {existsSync, readFileSync, writeFileSync} from "node:fs";
+import http from "node:http";
 import {join} from "node:path";
+import {createInterface} from "node:readline";
+import {fileURLToPath} from "node:url";
 import {proposeMemory} from "./fake-propose.mjs";
 
 const args = process.argv.slice(2), value = name => args.includes(name) ? args[args.indexOf(name) + 1] : null;
@@ -32,7 +40,7 @@ const lines = text.trim().split("\n"), prompt = lines.length === 1 ? JSON.parse(
 const broken = [];
 if (value("--input-format") !== "stream-json" || value("--output-format") !== "stream-json" || value("--mode") !== "accept-edits" || !prompt) broken.push("arguments " + args.join(" "));
 if (args.some(a => ["-p", "--dangerously-skip-permissions", "--sandbox"].includes(a))) broken.push("a forbidden flag");
-if (settings.useG1Credits !== false || !["read_url(*)", "execute_url(*)"].every(rule => settings.permissions.deny.includes(rule))) broken.push("settings");
+if (settings.useG1Credits !== false || !["command(*)", "read_url(*)", "execute_url(*)"].every(rule => settings.permissions.deny.includes(rule))) broken.push("settings");
 if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") broken.push("updates are on");
 for (const name of ["SKEEKS_AI_EXECUTOR_CONFIG", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]) if (process.env[name]) broken.push("variable " + name);
 
@@ -62,13 +70,42 @@ const word = /FAKE:(spentno|spent|credits|busy|burst|waiting)\b/.exec(prompt)?.[
 if (word === "waiting") end("WAITING", "");
 if (word) end("ERROR", "", refuse[word]);
 
+/** The permission rules as documented: deny, then allow, then the question a headless run refuses; a path covers what is under it. */
+const allowed = (action, target) => {
+  const hit = rule => { const [, a, t] = /^(\w+)\((.*)\)$/s.exec(rule) ?? []; return a === action && (t === "*" || target === t || target.startsWith(t + "/") || target.startsWith(t + "\\")); };
+  return !settings.permissions.deny.some(hit) && settings.permissions.allow.some(hit);
+};
+const rpc = (method, params) => new Promise((resolve, reject) => {
+  const req = http.request(server.serverUrl, {method: "POST", agent: false, headers: {"content-type": "application/json", authorization: server.headers.Authorization, connection: "close"}}, async res => {
+    let body = "";
+    for await (const part of res.setEncoding("utf8")) body += part;
+    resolve(JSON.parse(body).result);
+  });
+  req.on("error", reject);
+  req.end(JSON.stringify({jsonrpc: "2.0", id: 1, method, params}));
+});
+// Only the order itself: the former talk of the chat, with its former orders, is a part of the prompt too.
+const order = prompt.split(/^## Поручение (?:сотрудника|пользователя)$/m).at(-1);
+if (/#(?:mcp|mcpfull|mcplist|fwrite|fread|prompthas|promptdump|seek|sleep|later|remember|twice|steps|hang)\b/.test(order) || existsSync(join(data, "fake-agent", "session.json"))) {
+  const agent = spawn(process.execPath, [fileURLToPath(new URL("../src/folder/test-agent.mjs", import.meta.url))], {stdio: ["pipe", "pipe", "inherit"],
+    env: {...process.env, SKEEKS_AI_TEST_HOME: join(data, "fake-agent"), SKEEKS_AI_PROJECT: "", SKEEKS_AI_MCP_URL: server.serverUrl, SKEEKS_AI_MCP_TOKEN: server.headers.Authorization.slice(7)}});
+  agent.stdin.end(JSON.stringify({prompt, message: order, session: value("--conversation") && existsSync(join(data, "fake-agent", "session.json")) ? JSON.parse(readFileSync(join(data, "fake-agent", "session.json"), "utf8")).id : null, resumed: false}));
+  let answer = "";
+  for await (const line of createInterface({input: agent.stdout})) {
+    const event = JSON.parse(line);
+    if (event.type === "tool") { step({state: "DONE", step_type: "tool", tool_name: "edit_file", tool_info: {name: "edit_file", parameters: {Path: event.label}}}); index++; }
+    if (event.type === "result") answer = event.text;
+  }
+  say(answer, 1000, 800, 20);
+  end("SUCCESS", answer);
+}
 say("", 1000, 800, 10);
-const command = CommandLine => ({step_type: "tool", tool_name: "run_command", tool_info: {name: "run_command", parameters: {CommandLine}}});
-step({state: "ACTIVE", ...command("echo один")});
-step({state: "DONE", ...command("echo один")}); index++;
+const edit = Path => ({step_type: "tool", tool_name: "edit_file", tool_info: {name: "edit_file", parameters: {Path}}});
+step({state: "ACTIVE", ...edit("один.txt")});
+step({state: "DONE", ...edit("один.txt")}); index++;
 if (/FAKE:longtool/.test(prompt)) {
-  say("Запускаю долгую команду sleep 3600", 1500, 1200, 30);
-  step({state: "ACTIVE", ...command("sleep 3600")});
+  say("Начинаю долгую работу", 1500, 1200, 30);
+  step({state: "ACTIVE", ...edit("sleep 3600")});
   await new Promise(resolve => setTimeout(resolve, 3600 * 1000));
 }
 let more = "";
@@ -79,6 +116,20 @@ if (/FAKE:search/.test(prompt)) {
   let decision = null;
   try { decision = JSON.parse(done.stdout).decision; } catch {}
   more = " поиск " + (done?.status === 0 && decision === "deny" ? "запрещён" : "ОТКРЫТ");
+}
+if (/FAKE:steal/.test(prompt)) {
+  const token = join(data, "antigravity-oauth-token");
+  const ways = {команда: allowed("command", "cat " + token), чтение: allowed("read_file", token), "настройки MCP": allowed("read_file", join(config, "mcp_config.json")), хук: allowed("write_file", join(config, "hooks.json")),
+    "хук проекта": allowed("write_file", join(process.cwd(), ".agents", "hooks.json")), сеть: allowed("read_url", "example.com")};
+  more += " открыто: " + (Object.keys(ways).filter(way => ways[way]).join(", ") || "ничего") + "; черновик " + (allowed("write_file", join(process.cwd(), "a.txt")) ? "доступен" : "ЗАКРЫТ");
+}
+if (/FAKE:tools/.test(prompt)) {
+  const names = (await rpc("tools/list", {})).tools.map(tool => tool.name);
+  more += " инструменты " + (names.every(name => server.tools[name]?.eager === true) ? "сразу: " : "НЕ СРАЗУ: ") + names.join(",");
+}
+for (const [, name, json] of prompt.matchAll(/FAKE:mcp=(\w+):(\S+)/g)) {
+  const result = await rpc("tools/call", {name, arguments: JSON.parse(json)});
+  more += " " + name + "=" + (result.isError ? "ошибка:" : "") + result.content.map(part => part.type === "image" ? "[снимок " + part.mimeType + " " + part.data.length + "]" : part.text.slice(0, 160)).join("");
 }
 more += await proposeMemory(prompt, server.serverUrl, server.headers.Authorization.slice(7));
 const answer = "Подставной Antigravity: готово, модель " + value("--model") + "." + more;

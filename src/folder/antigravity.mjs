@@ -1,4 +1,6 @@
-import {brief, homeEnv, jsonLines} from "./index.mjs";
+import {existsSync} from "node:fs";
+import {join} from "node:path";
+import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 import {troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
@@ -15,9 +17,16 @@ import {troubleEvent, troubleOf} from "./limits.mjs";
 const DATA = ".gemini/antigravity-cli/";
 /** The sign-in of a host without a D-Bus session is a file; its names are not documented (seen by others in 1.4.9–1.5.29). */
 export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravity-oauth-token-unified"];
-/** The web is the executor's mediator's; pictures are image_generate's; a subagent's tokens are not in the documented output. */
-const DENIED_TOOLS = ["search_web", "generate_image", "invoke_subagent", "define_subagent", "schedule"];
+/**
+ * The sign-in lies in the engine's folder, where the program needs it, and every command of the model runs as the same user: a shell
+ * reads it (checked in the closed environment 2026-12-25). So the model has no shell here, nothing it writes may become a command
+ * (hooks, MCP servers, plugins of the workspace), and its file tools do not reach the sign-in. It is the program that keeps these rules.
+ * The web is the executor's mediator's; pictures are image_generate's; a subagent's tokens are not in the documented output.
+ */
+const DENIED_TOOLS = ["run_command", "manage_task", "search_web", "generate_image", "invoke_subagent", "define_subagent", "schedule"];
 const DENY = '{"decision":"deny","reason":"This tool is switched off by the executor. Use the tools of the skeeks MCP server."}';
+/** What the program would run or load from the project itself: such a draft is refused, whatever the program's trust says. */
+export const WORKSPACE_CODE = [".agents/hooks.json", ".agents/mcp_config.json", ".agents/plugins", ".agents/plugins.json", ".agents/agents", ".agents/agents.json", ".agents/workflows", ".gemini"];
 const EFFORT = /-(?:low|medium|high|xhigh)$/;
 
 /** «gemini-4-neon» + «high» → the program's own name «gemini-4-neon-high»; any other model keeps its name and gets --effort. */
@@ -30,6 +39,7 @@ export function modelArgs(model, effort) {
 
 export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "gemini-4-neon", env: extra = {}} = {}) {
   return {
+    personal: true,
     loginFiles: LOGIN_FILES,
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
@@ -39,7 +49,10 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
       if (major === undefined) return null;
       return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 5) ? "программа Antigravity CLI версии " + brief(line, 40) + ", адаптер рассчитан на 1.5 и новее" : null;
     },
-    launch({ctx, prompt, home, session, model, effort, mcp}) {
+    launch({ctx, prompt, home, draftReal, session, model, effort, mcp}) {
+      const found = draftReal ? WORKSPACE_CODE.find(name => existsSync(join(draftReal, ...name.split("/")))) : null;
+      if (found) throw Object.assign(new Error("В папке проекта есть «" + found + "»: программа этого движка выполнила бы его сама. Уберите его из проекта или выберите другой движок."), {engineFailure: true});
+      const p = pathsOf(ctx), own = name => p.join(home, ...name.split("/"));
       const settings = {
         // Pinned: without a mode a headless run takes «auto», which needs the program's own sandbox (it cannot nest in the environment).
         agentMode: "accept-edits", toolPermission: "request-review", enableTerminalSandbox: false, artifactReviewPolicy: "always-proceed",
@@ -47,9 +60,12 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
         useG1Credits: false,
         showFeedbackSurvey: false, notifications: false, trustedWorkspaces: [],
         permissions: {
-          // Without isolation the files outside the draft stay the program's own question, which a headless run refuses.
-          allow: [...(ctx.isolated ? ["read_file(*)", "write_file(*)"] : []), "command(*)", "mcp(skeeks/*)"],
-          deny: ["read_url(*)", "execute_url(*)", "download_url(*)"],
+          // Anything not named is the program's own question, which a headless run refuses. `brain` — what the program itself puts
+          // aside for the model: large answers of tools, a page's picture among them.
+          allow: ["read_file(" + ctx.workDir + ")", "write_file(" + ctx.workDir + ")", ...(ctx.projectDir ? ["read_file(" + ctx.projectDir + ")"] : []),
+            "read_file(" + own(DATA + "brain") + ")", "mcp(skeeks/*)"],
+          deny: ["command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "write_file(" + home + ")",
+            ...[...LOGIN_FILES, ".gemini/config"].map(name => "read_file(" + own(name) + ")"), ...[".agents", ".gemini"].map(name => "write_file(" + p.join(ctx.workDir, name) + ")")],
         },
       };
       // No permission rule covers these tools, a hook does. A hook that fails lets the tool through, so it is one echo of the shell.
@@ -66,7 +82,9 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
           [DATA + "settings.json"]: JSON.stringify(settings, null, 2) + "\n",
           ".gemini/config/hooks.json": JSON.stringify(hooks, null, 2) + "\n",
           // image_generate may wait in line and then generate for minutes (images.mjs).
-          ".gemini/config/mcp_config.json": JSON.stringify({mcpServers: {skeeks: {serverUrl: mcp.url, headers: {Authorization: "Bearer " + mcp.token}, timeoutSeconds: 900}}}, null, 2) + "\n",
+          ".gemini/config/mcp_config.json": JSON.stringify({mcpServers: {skeeks: {serverUrl: mcp.url, headers: {Authorization: "Bearer " + mcp.token}, timeoutSeconds: 900,
+            // Told to the model at once, as the other engines do: by default it would look for a tool's parameters in a file first.
+            tools: Object.fromEntries((mcp.tools ?? []).map(name => [name, {eager: true}]))}}}, null, 2) + "\n",
         },
         env: {...homeEnv(ctx, home), AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...extra},
       };

@@ -392,7 +392,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             built = await engine.launch({ctx, home: p.join(ctx.engineDir, engine.home), homeReal: home, session, resumed: !!resumed || interrupted,
               model: s.model || engine.defaultModel || undefined, effort: s.effort || undefined, message: text.message,
               prompt: continuing ? text.prompt : firstPrompt(ctx, text.prompt),
-              mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token}, gateway: gatewayOf(ctx)});
+              draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: tools.map(tool => tool.name)}, gateway: gatewayOf(ctx)});
             for (const dir of built.dirs ?? []) await mkdir(join(home, ...dir.split("/")), {recursive: true, mode: 0o700});
             for (const [name, content] of Object.entries(built.files ?? {})) {
               const path = join(home, ...name.split("/"));
