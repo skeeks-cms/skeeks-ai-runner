@@ -532,6 +532,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The memory the run may propose changes to (memory.mjs); a service that does not name it gets no proposal.
   s.memory = memoryContext(job, run.project);
   // The brief of the project's site (brief.mjs); a service that does not know it, or makes sites the former way, gives none.
+  // The studio pays for this run (cms-ai-service, SiteBuild): {mode: "build"|"talk", only} — with `only` nothing but the site or its brief comes out of it.
+  s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
   s.engine = engines(chat.engine, chat.owner_id);
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};

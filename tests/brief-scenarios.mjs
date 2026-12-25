@@ -4,7 +4,7 @@
  * the drawing of a site without photos — what may be in it, how much of the screen it takes, what it must not push away; then
  * whole runs: nothing before the brief is ready, one correction and an honest line, the old sections by one button without the model.
  *
- *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|drawing|pictures|runs-1|runs-2|runs-3|runs-4|runs-5]
+ *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|drawing|pictures|runs-1|runs-2|runs-3|runs-4|runs-5|runs-6]
  *
  * The parts do not depend on each other and may go at the same time. Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -320,7 +320,7 @@ try {
   const say = (name, args) => "#mcp=" + name + ":" + JSON.stringify(coded(args)).replace(/[\ue000-\ue0ff]/g, c => "\\u" + (c.charCodeAt(0) - 0xe000).toString(16).padStart(4, "0")), edit = (id, html) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html}}});
   const later = text => "#later=" + Buffer.from(text).toString("base64");
   if (want("runs-5")) pictures({parallel: 3});
-  if (["runs-1", "runs-2", "runs-3", "runs-4", "runs-5"].some(want)) await start();
+  if (["runs-1", "runs-2", "runs-3", "runs-4", "runs-5", "runs-6"].some(want)) await start();
   if (want("runs-1")) {
     install(rosa); install(mak);
     let r = await go("Телефон 84951112233, садовый переулок дом 4 " + say("site_brief", {set: [{field: "contact.phone", value: "+7 495 111-22-33", from: "said"}, {field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.hours", value: "9:00–18:00", from: "said", quote: "садовый переулок"}, {field: "look.tone", value: "dark", from: "seen"}]}) + " " + call("mcplist") + " #mcplist", {brief: brief({kind: null, fields: {}, ready: false, missing: [{fields: ["kind"], why: "x"}]}), onBrief});
@@ -413,6 +413,21 @@ try {
     rosa.pages.set(7, {id: 7, pid: 5, name: "Торты", path: "/catalog/torty", active: "Y", published: true, is_index: 1, description_full: "<h1>Торты</h1>"});
     const deep = await go("Сними каталог " + say("site_sections_off", {ids: [5]}), {site: "rosa", brief: brief({}), onBrief});
     ok(deep.finish.pending.args.names.join() === "Каталог,Торты", "what lies in a section goes with it, and is named on the button");
+  }
+  if (want("runs-6")) {
+    install(rosa); install(mak);
+    // The studio pays: nothing but the site or its brief comes out of such a run, and the build waits for the button.
+    const asked = "Собери " + say("site_brief", {build: true}), more = " #fwrite=esse.txt:1 " + call("attach_to_answer", {path: "esse.txt"}) + " " + call("project_transfer_propose", {files: ["esse.txt"]}) + " " + call("image_generate", {prompt: "Открытка"}), page = edit(1, GOOD);
+    const [auto, plain] = await Promise.all([go(asked + " " + page + " #promptdump=p.txt", {site: "rosa", brief: brief({button: true}), onBrief}), go(asked + " " + page, {site: "mak", brief: brief({}), onBrief})]);
+    ok(!auto.briefs[0].build && /Жди кнопку/.test(auto.finish.text) && !auto.acts.length && plain.acts.length === 1, "by the button only: «Подтверждать за меня» does not build by itself where the card must tell the price; elsewhere it does");
+    const [talk, rich, build] = await Promise.all([
+      go("Сделай " + say("site_brief", {set: [{field: "about.what", value: "пекарня", from: "chosen"}]}) + " " + say("site_call", {name: "cms_tree_update", arguments: {id: 2, attributes: {description_full: "<p>x</p>"}}}) + more + " #promptdump=p.txt", {site: "rosa", brief: brief({state: "made"}), onBrief, free: {mode: "talk", only: true}}),
+      go("Сделай " + say("site_call", {name: "cms_tree_update", arguments: {id: 2, attributes: {description_full: "<div class=\"pg\"><h1>О пекарне и людях</h1></div>"}}}) + more, {site: "mak", brief: brief({state: "made"}), onBrief, free: {mode: "talk", only: false}}),
+      go(asked + " " + page + more + " #promptdump=p.txt", {site: "rosa", brief: brief({build: "auto", button: true}), onBrief, free: {mode: "build", only: true}}),
+    ]);
+    ok(talk.briefs.length === 1 && !talk.acts.length && /Сейчас идёт только разговор о будущем сайте/.test(talk.finish.text) && !talk.finish.attachments?.length && !talk.finish.transferProposal && /Идёт разговор о первом сайте/.test(prompt(talk)), "a talk of one who cannot pay: the brief and nothing else");
+    ok(rich.acts.length === 1 && rich.finish.attachments?.length === 1, "one who can is not held: it is his own work");
+    ok(build.acts.length === 1 && !build.finish.attachments?.length && !build.finish.transferProposal && /Эту сборку оплачивает студия/.test(prompt(build)), "a build: the site is made, no file and no proposal goes out with it");
   }
   if (want("runs-4")) {
     install(rosa); install(mak);

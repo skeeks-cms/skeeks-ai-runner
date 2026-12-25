@@ -74,7 +74,7 @@ export const service = http.createServer(async (req, res) => {
     switch (data.op) {
       case "agentStart": r.status = "running";
         if (r.revert) return send(200, {cancel: r.cancel, revert: leftOf(r).map(a => ({id: a.id, tool: a.tool, object: a.reported.object, beforeKey: a.beforeKey, result: a.reported.result ?? null, wanted: a.wanted}))});
-        return send(200, {message: r.message, messageId: r.messageId, confirmed: r.confirmed, state: r.state, cancel: r.cancel, redelivered: r.redelivered, knowledge: r.knowledge ?? {}, ...(r.brief ? {brief: r.brief} : {}),
+        return send(200, {message: r.message, messageId: r.messageId, confirmed: r.confirmed, state: r.state, cancel: r.cancel, redelivered: r.redelivered, knowledge: r.knowledge ?? {}, ...(r.brief ? {brief: r.brief} : {}), ...(r.free ? {free: r.free} : {}),
         // A service that is wrong: the executor must not let these reach the engine of this mode.
         project: {id: 6, name: "Роза", description: "Цветочный магазин", links: [{kind: "cms_company", title: "Клиент", record: 5, name: MARK}]}, record: {kind: "cms_company", title: "Клиент", record: 5, name: MARK},
         site: r.site, approval: r.auto ? "auto" : "ask", ...(r.oldService ? {} : {journal: true}), siteDone: chat.done.filter(d => d.act.back?.state !== "done").map(({act, ...d}) => d),

@@ -132,6 +132,7 @@ function restTools(s, target, {note, refuse}) {
           return shrink(await templateExamples(s, args.parent_id, site ? target : null));
         }
         if (isWrite(tool)) {
+          if (site && s.free?.only && s.free.mode === "talk") return refuse(ONLY_TALK);
           const early = site ? tooEarly(s, tool.name, args) : null;
           if (early) return refuse(early);
           const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
@@ -160,6 +161,9 @@ function restTools(s, target, {note, refuse}) {
   ];
 }
 
+/** Of a run the studio pays for nothing comes out but the site (build) or its brief (talk, when the person has nothing to pay with). */
+const ONLY_TALK = "Сейчас идёт только разговор о будущем сайте: его и создание сайта оплачивает студия. Собери бриф, а изменения сделает сборка по кнопке «Собрать сайт».";
+const CLOSED = {build: ["attach_to_answer", "project_transfer_propose", "memory_propose"], talk: ["attach_to_answer", "project_transfer_propose", "image_generate", "site_pictures", "site_publish", "site_compose"]};
 const withNote = (note, answer) => !note ? answer : typeof answer === "string" ? note + "\n" + answer : {...answer, text: note + "\n" + answer.text};
 
 /** A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once), and remembers its target. */
@@ -481,7 +485,8 @@ export function runTools(s) {
     }] : []),
   ];
   // Whatever a tool answers goes to the engine without the keys of the run: a site may send back the request it got.
-  return tools.map(tool => ({...tool, description: say(tool.description), call: async args => {
+  const closed = s.free?.only ? CLOSED[s.free.mode] : [];
+  return tools.filter(tool => !closed.includes(tool.name)).map(tool => ({...tool, description: say(tool.description), call: async args => {
     try {
       const result = await tool.call(args);
       return typeof result === "string" ? run.hide(result) : {...result, text: run.hide(result.text)};

@@ -154,8 +154,8 @@ export const briefSchema = (kinds, fields) => ({type: "object", additionalProper
   clear: {type: "array", maxItems: 40, items: {enum: fields}}, ask: {type: "array", maxItems: 2, items: {enum: fields}}, decide: {type: "boolean"}, off: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}}, on: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}},
   again: {type: "boolean"}, build: {type: "boolean"}}});
 
-/** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. */
-const allowed = s => s.run.auto || !!s.brief.build;
+/** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. `button` — by the button only: the card tells what it takes. */
+const allowed = s => !!s.brief.build || (s.run.auto && !s.brief.button);
 
 // ---------- what the engine tends to miss ----------
 
