@@ -34,7 +34,7 @@ export function judge(facts, {page, view, site = {}, file = false}) {
 
   if (facts.sideways) {
     const who = facts.sideways.who[0];
-    add("error", "прокрутка вбок", view, "страница шире экрана на " + facts.sideways.by + " px" + (who ? ", выступает " + who.what + (who.text ? " " + quote(who.text) : "") : ""),
+    add("error", "прокрутка вбок", "sideways", "страница шире экрана на " + facts.sideways.by + " px" + (who ? ", выступает " + who.what + (who.text ? " " + quote(who.text) : "") : ""),
       "убери жёсткую ширину и большие отступы, дай блоку max-width:100% или свою прокрутку overflow-x:auto", !!who && away(who.zone));
   }
   if (facts.covered) add("error", "заголовок закрыт", facts.covered.text, "заголовок " + quote(facts.covered.text) + " закрыт прилипшей шапкой " + facts.covered.by, "добавь отступ сверху на высоту шапки");
@@ -108,7 +108,8 @@ export function judge(facts, {page, view, site = {}, file = false}) {
 
 /** What concerns the whole site, once. */
 export function judgeSite({unknown}) {
-  return unknown && unknown !== 404 ? [{id: idOf("404", ""), level: "error", rule: "страница 404", page: "", view: null, common: true, what: "несуществующий адрес отвечает кодом " + unknown + " вместо 404", fix: "это общий код сайта, тебе его не исправить: скажи человеку"}] : [];
+  // The engine cannot correct it: a remark for the person, never an error to work on.
+  return unknown && unknown !== 404 ? [{id: idOf("404", ""), level: "note", rule: "страница 404", page: "", view: null, common: true, what: "несуществующий адрес отвечает кодом " + unknown + " вместо 404", fix: "это общий код сайта, тебе его не исправить: скажи человеку"}] : [];
 }
 export const pageError = (page, view, why) => ({id: idOf("страница", page), level: "error", rule: "страница", page, view, common: false, what: "страница не открывается: " + why, fix: "найди ошибку в последнем изменении"});
 
@@ -120,7 +121,7 @@ export function merge(findings, label = page => page) {
     if (f.page) was.places.set(f.page, new Set([...(was.places.get(f.page) ?? []), ...(f.view ? [f.view] : [])]));
   }
   const where = places => { const list = [...places].map(([page, views]) => label(page) + (views.size === 1 ? " (" + VIEW[[...views][0]] + ")" : "")); return list.length > 4 ? list.slice(0, 3).join(", ") + " и ещё " + (list.length - 3) : list.join(", ") || "весь сайт"; };
-  return [...found.values()].sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1)).map(f => ({level: f.level, id: f.id, rule: f.rule, where: where(f.places), what: f.what, fix: f.fix}));
+  return [...found.values()].sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1)).map(f => ({level: f.level, id: f.id, common: f.common, rule: f.rule, where: where(f.places), what: f.what, fix: f.fix}));
 }
 
 const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return n + " " + (a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many); };

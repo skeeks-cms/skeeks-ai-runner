@@ -71,6 +71,8 @@ const FINE = {
   scroller: page(GOOD + '<div style="overflow-x:auto"><div style="width:1700px">Таблица со своей прокруткой</div></div>'),
   dark: page(GOOD + '<div style="background:#111;color:#eee;padding:20px">Светлое на тёмном</div>'),
   lazy: page(GOOD + '<div style="height:3000px"></div><img src="/uploads/bread.png" loading="lazy" width="80" height="80" alt="Внизу">'),
+  // A script of the page chooses by the name of the browser: on a phone it must see a phone.
+  agent: page(GOOD + "<script>if(innerWidth<700&&!/Android.*Mobile/.test(navigator.userAgent))document.querySelector('main').style.cssText='width:1700px;max-width:none'</script>"),
   callback: page(GOOD + '<p><a class="b" href="#sx-callback" data-toggle="modal">Заказать звонок</a></p>'),
 };
 
@@ -151,7 +153,9 @@ try {
     const inner = mak.page; mak.page = path => path.startsWith("/net-takoi-stranitsy") ? page(GOOD) : inner(path);
     const all = await checked(undefined, {}, "mak");
     mak.page = inner;
-    ok(all.pages.join() === "/,/about,/menu" && all.errors.some(e => e.rule === "страница 404" && /кодом 200/.test(e.what)), "without parameters — the pages of the menu; a wrong address that answers 200 is an error");
+    ok(all.pages.join() === "/,/about,/menu" && all.remarks.some(e => e.rule === "страница 404" && /кодом 200/.test(e.what)), "without parameters — the pages of the menu; a wrong address that answers 200 is a remark: the engine cannot correct it");
+    const stuck = bare(), again = []; for (let i = 0; i < 3; i++) again.push(JSON.parse((await siteCheck(stuck, {pages: ["/b-cart", ...(i === 2 ? ["/b-no-h1"] : [])]})).text));
+    ok(again[0].errors.length === 1 && again[1].errors.length === 1 && again[2].errors.every(e => e.rule === "h1") && again[2].remarks.some(e => e.rule === "магазин не нужен" && /называлось уже дважды/.test(e.fix)), "what is common for the site and is not corrected in two checks becomes a remark; the page's own error stays an error");
     const before = rosa.requests.length, some = await checked(["/b-link", "/moved", "/logo.png", "/zzz"], {}), asked = rosa.requests.slice(before);
     ok(some.notChecked.length === 2 && some.notChecked.some(t => /\/moved — страница ведёт на другой адрес/.test(t)) && some.errors.some(e => /ошибка 404/.test(e.what) && e.where.includes("/zzz")), "a redirect and a file are «not checked», a page asked for that is not there is an error");
     ok(asked.every(q => q.path.startsWith("/tools/") || (q.method === "GET" && !q.headers.authorization)) && asked.some(q => q.headers["user-agent"] === phoneAgent("")), "only GET, no key to the pages, a phone is a phone for the site");
@@ -192,7 +196,7 @@ try {
       "a new error: one more turn by itself, the engine corrects it, the page is checked again");
     rosa.pages.get(2).description_full = GOOD;
     const left = await go(change(2, wide));
-    ok(turns(left) === 2 && /^Проверка сайта: осталась 1 ошибка|осталось 2 ошибки/.test(lineOf(left)) && /страница шире экрана/.test(lineOf(left)) && left.status === "succeeded", "not corrected: no third turn, the line says what is left: " + lineOf(left));
+    ok(turns(left) === 2 && /^Проверка сайта: осталась 1 ошибка: страница шире экрана[^;]*\(«Хлеб на закваске»\)\.$/.test(lineOf(left)) && /страница шире экрана/.test(lineOf(left)) && left.status === "succeeded", "not corrected: no third turn, the line says what is left: " + lineOf(left));
     }
     if (part("runs-2")) {
     const remark = await go(change(3, GOOD + '<div><button style="padding:0;height:20px">Купить</button></div>'));
