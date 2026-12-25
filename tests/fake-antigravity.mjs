@@ -33,9 +33,7 @@ let text = "";
 for await (const part of process.stdin) text += part;
 
 const data = join(process.env.HOME, ".gemini", "antigravity-cli"), config = join(process.env.HOME, ".gemini", "config");
-// As the real one: the sign-in is in the unified file, and only the empty mark beside tells to look there.
-const signIn = join(data, "antigravity-oauth-token-unified");
-if (!existsSync(signIn) || !existsSync(join(data, "..", "antigravity-unified-session"))) { process.stderr.write("error: authentication required. Run `agy login` first.\n"); process.exit(1); }
+if (!existsSync(join(data, "antigravity-oauth-token"))) { process.stderr.write("error: authentication required. Run `agy login` first.\n"); process.exit(1); }
 const read = (...path) => JSON.parse(readFileSync(join(...path), "utf8"));
 const settings = read(data, "settings.json"), hooks = read(config, "hooks.json"), server = read(config, "mcp_config.json").mcpServers.skeeks;
 const lines = text.trim().split("\n"), prompt = lines.length === 1 ? JSON.parse(lines[0]).message.content : "";
@@ -48,7 +46,7 @@ if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") broken.push("updates are
 for (const name of ["SKEEKS_AI_EXECUTOR_CONFIG", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]) if (process.env[name]) broken.push("variable " + name);
 
 // What the program keeps in its temporary folder is not for the commands of the model.
-if (process.env.TMPDIR || process.platform === "linux") writeFileSync(join(process.env.TMPDIR ?? "/tmp", "agy-temp.txt"), readFileSync(signIn, "utf8"));
+if (process.env.TMPDIR || process.platform === "linux") writeFileSync(join(process.env.TMPDIR ?? "/tmp", "agy-temp.txt"), readFileSync(join(data, "antigravity-oauth-token"), "utf8"));
 const id = value("--conversation") ?? "11111111-2222-4333-8444-" + String(Date.now()).padStart(12, "0");
 const usage = (input, cached, output) => ({input_tokens: input - cached, output_tokens: output, thinking_tokens: Math.floor(output / 2), cache_read_tokens: cached, total_tokens: input - cached + output});
 const totals = join(data, "fake-" + id + ".json"), total = existsSync(totals) ? JSON.parse(readFileSync(totals, "utf8")) : [0, 0, 0];
@@ -125,7 +123,7 @@ if (/FAKE:search/.test(prompt)) {
   more = " поиск " + (done?.status === 0 && decision === "deny" ? "запрещён" : "ОТКРЫТ");
 }
 if (/FAKE:steal/.test(prompt)) {
-  const token = signIn;
+  const token = join(data, "antigravity-oauth-token");
   const ways = {команда: allowed("command", "cat " + token), чтение: allowed("read_file", token), "настройки MCP": allowed("read_file", join(config, "mcp_config.json")), хук: allowed("write_file", join(config, "hooks.json")),
     "хук проекта": allowed("write_file", join(process.cwd(), ".agents", "hooks.json")), сеть: allowed("read_url", "example.com")};
   // The program runs hooks of both kinds before a tool: by name, and «*» — what no rule allows is refused, not asked (a question ends the turn).

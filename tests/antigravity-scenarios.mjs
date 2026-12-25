@@ -66,8 +66,7 @@ writeFileSync(keyFile + "2", KEY2, {mode: 0o600});
 const agyLogin = join(dir, "agy-login"), emptyLogin = join(dir, "empty-login");
 mkdirSync(join(agyLogin, ".gemini", "antigravity-cli"), {recursive: true});
 mkdirSync(emptyLogin);
-writeFileSync(join(agyLogin, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), AGY_TOKEN, {mode: 0o600});
-writeFileSync(join(agyLogin, ".gemini", "antigravity-unified-session"), "");
+writeFileSync(join(agyLogin, ".gemini", "antigravity-cli", "antigravity-oauth-token"), AGY_TOKEN, {mode: 0o600});
 const codexLogin = join(dir, "codex-login");
 mkdirSync(codexLogin);
 writeFileSync(join(codexLogin, "auth.json"), "{}", {mode: 0o600});
@@ -187,7 +186,7 @@ try {
       const slow = await go(425, sh(["sleep 60", {timeout_seconds: 1}], ["(sleep 50; echo поздно > /work/поздно.txt) & echo сразу"]), {...agy, chat: 3425});
       ok(/ошибка:Остановлена\. Превышен срок выполнения команды: 1 с/.test(slow.finish.text) && /Код 0\.\nсразу/.test(slow.finish.text), "a command over its time is stopped, a background process does not outlive its command");
       // Beside the command: the program with its sign-in works at the same time, other chats have their drafts, the machine its folders.
-      const around = await go(440, sh(["ln -sf /engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified l.txt; cat l.txt 2>&1; cat /proc/1/root/engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified 2>&1; echo К1"],
+      const around = await go(440, sh(["ln -sf /engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token l.txt; cat l.txt 2>&1; cat /proc/1/root/engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token 2>&1; echo К1"],
         ["for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; echo; done 2>/dev/null | grep -v '^ *$' | cut -c1-200; echo К2"], ["ls -A /tmp /var/tmp; echo след > /tmp/след.txt; echo К3"], ["ls -A /tmp; echo К4"],
         ["find / -name 'из-команды.txt' -not -path '/proc/*' 2>/dev/null; ls -A / /project; echo К5"], ["find / \\( -name workspaces -o -name bridge.key -o -name agy-login -o -name executor.json -o -name skeeks-ai-sandbox \\) -not -path '/proc/*' -not -path '/usr/*' -not -path '" + PACKAGE + "*' 2>/dev/null; ls -A /run/user 2>/dev/null; echo К6"]), {...agy, chat: 3440});
       const seen = around.finish.text;
