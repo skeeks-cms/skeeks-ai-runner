@@ -558,6 +558,29 @@ bash /opt/skeeks-ai-executor/ops/sandbox/install.sh
 
 Сдача итога повторяема: закрытый запуск отвечает `{"done":true}`, повтор того же итога ничего не дублирует. Поэтому итог, на который пришли сеть, 5xx или `{accepted:false}`, исполнитель передаёт снова через паузы `runs.finishRetrySeconds` и никогда не выполняет поручение заново ради потерянного итога. Не принятый итог (паузы кончились или связь пропала во время повторов) — журнал `run.finish.rejected` вместо `run.failed`, а `GET /runs/{run}` говорит `answer: "rejected"`.
 
+### Разговор с гостем (`POST /talk`)
+
+`src/executor/talk.mjs`: слова на входе, один объект JSON на выходе. Нет движка, папки, среды запуска, инструментов и CRM. Правила разговора, схему и пределы присылает сервис (`cms-ai-service`, `SiteTalk`).
+
+```json
+"talk": {"provider": "deepseek", "url": "https://api.provider.example/chat/completions", "model": "<модель>", "params": {"thinking": {"type": "disabled"}}}
+```
+
+| Поле | |
+|---|---|
+| `provider` | имя из `sandbox.gateway.providers`: оттуда берётся файл ключа |
+| `url` | полный адрес обращения, на том же узле, что `baseUrl` поставщика, иначе служба не запустится |
+| `model`, `params` | модель и дополнительные поля; `messages`, `tools`, `stream`, `response_format`, `max_tokens` задаёт программа |
+| `auth` | `bearer` (по умолчанию) или `x-api-key`; от `auth` поставщика не зависит |
+| `maxConcurrent` 2, `maxWaiting` 4, `waitSeconds` 5 | своя очередь; места поручений она не занимает |
+| `timeoutSeconds` 12, `maxTokens` 1500 | сервис ждёт два обращения подряд, поэтому срок не больше 15 |
+
+Без раздела — 404, как у исполнителя, который разговора не знает.
+
+Запрос: `{version: 1, system, messages: [{role: user|assistant, text}], heard: [слова человека]}` и ключ моста. Ответ: `{answer, unheard, usage: {input, cached, output}, model, spoke}`. Из `answer.set` вынуты поля, которых человек не говорил, они названы в `unheard` с числами. Сверка — `heardAs` брифа и любое число в любом поле; пересказ числа («полторы тысячи», «с полдевятого», 12.06) принимается, год, которого не называли, из даты убирается.
+
+Отказ: `{error, reason, usage?}`, `reason` — `busy`, `draining`, `request`, `answer` (не JSON, вызов инструмента, обрыв), `balance`, `key`, `limit`, `timeout`, `engine`. Слов гостя и ответа поставщика нет ни в отказе, ни в журнале (`talk.end`: итог, время, токены). Проверка — `tests/talk-scenarios.mjs`.
+
 ### Порядок и гарантии
 
 1. Сервис записывает аренду, затем `POST /runs`; исполнитель отвечает сразу и работает в фоне.

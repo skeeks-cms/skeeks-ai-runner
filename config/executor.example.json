@@ -55,5 +55,6 @@
     "gateway": {"providers": {"kimi": {"baseUrl": "https://api.provider.example/anthropic", "keyFile": "/etc/skeeks-ai-executor/keys/kimi.key", "auth": "bearer"}}},
     "linux": {"manager": "user", "readOnlyPaths": ["/opt/skeeks-ai/engines"]}
   },
+  "talk": {"enabled": false, "provider": "kimi", "url": "https://api.provider.example/chat/completions", "model": "<модель>"},
   "log": {"level": "info"}
 }

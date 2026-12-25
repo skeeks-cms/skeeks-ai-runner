@@ -9,6 +9,7 @@ import {normalizeImages} from "./images.mjs";
 import {normalizeSites, siteHost} from "./targets.mjs";
 import {normalizeWeb} from "./web-view.mjs";
 import {normalizeCheck} from "./site-check.mjs";
+import {normalizeTalk} from "./talk.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -355,6 +356,8 @@ export function normalize(raw, base = process.cwd()) {
   }
   // The shared picture generator of every engine (images.mjs, the image_generate tool); null — the tool refuses.
   config.images = normalizeImages(raw.images, config.engines, value => expand(value, base), problems);
+  // A talk with a guest without an engine (talk.mjs); null — POST /talk answers 404, as an executor that does not know it.
+  config.talk = normalizeTalk(raw.talk, config.sandbox.gateway.providers, problems);
   if (!Object.keys(config.engines).length) problems.push("engines — не включён ни один движок (enabled: true)");
   const ids = Object.entries(config.engines).map(([id, engine]) => engine.id ?? (engine.kind === "claude" ? "claude-" + engine.profile : id));
   for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) problems.push("engines — два движка с одним именем профиля «" + id + "»");
