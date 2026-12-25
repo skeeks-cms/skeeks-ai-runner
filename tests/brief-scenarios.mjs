@@ -108,6 +108,11 @@ try {
     const still = "@keyframes a{from{opacity:0}}@media(prefers-reduced-motion:no-preference){", go = '<a class="go" href="#" style="display:inline-block;padding:14px">Написать</a>';
     const what = async (css, more = "") => { const x = await measure(H + go + more, still + css + "{animation:a 1s}}"); return x.moves ? "moves" : x.trifle ? "trifle" : "still"; };
     ok(await what(".go") === "trifle" && await what("h1") === "moves" && await what("main") === "moves" && await what(".none") === "still" && await what("path", '<svg width="700" height="400"><path d="M0 0L700 400" stroke="#000"/></svg>') === "moves" && await what("i", "<i style=\"display:block;width:20px;height:20px\"></i>") === "trifle", "motion of a button or a dot is not motion of the first screen; of the heading, the ground and a drawing it is");
+    // The size does not make a button the first screen, and a button inside does not make the ground a trifle.
+    const big = '<a class="big" href="#" style="display:block;width:700px;height:160px;background:#b33"><span style="display:block;height:150px">Записаться</span></a>', tile = '<a class="tile" href="#" style="display:block;width:700px;height:300px">' + H + "</a>", ground = '<section class="ground" style="width:1200px;height:500px;background:#eec">' + go + "</section>";
+    const of = async (css, body) => { const x = await measure(body, still + css + "{animation:a 1s}}"); return x.moves ? "moves" : x.trifle ? "trifle" : "still"; };
+    const sizes = [await of(".big", H + big), await of(".big span", H + big), await of(".big", H + big.replace("<a", "<button").replace("</a>", "</button>")), await of(".tile", tile), await of(".ground", H + ground)];
+    ok(sizes.join() === "trifle,trifle,trifle,trifle,moves", "a large button and a link around the heading are still a button; the ground with a button inside is the first screen: " + sizes);
     seen = await measure(H + "<p>Хлеб</p>", "@keyframes a{to{opacity:.5}}h1{animation:a 9s infinite}");
     ok(seen.running.length === 1 && !seen.own, "motion that goes on for a person who has switched it off");
     seen = await measure('<div style="display:flex"><div style="flex:1"><h3>Телефон</h3></div><div style="flex:1"><h3>Email</h3></div><div style="flex:1"><h3>Время работы</h3><p>09:00 - 18:00</p></div></div>');
