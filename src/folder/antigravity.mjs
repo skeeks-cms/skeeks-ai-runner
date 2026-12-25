@@ -1,4 +1,4 @@
-import {existsSync} from "node:fs";
+import {lstatSync, readdirSync} from "node:fs";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
 import {troubleEvent, troubleOf} from "./limits.mjs";
@@ -21,6 +21,7 @@ export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravit
  * The sign-in lies in the engine's folder, where the program needs it, and every command of the model runs as the same user: a shell
  * reads it (checked in the closed environment 2026-12-25). So the model has no shell here, nothing it writes may become a command
  * (hooks, MCP servers, plugins of the workspace), and its file tools do not reach the sign-in. It is the program that keeps these rules.
+ * Commands go through the executor instead (shell_run, src/executor/shell.mjs), where the sign-in does not exist.
  * The web is the executor's mediator's; pictures are image_generate's; a subagent's tokens are not in the documented output.
  */
 const DENIED_TOOLS = ["run_command", "manage_task", "search_web", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents", "swarm", "run_workflow", "schedule"];
@@ -31,8 +32,12 @@ const ONLY_GRANTED = '{"decision":"deny_unless_prior_grant","reason":"Not allowe
  * What the program runs or loads from the project itself, trusted or not (seen in 1.6.4: hooks, MCP servers and plugins of these three
  * folders were started at once): a draft with any of it is refused, and the model may not write there.
  */
-const WORKSPACE_DIRS = [".agents", ".agent", "_agents", ".gemini"];
+export const WORKSPACE_DIRS = [".agents", ".agent", "_agents", ".gemini"];
 export const WORKSPACE_CODE = [".gemini", ...WORKSPACE_DIRS.slice(0, 3).flatMap(dir => ["hooks.json", "mcp_config.json", "plugins", "plugins.json", "agents", "agents.json", "workflows"].map(name => dir + "/" + name))];
+/** Something is there: an empty folder is not code (a mount point a broken command may leave, shell.mjs); a link is not looked through. */
+const present = path => {
+  try { return !lstatSync(path).isDirectory() || readdirSync(path).length > 0; } catch { return false; }
+};
 const EFFORT = /-(?:low|medium|high|xhigh)$/;
 
 /** «gemini-4-neon» + «high» → the program's own name «gemini-4-neon-high»; any other model keeps its name and gets --effort. */
@@ -46,6 +51,8 @@ export function modelArgs(model, effort) {
 export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "gemini-4-neon", env: extra = {}} = {}) {
   return {
     personal: true,
+    // No shell of its own: commands are the executor's tool shell_run, each in an environment without this folder (shell.mjs).
+    commands: "apart",
     loginFiles: LOGIN_FILES,
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
@@ -56,7 +63,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
       return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 5) ? "программа Antigravity CLI версии " + brief(line, 40) + ", адаптер рассчитан на 1.5 и новее" : null;
     },
     launch({ctx, prompt, home, draftReal, session, model, effort, mcp}) {
-      const found = draftReal ? WORKSPACE_CODE.find(name => existsSync(join(draftReal, ...name.split("/")))) : null;
+      const found = draftReal ? [...WORKSPACE_CODE.filter(name => present(join(draftReal, ...name.split("/")))), ...WORKSPACE_DIRS.filter(name => { try { return lstatSync(join(draftReal, name)).isSymbolicLink(); } catch { return false; } })][0] : null;
       if (found) throw Object.assign(new Error("В папке проекта есть «" + found + "»: программа этого движка выполнила бы его сама. Уберите его из проекта или выберите другой движок."), {engineFailure: true});
       const p = pathsOf(ctx), own = name => p.join(home, ...name.split("/"));
       const settings = {

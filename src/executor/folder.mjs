@@ -153,6 +153,8 @@ export function promptParts(ctx, s, {currentUser, site, skills, policy, outcome,
     "- Если image_generate отказал или недоступен, не ищи обходных путей: скажи сотруднику, что картинку создать не удалось и почему.",
     "",
     "## Программы и пакеты",
+    // An engine without a shell of its own (shell.mjs); for the others the rules are the ones there were.
+    s.engine?.commands !== "apart" ? null : ctx.isolated ? "- Команды выполняй только инструментом shell_run сервера skeeks: своей командной строки у тебя здесь нет." : "- Командной строки в этой работе нет: обходись файлами и инструментами.",
     "- Есть обычные средства: python3 (numpy и Pillow, если они есть на машине), ImageMagick (magick или convert), git, node. Системные пакеты (apt, sudo) не ставятся.",
     // Documents (sandbox/tools.mjs): only what the environment has; without it the line is not there and the rules are as before.
     ...(documents ? [documents] : []),
@@ -509,6 +511,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     } finally {
       clearTimeout(idleTimer);
       clearTimeout(endTimer);
+      s.stopCommands?.();
       mcp.stop();
       await loginBack(copied, run.log, run.id);
     }

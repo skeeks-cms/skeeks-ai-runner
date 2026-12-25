@@ -61,6 +61,7 @@ export function validateSpec(spec) {
   if (!Number.isSafeInteger(spec.projectId) || spec.projectId < 1) bad("не задан номер проекта (projectId)");
   if (spec.runId !== undefined && !/^[A-Za-z0-9_-]{1,40}$/.test(String(spec.runId))) bad("номер запуска (runId) — латинские буквы, цифры, дефис");
   if (spec.gitDir !== undefined && spec.gitDir !== null && typeof spec.gitDir !== "string") bad("Git черновика (gitDir) — путь");
+  if (spec.closed !== undefined && (!Array.isArray(spec.closed) || spec.closed.some(name => typeof name !== "string" || !/^[._A-Za-z][A-Za-z0-9._-]{0,63}$/.test(name) || name === "." || name === ".."))) bad("закрытые папки (closed) — имена папок в корне черновика");
   if (spec.setup !== undefined && typeof spec.setup !== "function") bad("подготовка запуска (setup) — функция");
   const names = new Set();
   for (const service of spec.services ?? []) {

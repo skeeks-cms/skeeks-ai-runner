@@ -20,6 +20,7 @@ import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
 import {askSections} from "./brief-turn.mjs";
+import {shellOf, shellTool} from "./shell.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
@@ -374,6 +375,7 @@ export function runTools(s) {
           next: say("Файл в рабочей папке. Посмотри его, если нужно; чтобы сотрудник увидел картинку в чате — attach_to_answer с этим path.")});
       },
     },
+    ...(shellOf(s) ? [shellTool(s, {object, note, refuse, say})] : []),
     {
       name: "attach_to_answer",
       description: "Приложить файл из рабочей папки (путь относительно неё) к ответу: сотрудник скачает его из чата. До " + MAX_FILES + " файлов на ответ.",

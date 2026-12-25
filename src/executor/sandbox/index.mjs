@@ -17,6 +17,7 @@ export {SandboxError, REASONS} from "./launch.mjs";
  *     draftDir,                   // the run's folder, writable            → ctx.workDir
  *     projectDir,                 // the project's folder, read-only        → ctx.projectDir
  *     engineDir,                  // the engine's service folder, writable  → ctx.engineDir
+ *     closed: [".name"],          // names of folders of the draft's root an empty read-only one stands in for (linux only)
  *     projectId, runId,
  *     limits: {timeoutSeconds, memoryMb, cpuPercent, tasks, diskMb, fileMb},   // not above the configured ones
  *     network: {allow: ["site.example"], internet: "read" | "off"} | false,

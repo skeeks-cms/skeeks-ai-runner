@@ -134,7 +134,7 @@ if (/FAKE:tools/.test(prompt)) {
 }
 for (const [, name, json] of prompt.matchAll(/FAKE:mcp=(\w+):(\S+)/g)) {
   const result = await rpc("tools/call", {name, arguments: JSON.parse(json)});
-  more += " " + name + "=" + (result.isError ? "ошибка:" : "") + result.content.map(part => part.type === "image" ? "[снимок " + part.mimeType + " " + part.data.length + "]" : part.text.slice(0, 160)).join("");
+  more += " " + name + "=" + (result.isError ? "ошибка:" : "") + result.content.map(part => part.type === "image" ? "[снимок " + part.mimeType + " " + part.data.length + "]" : part.text.slice(0, 700)).join("");
 }
 more += await proposeMemory(prompt, server.serverUrl, server.headers.Authorization.slice(7));
 const answer = "Подставной Antigravity: готово, модель " + value("--model") + "." + more;

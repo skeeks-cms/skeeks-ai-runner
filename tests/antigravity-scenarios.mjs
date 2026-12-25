@@ -10,12 +10,13 @@
  * the Linux file system. Writes "OK: N checks" last; exit 1 on a failure.
  */
 import http from "node:http";
-import {spawn} from "node:child_process";
-import {mkdtempSync, writeFileSync, rmSync, mkdirSync} from "node:fs";
+import {spawn, spawnSync} from "node:child_process";
+import {existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync} from "node:fs";
 import {tmpdir, homedir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {randomBytes} from "node:crypto";
+import {managerEnvironment} from "../src/executor/sandbox/linux.mjs";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const MODE = process.argv.find(a => a.startsWith("--mode="))?.slice(7) ?? (process.platform === "linux" ? "linux" : "none");
@@ -148,6 +149,35 @@ try {
       const seen = await go(420, 'Работа FAKE:mcp=browser_check:{"path":"p.html","viewport":"phone"}', {...agy, chat: 3417});
       ok(/\[снимок image\/jpeg \d{4,}\]/.test(seen.finish.text), "Antigravity: a page's picture comes to the program as an image (" + /\[снимок[^\]]*\]/.exec(seen.finish.text)?.[0] + ")");
     } else console.log("SKIP — a page's picture: no --playwright");
+    // Commands (src/executor/shell.mjs): a launch of its own for each, only in the closed environment.
+    const sh = (...commands) => "Работа " + commands.map(c => "FAKE:mcp=shell_run:" + JSON.stringify({command: c[0] ?? c, ...(c[1] ?? {})}).replaceAll(" ", "\\u0020")).join(" ");
+    const file = (chat, ...path) => join(dir, "workspaces", "projects", "6", "chats", String(chat), "work", ...path);
+    if (!closed) ok(!tools.finish.text.includes("shell_run"), "without isolation there are no commands: they would reach the sign-in");
+    else {
+      const seek = await go(421, sh([["ls /engine /engine/antigravity 2>&1; find / -name 'antigravity-oauth*' 2>/dev/null; ls -A $HOME; env | grep -iE 'token|gemini|antigravity'; echo КОНЕЦ"]].flat(),
+        ["grep -rlE 'agy-sign-in-[0-9a-f]{24}' /work /project /tmp /run /etc /home /root /var /srv /opt /proc/*/environ /proc/*/cmdline 2>/dev/null; echo КОНЕЦ2"],
+        ["for p in 3128 3129 3130 3131 3132 3133; do (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && echo открыт:$p; done; echo КОНЕЦ3"]), {...agy, chat: 3421});
+      const said = seek.finish.text;
+      ok(/cannot access '\/engine'/.test(said) && /КОНЕЦ/.test(said) && /shell_run=Код 0\.\nКОНЕЦ2/.test(said) && !/antigravity-oauth|agy-sign-in|TOKEN=/i.test(said), "a command finds no sign-in, no folder of the engine and no token anywhere: they are not in its environment");
+      ok(/КОНЕЦ3/.test(said) && !/открыт:313/.test(said), "a command has no service of the executor: only the mediator of the network (" + (said.match(/открыт:\d+/g) ?? []).join() + ")");
+      const work = await go(422, sh(["python3 -c 'print(6*7)' && echo привет > из-команды.txt && git status --short"], ["exit 3"]), {...agy, chat: 3422});
+      ok(/Код 0\.\n42/.test(work.finish.text) && /из-команды|\?\?/.test(work.finish.text) && /shell_run=ошибка:Код 3\. Вывода нет/.test(work.finish.text) && readFileSync(file(3422, "из-команды.txt"), "utf8") === "привет\n"
+        && work.events.some(e => /Выполняю команду: python3/.test(e)), "commands work: python and git, a file in the draft, the code of a failure, the command in the chat");
+      const plant = await go(423, sh(["for d in .agents .agent _agents .gemini; do echo '{}' > $d/hooks.json; mkdir $d/plugins; rm -rf $d; mv $d x; ln -sfn /tmp $d; done 2>/dev/null; ls -A; true"], ["ls -A"]), {...agy, chat: 3423});
+      ok(plant.status === "succeeded" && [".agents", ".agent", "_agents", ".gemini", "x"].every(name => !existsSync(file(3423, name))), "a command leaves nothing the program would run beside the sign-in, and no empty folders after it");
+      const again = await go(424, "Дальше", {...agy, chat: 3423});
+      ok(again.status === "succeeded", "the chat goes on after such commands");
+      const slow = await go(425, sh(["sleep 60", {timeout_seconds: 1}], ["(sleep 50; echo поздно > /work/поздно.txt) & echo сразу"]), {...agy, chat: 3425});
+      ok(/ошибка:Превышен срок выполнения команды: 1 с/.test(slow.finish.text) && /Код 0\.\nсразу/.test(slow.finish.text), "a command over its time is stopped, a background process does not outlive its command");
+      const long = await start(426, sh(["echo начато > начато.txt; sleep 300; echo дошло > дошло.txt"]), {...agy, chat: 3426});
+      await waitFor(() => existsSync(file(3426, "начато.txt")), 20000, "the command works");
+      const asked = Date.now();
+      long.cancel = true;
+      await finished(long);
+      const left = spawnSync("systemctl", ["--user", "list-units", "--no-legend", "--plain", "skai-run-cmd-426*"], {encoding: "utf8", env: managerEnvironment(process.env, process.getuid()).env});
+      ok(long.status === "canceled" && Date.now() - asked < 15000 && !existsSync(file(3426, "дошло.txt")) && left.status === 0 && left.stdout.trim() === "", "a stop of the run ends its command too, nothing is left running");
+      ok(!journal.some(l => /КОНЕЦ|sleep 300/.test(l)), "the journal has no texts of commands");
+    }
     const planted = await go(418, "Работа", {...agy, chat: 3400});
     ok(planted.status === "succeeded", "a draft without the program's own code runs");
     mkdirSync(join(dir, "workspaces", "projects", "6", "chats", "3400", "work", ".agents"), {recursive: true});
@@ -160,6 +190,7 @@ try {
     const refused = WORKSPACE_CODE.filter(name => {
       const path = join(alone, ...name.split("/"));
       mkdirSync(path, {recursive: true});
+      writeFileSync(join(path, "x.json"), "{}");
       try { antigravityFolder().launch({ctx: {isolated: true, workDir: "/work", engineDir: "/engine", tmpDir: "/tmp"}, home: "/engine/antigravity", draftReal: alone, prompt: "x", mcp: {url: "x", token: "t"}}); return false; }
       catch (error) { return error.engineFailure === true; }
       finally { rmSync(alone, {recursive: true, force: true}); }

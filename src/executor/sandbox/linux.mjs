@@ -112,6 +112,8 @@ export function createLinuxSandbox(config, {log} = {}) {
     mkdirSync(join(runtimeRoot, "etc"), {recursive: true, mode: system ? 0o711 : 0o700});
     chmodSync(runtimeRoot, system ? 0o711 : 0o700);
     chmodSync(join(runtimeRoot, "etc"), system ? 0o755 : 0o700);
+    mkdirSync(join(runtimeRoot, "etc", "empty"), {recursive: true});
+    chmodSync(join(runtimeRoot, "etc", "empty"), 0o555);
     const files = {
       passwd: "skai:x:" + INSIDE_UID + ":" + INSIDE_UID + ":SkeekS AI:/tmp:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/:/usr/sbin/nologin\n",
       group: "skai:x:" + INSIDE_UID + ":\nnogroup:x:65534:\n",
@@ -145,6 +147,8 @@ export function createLinuxSandbox(config, {log} = {}) {
     // log work inside, a commit does not — the executor commits outside. A `.git` of the draft itself is read-only too.
     if (spec.gitDir) args.push("--ro-bind", spec.gitDir, "/work/.git");
     else if (cfg.protectGit && existsSync(join(spec.draftDir, ".git"))) args.push("--ro-bind", join(spec.draftDir, ".git"), "/work/.git");
+    // Folders of the draft closed for this command: an empty read-only one in the place of each (spec.closed).
+    for (const name of spec.closed ?? []) args.push("--ro-bind", join(runtimeRoot, "etc", "empty"), "/work/" + name);
     if (spec.projectDir) args.push("--ro-bind", spec.projectDir, "/project");
     if (spec.engineDir) args.push("--bind", spec.engineDir, "/engine");
     // The mark of a started command (see `started` in run): the only file of the runtime folder writable inside.
@@ -252,9 +256,10 @@ export function createLinuxSandbox(config, {log} = {}) {
     };
     // bwrap creates the mount point of /work/.git in the draft: an empty folder that is removed after the launch.
     const gitPoint = spec.gitDir && !existsSync(join(spec.draftDir, ".git")) ? join(spec.draftDir, ".git") : null;
+    const closedPoints = (spec.closed ?? []).map(name => join(spec.draftDir, name)).filter(path => !existsSync(path));
     const release = async () => {
       await egress?.close(); await gateway?.close(); await closeServices(started);
-      if (gitPoint) { try { rmdirSync(gitPoint); } catch {} }
+      for (const point of [gitPoint, ...closedPoints]) if (point) { try { rmdirSync(point); } catch {} }
       rmSync(runDir, {recursive: true, force: true});
     };
     try { await spec.setup?.(ctx); } catch (error) { await release(); throw error; }
