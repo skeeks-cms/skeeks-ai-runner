@@ -627,7 +627,7 @@ bash /opt/skeeks-ai-executor/ops/sandbox/install.sh
 
 Без раздела — 404, как у исполнителя, который разговора не знает.
 
-Запрос: `{version: 1, system, messages: [{role: user|assistant, text}], heard: [слова человека]}` и ключ моста. Ответ: `{answer, unheard, usage: {input, cached, output}, model, spoke}`. Из `answer.set` вынуты поля, которых человек не говорил, они названы в `unheard` с числами. Сверка — `heardAs` брифа и любое число в любом поле; пересказ числа («полторы тысячи», «с полдевятого», 12.06) принимается, год, которого не называли, из даты убирается.
+Запрос: `{version: 1, system, messages: [{role: user|assistant, text}], heard: [слова человека], known?: "значения брифа"}` и ключ моста. Ответ: `{answer, unheard, untold, usage: {input, cached, output}, model, spoke}`. Из `answer.set` вынуты поля, которых человек не говорил, они названы в `unheard` с числами. Сверка — `heardAs` брифа и любое число в любом поле; пересказ числа («полторы тысячи», «с полдевятого», 12.06) принимается, год, которого не называли, из даты убирается. `content.facts` сверяется построчно: выдуманный факт не уносит соседние. `untold` — что сказано в последних словах, а в `known` и `set` этого нет (та же проверка, что до `build`); без `known` пусто.
 
 Отказ: `{error, reason, usage?}`, `reason` — `busy`, `draining`, `request`, `answer` (не JSON, вызов инструмента, обрыв), `balance`, `key`, `limit`, `timeout`, `engine`. Слов гостя и ответа поставщика нет ни в отказе, ни в журнале (`talk.end`: итог, время, токены). Проверка — `tests/talk-scenarios.mjs`.
 
