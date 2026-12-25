@@ -15,12 +15,13 @@ import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs"
 import * as probe from "../src/executor/page-probe.mjs";
 import {readFileSync, rmSync} from "node:fs";
 import {judgeScenes, shareOf, untold} from "../src/executor/scene-rules.mjs";
+import {typeset, typesetArgs} from "../src/executor/typeset.mjs";
 import {motionOf} from "../src/executor/site-check.mjs";
 import {spawnSync} from "node:child_process";
 import {judgePictures} from "../src/executor/picture-rules.mjs";
 import {forSite} from "../src/executor/pictures.mjs";
 import {imageInfo} from "../src/images/index.mjs";
-import {forbidden, requestFor, withPictures} from "../src/executor/site-pictures.mjs";
+import {forbidden, requestFor, sitePictures, withPictures} from "../src/executor/site-pictures.mjs";
 import {DRAWING_LIMITS, drawingRules, drawingRefusal, drawnLine, judgeDrawing, svgsOf, svgTroubles} from "../src/executor/drawing.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
@@ -227,6 +228,17 @@ try {
     await b.close();
   }
 
+  // ---------- spaces that do not break ----------
+  if (want("said")) {
+    const t = typeset, same = x => t(x) === x;
+    ok(t("<p>Ржаной 250 г, 9:00 до 19:00</p>") === "<p>Ржаной 250&nbsp;г, 9:00&nbsp;до&nbsp;19:00</p>" && t("<li>17 км, 3 часа, 1 900 ₽ с лодки</li>") === "<li>17&nbsp;км, 3&nbsp;часа, 1&nbsp;900&nbsp;₽ с лодки</li>" && t("<p>с 9:00 до 19:00, 7:00 – 21:00</p>") === "<p>с&nbsp;9:00&nbsp;до&nbsp;19:00, 7:00&nbsp;–&nbsp;21:00</p>", "a number and its unit, the hours: " + t("<li>17 км, 3 часа, 1 900 ₽ с лодки</li>"));
+    ok(t("<b>250</b> г и 5\n кг") === "<b>250</b>&nbsp;г и 5&nbsp;кг" && t("<td>250</td><td> г</td>") === "<td>250</td><td> г</td>", "over an inline tag, never over a cell");
+    ok(["<a href=\"/a 5 кг\" title='9:00 до 19:00'>x</a>", "<style>.a{margin:0 5 г}</style>", "<!-- 5 кг -->", "<pre>5 кг</pre>", "<p>5&nbsp;кг, 5\u00a0кг</p>", "<p>+7 495 000-56-78</p>", "<p>дом 5 готов, 8 маршрутов, 3 лодки</p>", "<svg><text>5 кг</text></svg>", "<p>без чисел</p>"].every(same), "tags, styles, comments, a phone and other words are as they were");
+    const a = typesetArgs({id: 5, name: "5 кг", attributes: {name: "<b>5 кг</b>", description_full: "<p>5 кг</p>", view_file: "html-content"}, config: {css_code: "a{b:5 г}", header_custom_html: "<b>9:00 до 19:00</b>"}});
+    ok(a.name === "5 кг" && a.attributes.name === "<b>5 кг</b>" && a.attributes.description_full === "<p>5&nbsp;кг</p>" && a.config.css_code === "a{b:5 г}" && a.config.header_custom_html.includes("&nbsp;") && a.id === 5, "only pages, the header and the footer: " + JSON.stringify(a));
+    ok(t(t("<p>с 9:00 до 19:00, 1 900 ₽</p>")) === t("<p>с 9:00 до 19:00, 1 900 ₽</p>") && (() => { const at = Date.now(); t("<p>" + "5 кг и <b ".repeat(20000)); return Date.now() - at < 3000; })(), "twice is as once, a broken page takes no time");
+  }
+
   // ---------- the pictures ----------
   const MANNER = {code: "gouache", photo: false, say: "плакатная гуашь: плотные мазки", prompt: "Gouache poster illustration. No people, no faces, no hands. No text"};
   if (want("pictures")) {
@@ -236,8 +248,29 @@ try {
     ok(["ржаной хлеб на доске", "круассан крупно", "дом у озера в соснах", "библиотека с окнами"].every(x => /Нет её фото/.test(no(x) ?? "")), "nor his goods and works by their names");
     ok(["колосья ржи в утреннем свете", "мука на тёмном столе", "сосны у воды без людей", "медная турка", "пламя в печи"].every(x => no(x) === null) && no("фасад дома", {kind: "resume", fields: {}}) === null, "things, materials, nature and imaginary places are");
     const asked = requestFor({subject: " колосья ржи ", empty: "left"}, b({}));
-    ok(asked.startsWith("колосья ржи\n") && asked.includes(MANNER.prompt) && asked.includes("Palette, the same for every picture of the site: ягода") && /keep the left half calm and almost empty/.test(asked) && requestFor({subject: "x"}, b({fields: {"look.colors": field("пудра и олива")}})).includes("пудра и олива"), "every request has the manner, the palette and the empty side of the program, his own colours first");
+    ok(asked.includes("\nколосья ржи\n") && asked.includes(MANNER.prompt) && asked.includes("in harmony with, they do not change the colour mode: ягода") && /keep the left half calm and almost empty/.test(asked) && requestFor({subject: "x"}, b({fields: {"look.colors": field("пудра и олива")}})).includes("пудра и олива"), "every request has the manner, the palette and the empty side of the program, his own colours first");
 
+    // One colour mode for the series, in the same words for every picture: a palette with «один насыщенный цвет» is of the site.
+    const mode = (subject, more) => requestFor({subject}, b(more)).split("\n")[0], INK = {look: {...LOOK, manner: MANNER, palette: {say: "холодная белая бумага, один насыщенный цвет"}}};
+    ok(/FULL COLOUR/.test(mode("весло")) && ["весло на берегу", "три байдарки", "жилеты"].every(x => mode(x, INK) === mode("весло")), "full colour is said first, the same for all, whatever the palette of the site is");
+    ok(["чёрно-белый с красным", "серый и одно красное пятно", "белый, один яркий акцент"].every(v => /ONE ACCENT/.test(mode("весло", {fields: {"look.colors": field(v)}}))) && /FULL/.test(mode("весло", {fields: {"look.colors": field("чёрный, белый и красный")}})), "one accent — by the word of the person only");
+    ok(/ONE ACCENT/.test(requestFor({subject: "весло"}, b({colour: "accent"}))), "or by the skills that choose the look");
+    const order6 = async (more, ...orders) => {
+      const seen = [], s6 = {brief: b({state: "build", ...more}), building: true, history: [], asked: "весло лодка река жилет", heard: [], workspace: {tmpDir: "."}, run: {id: 1, auto: true, targets: {}, project: {id: 1}, event() {}, checkStop() {}, log: {warn() {}, info() {}}, bridge: async () => ({})}, options: {images: {config: {parallel: 2}, unavailable: () => null, generate: async ({prompt}) => { seen.push(prompt.split("\n")[0]); throw new Error("enough"); }}}};
+      for (const [place, colour] of orders) { const said = await sitePictures(s6, [{place, subject: "весло у реки", aspect: "3:2", alt: "Весло"}], {note() {}, colour}); if (said.refused && !/Создаются/.test(said.text ?? "")) throw new Error(said.refused); await s6.drawing; }
+      return seen.map(x => /ONE ACCENT/.test(x) ? "accent" : /FULL COLOUR/.test(x) ? "full" : "none").join();
+    };
+    ok(await order6({lookBy: "skills"}, ["hero", "accent"], ["reka", "full"], ["lodka"]) === "accent,accent,accent" && await order6({}, ["hero", "accent"], ["reka"]) === "full,full", "the first order rules the series; where the program has chosen the look the engine has no say");
+    // People: in a drawn manner — small, far away, nobody's; in a photo — by no word at all.
+    const DRAWN = {look: {...LOOK, manner: {...MANNER, figures: true}}}, small = (subject, scale = "scene", more = {}) => forbidden(subject, b({...DRAWN, ...more}), scale);
+    const SLY = ["двое на красной байдарке", "показывают, как держать весло", "кто-то идёт по берегу", "гребцы на реке", "силуэты людей у воды", "река без единого облака, вдвоём в лодке", "люди вдали"];
+    ok(SLY.every(x => no(x)) && no("руки с тестом") && no("ладони в муке"), "in a photo nobody, whatever the word: " + SLY.filter(x => !no(x)));
+    ok(SLY.every(x => forbidden(x, b({look: {...LOOK, manner: {...MANNER, photo: true, figures: false}}}), "scene")), "a photo of a wide view too");
+    ok(SLY.every(x => small(x) === null), "in a drawn manner small figures are a part of the view: " + SLY.filter(x => small(x)));
+    ok(/scale scene/.test(small("двое на байдарке", "detail")) && /scale scene/.test(small("двое на байдарке", null)), "but only far away");
+    ok(["портрет гребца", "наша команда на берегу", "хозяева у лодок", "братья строят лодку", "инструктор показывает весло", "наши гребцы на реке", "пекарь у печи", "руки с веслом", "лицо крупно"].every(x => small(x)), "no portrait, no team, none of the hosts, no hands");
+    ok(["resume", "portfolio"].every(kind => small("двое у реки", "scene", {kind})), "on the site of one person anybody would be taken for him");
+    ok(["байдарка «Бабушка» у причала", "три наши лодки на песке", "весло в траве", "река без единого человека", "тетрадь с рецептами"].every(x => no(x) === null && small(x) === null), "things are not people");
     ok(!JSON.stringify(lookFor(b({}).look)).includes("Gouache") && lookFor(b({}).look).manner === MANNER.say && lookFor(LOOK) === LOOK && lookFor(null) === null, "the line of the request is not given to the engine, the name of the manner is");
     // For the web: the weight and what must stay in the frame.
     const png4 = spawnSync(PYTHON, ["-c", "import io,sys,random\nfrom PIL import Image,ImageDraw\nrandom.seed(3)\ni=Image.new('RGB',(1536,1024),(236,226,205))\nd=ImageDraw.Draw(i)\nfor n in range(9000):\n x=random.randint(960,1340);y=random.randint(200,900);d.rectangle((x,y,x+9,y+9),fill=tuple(random.randint(0,255) for _ in 'rgb'))\no=io.BytesIO();i.save(o,'PNG');sys.stdout.buffer.write(o.getvalue())"], {maxBuffer: 2 ** 26}).stdout;
@@ -314,6 +347,11 @@ try {
     ok(t.length === 1 && t[0].startsWith("error|lost") && /компостером/.test(t[0]) && !/кассира/.test(t[0]), "what is nowhere on the site is an error, named by its words: " + t);
     t = judge7([good7[0]]);
     ok(t.length === 1 && t[0].startsWith("note|none") && /вторникам/.test(t[0]), "told, but in passing — a remark: " + t);
+    // The strongest fact of the trial of 25.12.2026 stood behind «Кто построил эти лодки?».
+    const BOAT = [{id: "fx", fact: "Мы с братом сами построили первые три байдарки", scene: "main"}], ask7 = "Наши байдарки. На каждой из наших первых трёх лодок написано её имя. Кто построил эти лодки?", under7 = "Мы с братом сами построили первые три байдарки.";
+    const press7 = (text, pressed, scenes = BOAT) => { const out = []; judgeScenes(scenes, [sec("fx", ask7)], text, (level, key) => out.push(level + "|" + key.split(" ")[0]), pressed); return out.join(); };
+    ok(press7(ask7, [under7]) === "error|hidden" && press7("Прокат", [under7]) === "error|hidden", "a scene seen only after a press is an error, though its question has half of the words");
+    ok(press7(ask7 + " " + under7, [under7]) === "" && press7(ask7 + " Построили с братом сами", [under7]) === "" && press7("Прокат", [under7], [{...BOAT[0], scene: null}]) === "", "in sight and once more in a question; a fact that is no scene may stay there");
     ok(judge7([good7[0], sec("fb", B, {h: 0.1, look: "x"})]).join().startsWith("note|small") && !judge7([sec(["fa", "fb"], A + " " + B, {h: 0.9})]).length, "a small one — a remark; two facts of one sentence may stand together");
     ok(judge7([good7[0], sec("fb", B)]).join().startsWith("note|alike"), "neighbours built alike — a remark");
     const three7 = [...F.slice(0, 2), {...F[2], scene: "side"}];
@@ -325,6 +363,8 @@ try {
     const look7 = async body => { const {c, p} = await open(body), seen = await p.evaluate(probe.brief, {families: []}); await c.close(); return seen; };
     let seen = await look7('<div class="pg"><section data-scene="fa" style="height:450px"><h2>Окошко</h2><p>' + A + '</p></section><section data-scene="fb fc" style="display:none">x</section><div data-scene="fd" style="width:720px"><i data-scene="fe" style="display:block">' + B + "</i></div></div>");
     ok(seen.scenes.map(x => x.ids + ":" + x.h.toFixed(1) + ":" + x.w + ":" + x.nested).join(" ") === "fa:0.5:1:false fd:0.0:0.5:true fe:0.0:0.5:true", "sections with their size, hidden ones are not there: " + JSON.stringify(seen.scenes.map(x => x.ids)));
+    const shut = await look7('<div class="pg"><details><summary>Кто построил?</summary>Мы с <b>братом</b><style>.x{}</style></details><details open><summary>Где?</summary><p>У мельницы</p></details><p style="display:none">скрыто <i>внутри</i></p><p>видно</p><dialog>окно</dialog></div>');
+    ok(JSON.stringify(shut.pressed) === JSON.stringify(["Мы с братом", "скрыто внутри", "окно"]), "what is behind a press, each place once: " + JSON.stringify(shut.pressed));
     const S7 = (id, img, more = "") => '<section data-scene="' + id + '" style="display:flex;' + more + '">' + img + '<div style="flex:1"><h2>Окошко</h2><p>Кофе</p></div></section>', I7 = '<svg width="600" height="400"><rect width="600" height="400"/></svg>';
     seen = await look7('<div class="pg">' + S7("a", I7) + S7("b", I7) + S7("c", I7, "flex-direction:row-reverse") + S7("d", "") + S7("e", "", "text-align:center") + "</div>");
     const looks7 = seen.scenes.map(x => x.look);
@@ -505,6 +545,8 @@ try {
     // The first site of a project: a second round, never a third.
     const rounds = r => r.events.filter(e => /Исправляю ошибки/.test(e)).length, two = await go(words + "Собери " + say("site_brief", {build: true, set: [facts]}) + " " + edit(1, GOOD) + " " + fine, {site: "mak", brief: start7({first: true, build: "auto"}), onBrief: onScenes});
     ok(rounds(two) === 2 && rounds(poor) === 1 && /осталась 1 ошибка|осталось \d+ ошиб/.test(two.finish.text), "two rounds for the first site, one for the others: " + rounds(two) + ", " + rounds(poor));
+    const shut7 = await go(words + "Собери " + say("site_brief", {build: true, set: [facts]}) + " " + edit(1, page7('<details><summary>Как пекут?</summary>' + sect("fb2") + "</details>" + sect("fa1") + sect("fc3"))) + " " + fine, {site: "mak", brief: start7({}), onBrief: onScenes}), last7 = shut7.finish.text.split("Проверка сайта: ").at(-1);
+    ok(/главное видно только после нажатия: «Печём ночью в старой печи»/.test(last7) && !/Окошко|вторникам/.test(last7), "a scene behind a question is told by the check of the site: " + last7.slice(0, 260));
     // A build has a session of its own: the talk does not get into it, nor it into the talk.
     const talk = await go("Расскажу про пекарню, секрет-разговора", {site: "rosa", brief: brief({}), onBrief}), made7 = await go("Собери " + say("site_brief", {build: true}) + " " + edit(1, GOOD) + " " + edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]}) + " #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({build: "auto"}), onBrief}), seen7 = prompt(made7);
     const after = await go("Поправь телефон #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({state: "made", look: LOOK}), onBrief}), next7 = await go("Собери ещё раз " + say("site_brief", {build: true}) + " #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({build: "auto"}), onBrief});
@@ -563,9 +605,10 @@ try {
     const hero = '<img src="picture:hero" alt="Огонь в старой печи" style="width:100%;height:400px;object-fit:cover;object-position:75% 50%">', below = '<div style="height:1200px"></div><img src="picture:muka" style="width:300px;height:auto;display:block">';
     const fine = edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]}), build = say("site_brief", {build: true});
     const began = Date.now();
-    const good = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в старой печи FAKE:scene=3", {empty: "left", scale: "scene"}), item("muka", "ржаная мука на столе FAKE:scene=3", {scale: "detail"}), item("kolos", "ржаной колос FAKE:scene=3"), item("team", "наша команда у печи")] ) + " " + order5([item("hero", "огонь в печи ещё раз"), item("dva", "хлеб на окне FAKE:scene"), item("tri", "печь зимой FAKE:scene")]) + " " + edit(1, page5(hero, below)) + " " + fine, {site: "rosa", brief: start5({}), onBrief: onPictures});
+    const good = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в старой печи FAKE:scene=3", {empty: "left", scale: "scene"}), item("muka", "ржаная мука на столе FAKE:scene=3", {scale: "detail"}), item("kolos", "ржаной колос FAKE:scene=3"), item("team", "наша команда у печи")] ) + " " + order5([item("hero", "огонь в печи ещё раз"), item("dva", "хлеб на окне FAKE:scene"), item("tri", "печь зимой FAKE:scene")]) + " " + edit(1, page5(hero, "<p>Ржаной 250 г</p>" + below)) + " " + fine, {site: "rosa", brief: start5({}), onBrief: onPictures});
     const seconds = (Date.now() - began) / 1000, home = rosa.pages.get(1).description_full;
     ok(/Создаются: hero, muka, kolos/.test(good.finish.text) && /team: людей не создаём/.test(good.finish.text) && /hero: уже заказана/.test(good.finish.text) && /tri: больше 4 картинок/.test(good.finish.text), "ordered all at once, the answer does not wait; people, a second one for the place and what is above the guard are refused");
+    ok(home.includes("<p>Ржаной 250&nbsp;г</p>") && home.includes("Садовый переулок, 4"), "a number and its unit do not part on the site, though the engine wrote a plain space");
     const lines = journal.filter(l => l.includes('"image.')).map(l => JSON.parse(l)), at = e => lines.filter(l => l.event === e).map(l => Date.parse(l.time));
     ok(at("image.started").slice(0, 3).every(t => t < Math.min(...at("image.generated"))), "three at a time: all of them began before the first was over");
     ok(!home.includes("picture:") && /src="\/uploads\/all\/\d+\/site-hero-[0-9a-f]{6}\.webp"/.test(home) && /alt="Печь и muka"/.test(home) && /loading="lazy"/.test(home), "the page has the addresses, the words and the loading: " + home.slice(0, 420));

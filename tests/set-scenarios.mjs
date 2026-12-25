@@ -35,7 +35,7 @@ try {
   judgeDrawing(drawn, {count: 1, first: true, covers: [], pushed: [], lost: [], texts: [], cells: 5, shapes: 3, bytes: 900, html: [], words: ["1890 год"], label: "1890 год", filled: 1, stroked: 1, uses: 0, wide: 10}, "desktop", (level, key) => told.push(level + key));
   ok(told.join().includes("errorcells") && told.includes("errorfacts") && !told.some(t => /way/.test(t)), "a drawing by code: its size and numbers are checked, its way is not");
   const asked = requestFor({subject: "Гравюра, свет слева: печь", empty: "left"}, brief({look: own}));
-  ok(/^Гравюра, свет слева: печь\nManner: No people\.\nComposition/.test(asked) && !/Palette|undefined/.test(asked), "a picture: the manner is in the subject, what it never has is from the program");
+  ok(/^Colour mode[^\n]+FULL COLOUR[^\n]+\nГравюра, свет слева: печь\nManner: No people\.\nComposition/.test(asked) && !/Colours of the site|undefined/.test(asked), "a picture: the manner is in the subject, what it never has is from the program");
 
   const four = brief({look: own, fields: {...FIELDS, "content.goods": field([{title: "Ржаной хлеб"}])}}), refused = subject => forbidden("Гравюра, свет слева: " + subject, four);
   ok(["пекарь у печи", "интерьер пекарни", "диплом на стене", "ржаной хлеб на доске"].every(refused) && !refused("мука и колосья на столе"), "people, a room, a paper, his goods are refused with a manner of its own as well");

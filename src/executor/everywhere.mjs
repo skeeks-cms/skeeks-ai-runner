@@ -1,0 +1,152 @@
+import {Stop} from "./run.mjs";
+import {act, fieldOf, print, read} from "./acts.mjs";
+import {heardAs, personWords} from "./brief.mjs";
+import {REPLACED, replaceIn, ruleFor} from "./replace.mjs";
+
+/**
+ * One value of the brief changed all over the site with one button (README, «Правка по всему сайту»). The engine names the field and what the person wants there; what it was is
+ * known by the brief only; the places are found, shown and written by the program. Every record is an action of the journal of its own, all of them of one message: «Вернуть
+ * как было» takes them back together. The confirmed part has no model.
+ */
+const PAGES = 100, TEXTS = ["description_full", "description_short"], SEARCH = ["meta_title", "meta_description", "meta_keywords", "seo_h1"];
+const CONTACTS = {"contact.phone": ["cms_site_phone", "value"], "contact.email": ["cms_site_email", "value"], "contact.address": ["cms_site_address", "value"], "contact.messenger": ["cms_site_social", "url"]};
+const HTML = {header_custom_html: "Шапка", footer_custom_html: "Подвал"}, STYLES = /css|js|script|color|font/i;
+const off = item => item?.published === false || item?.active === "N", away = item => !!(item?.redirect_tree_id || item?.redirect);
+const plain = value => value && typeof value === "object" && !Array.isArray(value);
+const list = async (s, target, tool, limit = 1000) => { const out = []; for (let offset = 0; offset < limit; offset += 100) { const {items = []} = await read(s, target, tool, {limit: 100, offset}); out.push(...items); if (items.length < 100) break; } return out; };
+
+/** Texts of the site a visitor or a search engine reads: [{tool, id, name, fields: {field: {value, plain, kind?}}}], the contacts first — the service always asks about them. */
+async function texts(s, target, fields, doubts) {
+  const records = [];
+  for (const [field, [tool, key]] of Object.entries(CONTACTS)) if (fields.includes(field)) for (const item of await list(s, target, tool + "_list", 100).catch(error => { if (error instanceof Stop || ![401, 403, 404, 422].includes(error.status)) throw error; doubts.push({name: "Контакты сайта", what: "прочитать не удалось"}); return []; })) if (typeof item[key] === "string") records.push({tool: tool + "_update", id: Number(item.id), name: "Контакты сайта", only: field, fields: {[key]: {value: item[key], plain: true, kind: REPLACED[field].replace("почту", "почта")}}, item});
+  const theme = await read(s, target, "cms_theme_get_active", {}), config = {};
+  // Its own settings only: what the template says by itself is not the site's.
+  for (const [key, value] of Object.entries(plain(theme?.config) ? theme.config : {})) if (typeof value === "string" && value && !STYLES.test(key)) config["config." + key] = {value, plain: !HTML[key] && !/<[a-z]/i.test(value), place: HTML[key] ?? "Оформление сайта"};
+  if (Object.keys(config).length) records.push({tool: "cms_theme_update", id: Number(theme.id), name: "Оформление", fields: config});
+  // What is taken off the site for good is no place for the person: its address leads elsewhere.
+  const pages = (await list(s, target, "cms_tree_list")).filter(item => !(off(item) && away(item)));
+  if (pages.length > PAGES) throw Object.assign(new Error("На сайте больше " + PAGES + " страниц: правь обычным путём."), {told: true});
+  for (const item of pages) {
+    const page = await read(s, target, "cms_tree_get", {id: item.id}), found = {};
+    for (const key of TEXTS) if (typeof page[key] === "string" && page[key]) found[key] = {value: page[key], plain: !/<[a-z]/i.test(page[key])};
+    for (const key of SEARCH) if (typeof page[key] === "string" && page[key]) found[key] = {value: page[key], plain: true, kind: key === "seo_h1" ? "заголовок" : "данные для поиска"};
+    if (Object.keys(found).length) records.push({tool: "cms_tree_update", id: Number(item.id), name: String(page.name ?? "№" + item.id).slice(0, 100) + (off(page) ? " (не опубликована)" : ""), fields: found});
+  }
+  return records;
+}
+
+/** The change as it would be made on the site as it is now: {records — [{tool, id, name, from, to, values}], places — [{of — its record, name, what}], doubts — [{name, what}]}. */
+async function planned(s, target, changes) {
+  const rules = changes.flatMap(c => c.was.map(was => ({field: c.field, ...ruleFor(c.field, was, c.now, c.with)}))).filter(r => !r.no);
+  const places = new Map(), doubts = [], records = [], add = (of, name, what) => { const at = of + "|" + name; places.set(at, {of, name, what: [...new Set([...(places.get(at)?.what ?? []), ...what])]}); };
+  for (const r of await texts(s, target, changes.map(c => c.field), doubts)) {
+    const from = {}, to = {}, values = {};
+    for (const [field, {value, plain: simple, kind, place}] of Object.entries(r.fields)) {
+      let text = value; const kinds = new Set(), unsure = new Set();
+      for (const rule of rules) { if (r.only && r.only !== rule.field) continue; const done = replaceIn(text, rule, {plain: simple}); text = done.text; done.kinds.forEach(k => kinds.add(k)); done.doubts.forEach(d => unsure.add(d)); }
+      if (text !== value) { from[field] = print(value); to[field] = print(text); values[field] = text; add(keyOf(r), place ?? r.name, kind ? [kind] : [...kinds]); }
+      for (const d of unsure) doubts.push({name: place ?? r.name, what: d});
+    }
+    if (Object.keys(values).length) records.push({tool: r.tool, id: r.id, name: r.name, from, to, values});
+    // The point on the map and the timetable are data of another kind: the program does not guess them.
+    if (r.tool === "cms_site_address_update" && values.value && (r.item.latitude || r.item.longitude)) doubts.push({name: r.name, what: "точка на карте осталась прежней"});
+  }
+  return {records, places: [...places.values()], doubts: doubts.slice(0, 20)};
+}
+const keyOf = r => r.tool + ":" + r.id;
+const argsOf = ({tool, id, values}) => tool === "cms_tree_update" ? {id, attributes: values} : tool === "cms_theme_update" ? {id, config: Object.fromEntries(Object.entries(values).map(([k, v]) => [k.slice(7), v]))} : {id, ...values};
+const said = places => places.map(p => "«" + p.name + "»" + (p.what.length ? " (" + p.what.join(", ") + ")" : "")).join(", ");
+const unsureLine = doubts => doubts.length ? " Не заменено, проверьте сами: " + doubts.slice(0, 6).map(d => "«" + d.name + "» — " + d.what).join("; ") + "." : "";
+const titles = changes => changes.map(c => REPLACED[c.field]).join(", ");
+
+/** The tool. Returns {text}, {refused}; `ask(action)` proposes the button and gives the words for the engine. */
+export async function replaceEverywhere(s, target, args, {note, ask}) {
+  const given = Array.isArray(args.changes) ? args.changes : [], b = s.brief, v = field => b?.fields?.[field]?.value ?? null, changes = [], usual = why => ({refused: why + " Правь обычным путём, по страницам."});
+  if (!given.length || given.length > 5 || new Set(given.map(c => c?.field)).size !== given.length) return {refused: "changes — от одного до пяти разных полей: [{field, value}]."};
+  const words = await personWords(s);
+  for (const {field, value} of given) {
+    if (!REPLACED[field]) return {refused: "field — одно из: " + Object.keys(REPLACED).join(", ") + "."};
+    const now = typeof value === "string" ? value.trim() : "";
+    if (!now) return usual("Убрать значение совсем программа не может: место без него нужно переделать.");
+    if (now !== v(field) && !heardAs(field, now, words)) return {refused: field + ": «" + now.slice(0, 80) + "» человек не говорил. Спроси точное значение."};
+    // What it was is taken from the brief, never from the engine: `was` — what the site was made with, when the brief has moved on.
+    const was = [...new Set([b?.fields?.[field]?.was, v(field)].filter(x => typeof x === "string" && x.trim() && x.trim() !== now))];
+    if (!was.length) return usual(field + ": прежнего значения в брифе нет.");
+    const rules = was.map(x => ruleFor(field, x, now, {phone: v("contact.phone"), messenger: v("contact.messenger")}));
+    if (rules.every(r => r.no)) return usual(field + ": " + rules[0].no + ".");
+    changes.push({field, was, now, with: {phone: b.fields?.["contact.phone"]?.was ?? v("contact.phone"), messenger: b.fields?.["contact.messenger"]?.was ?? v("contact.messenger")}});
+  }
+  const proposed = answer => typeof answer === "string" ? {text: "Готово к замене, на сайте пока ничего не изменено. Человек увидит карточку со всеми местами и одну кнопку, после неё всё заменит программа. Заверши ответ одной фразой: что поменяется." + unsureLine(action.doubts)} : {refused: answer.text};
+  note("Ищу на сайте все места: " + titles(changes));
+  let plan;
+  try { plan = await planned(s, target, changes); } catch (error) { if (error?.told) return {refused: error.message}; throw error; }
+  if (!plan.records.length) return usual("Прежнего значения на сайте программа не нашла." + unsureLine(plan.doubts));
+  const action = {changes, places: plan.places, doubts: plan.doubts, records: plan.records.map(({values, ...r}) => r)};
+  if (s.run.auto) {
+    const made = await written(s, target, plan.records, {});
+    if (!made.ask) { await remembered(s, changes, made); return {text: told(changes, plan, made)}; }
+    // About the contacts the service always asks: one button for the whole of it, not for a half.
+    return proposed(ask({tool: "site_replace", args: action, reason: made.ask}));
+  }
+  return proposed(ask({tool: "site_replace", args: action}));
+}
+
+const CHANGED = "запись изменили после того, как вы увидели список";
+/** The records one by one. Stops at the first question of the service, when nothing is written yet. */
+async function written(s, target, records, {confirm}) {
+  const done = [], left = [];
+  for (const [i, r] of records.entries()) {
+    // Stopped by the person: what is done is told, the rest may be asked for again.
+    if (s.run.stopReason === "cancel") return {done, left: [...left, ...records.slice(i).map(x => ({of: keyOf(x), text: "«" + x.name + "» — работу остановили"}))], stopped: true};
+    s.run.checkStop();
+    if (r.missing) { left.push({of: r.of, text: r.missing}); continue; }
+    const made = await act(s, target, {tool: r.tool, args: argsOf(r), expect: r.from, ...(confirm ? {confirm, part: r.part ?? i} : {})});
+    if (made.state === "done") done.push(keyOf(r));
+    else if (made.state === "ask" && !done.length && !left.length && !confirm) return {ask: made.reason || "Это видно на всех страницах сайта.", done, left};
+    else left.push({of: keyOf(r), text: "«" + r.name + "» — " + (made.changed ? CHANGED : String(made.reason ?? "сайт не ответил").replace(/\.$/, "").slice(0, 200))});
+  }
+  return {done, left};
+}
+
+/** The brief takes the new value; what it was is forgotten only when nothing is left with it. */
+async function remembered(s, changes, {done, left}) {
+  if (!done.length) return;
+  try { const {brief} = await s.run.bridge("agentBrief", {set: changes.map(c => ({field: c.field, value: c.now, from: "said"})), placed: left.length ? [] : changes.map(c => c.field), replaced: changes.map(c => ({field: c.field, was: c.was[0], now: c.now}))}); if (plain(brief)) s.brief = {...s.brief, ...brief}; }
+  catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.replaced", {run: s.run.id, error}); }
+}
+const told = (changes, {places: all, doubts}, {done, left}, places = all.filter(p => done.includes(p.of))) => (done.length ? "Заменено на сайте: " + changes.map(c => REPLACED[c.field] + " — " + c.now).join("; ") + "." + (places.length ? " Где: " + said(places) + "." : "") : "На сайте ничего не изменено.")
+  + (left.length ? " Не заменено: " + left.map(l => l.text).join("; ") + "." : "") + unsureLine(doubts) + (done.length ? " Всё вместе можно вернуть одной кнопкой." : "");
+
+/**
+ * The button was pressed. The site is read anew and the same rules give the same texts; a record that is not as it was shown is passed over. What is written already, by a
+ * hand-over that broke, is known by its fingerprint: the action may be repeated. Returns the fields of agentFinish.
+ */
+export async function replaceConfirmed(s, target, p) {
+  const changes = (Array.isArray(p.args?.changes) ? p.args.changes : []).filter(c => REPLACED[c?.field] && Array.isArray(c.was) && typeof c.now === "string"), shown = Array.isArray(p.args?.records) ? p.args.records.slice(0, PAGES + 50) : [];
+  if (!changes.length || !shown.length) return {finish: {text: "Действие не выполнено: список мест не сохранился. Попросите ещё раз.", failed: true}};
+  s.run.event("Меняю на сайте: " + titles(changes), "tool");
+  let now;
+  try { now = await planned(s, target, changes); }
+  catch (error) { if (error instanceof Stop) throw error; return {finish: {text: "Ничего не изменено: сайт сейчас не отвечает. Повторите чуть позже.", failed: true}}; }
+  const found = new Map(now.records.map(r => [keyOf(r), r])), before = [], records = [];
+  for (const [part, r] of shown.entries()) {
+    const same = found.get(keyOf(r)), fields = Object.keys(r.from ?? {});
+    if (same && Object.keys(same.from).length === fields.length && fields.every(f => same.from[f] === r.from[f])) { records.push({...same, name: r.name, part}); continue; }
+    const written = await already(s, target, r);
+    if (written) before.push(keyOf(r)); else records.push({of: keyOf(r), missing: "«" + r.name + "» — " + CHANGED});
+  }
+  const made = await written(s, target, records, {confirm: p.id});
+  made.done.push(...before);
+  // The site itself is asked what is left there, not the list.
+  const after = made.done.length && !made.stopped ? await planned(s, target, changes).catch(error => { if (error instanceof Stop) throw error; return null; }) : null;
+  const extra = (after?.records ?? []).filter(r => !shown.some(x => keyOf(x) === keyOf(r))).map(r => "«" + r.name + "»");
+  if (extra.length) made.left.push({of: null, text: extra.join(", ") + " — место появилось после того, как вы увидели список"});
+  await remembered(s, changes, made);
+  const places = Array.isArray(p.args.places) ? p.args.places : [];
+  return {finish: {text: told(changes, {places, doubts: after?.doubts ?? now.doubts}, made), ...(made.stopped ? {canceled: true} : made.done.length ? {} : {failed: true})}};
+}
+async function already(s, target, r) {
+  try { const now = await read(s, target, r.tool.replace(/_update$/, "_get"), {id: r.id}); return Object.entries(r.to ?? {}).length > 0 && Object.entries(r.to).every(([field, to]) => print(fieldOf(now, field)) === to); }
+  catch (error) { if (error instanceof Stop) throw error; return false; }
+}
+export const replaceSchema = {type: "object", additionalProperties: false, required: ["changes"], properties: {changes: {type: "array", minItems: 1, maxItems: 5, items: {type: "object", additionalProperties: false, required: ["field", "value"], properties: {field: {enum: Object.keys(REPLACED)}, value: {type: "string", maxLength: 300}}}}}};

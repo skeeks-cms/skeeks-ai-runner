@@ -27,15 +27,28 @@ const EMPTY = {left: "the left half", right: "the right half", top: "the upper h
 const SCALE = {detail: "Extreme close view: one telling detail fills the frame.", object: "Medium view: one whole object with air around it.", scene: "Wide view: the thing in its surroundings, depth and light."};
 const plain = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
 
+/** Anybody at all, by whatever word: a photo with somebody in it passes for a photo of the person's own. */
+const SOMEBODY = /(^| )(кто то|кто нибудь|кого то|двое|двоих|вдвоем|трое|троих|втроем|четверо|четверых|толп|компани(я|ю|ей) (друзей|людей)|друзья|друзей|пассажир|турист|путешественник|прохож|рыбак|рыбач|велосипедист|байдарочник|греб(ец|ц)|гребут|гребет|спортсмен|водител|инструктор|учител|учени(к|ц)|продав(ец|ц)|покупател|влюбленн|показыва(ет|ют) как|уч(ит|ат)(ся)?( |$)|улыба|обнима|силуэт\S* (людей|человек)|фигур(а|ы|ки) (людей|человек))/;
+const HANDS = /(^| )(рук(а|и|у|ой|ах|ами)|ладон\S*|пальц\S*)( |$)/;
+/** Who may not be drawn either: the person, his people, somebody with a face or a trade the visitor will look for here. */
+const HOSTS = /(^| )(портрет|лиц(о|а|ом)( |$)|команд|сотрудник|персонал|хозя(ин|ев|йк)|владел|основател|брат(а|ья|ьев|ьями|ом)?( |$)|сестр(а|ы|ой)( |$)|семь(я|и|ей|ю)( |$)|мы( |$)|невест|жених|молодожен|бариста|повар|пекар(ь|я|и|ей)( |$)|мастер(а|ом|у)?( |$)|врач|тренер|инструктор|учител|продав(ец|ц))/;
 const PEOPLE = /(^| )(человек|люд(и|ей|ям|ьми)|мужчин|женщин|девушк|девочк|мальчик|парень|парн|ребен|дет(и|ей|ьми)( |$)|портрет|лиц(о|а|ом)( |$)|команд|сотрудник|персонал|невест|жених|молодожен|гост(и|ей|ями|ям)( |$)|клиент|посетител|бариста|повар|пекар(ь|я|и|ей)( |$)|мастер(а|ом|у)?( |$)|врач|тренер)/;
 const PAPERS = /(^| )(диплом|сертификат|грамот|лиценз|отзыв|наград|медал|рейтинг)/;
 const ROOMS = /(^| )(фасад|интерьер|здани|помещени|зал(а|е|ы|ом)?( |$)|витрин|вывеск|офис|цех( |$|а|е)|кабинет|салон|(наш|ваш)\S* (кафе|кофейн|пекарн|магазин|мастерск|студи|дом|двор))/;
 const stems = text => plain(text).split(" ").filter(w => w.length >= 4).map(w => w.slice(0, 5));
 
-/** Why such a picture would pass for the real thing, null — it would not. `b` — the brief. */
-export function forbidden(subject, b) {
-  const text = plain(subject).replace(/(^| )без \S+/g, " ").trim(), words = text.split(" ");
-  if (PEOPLE.test(text)) return "людей не создаём: посетитель решит, что это настоящие люди";
+/**
+ * Why such a picture would pass for the real thing, null — it would not. `b` — the brief, `scale` — of the picture. In a drawn manner (figures, by the service) small
+ * people without faces are a part of the view; on the site of one person any of them would be taken for him.
+ */
+export function forbidden(subject, b, scale) {
+  const text = plain(subject).replace(/(^| )без (единого |единой |всяких )?\S+/g, " ").trim(), words = text.split(" ");
+  if (HANDS.test(text)) return "рук не создаём: покажи сам предмет";
+  if (PEOPLE.test(text) || SOMEBODY.test(text) || HOSTS.test(text)) {
+    if (b.look?.manner?.figures !== true || ["resume", "portfolio"].includes(b.kind)) return "людей не создаём: посетитель решит, что это настоящие люди";
+    if (HOSTS.test(text) || /(^| )наш\S*( |$)/.test(text)) return "хозяев, команду и лица не создаём и рисунком: посетитель решит, что это они. Можно мелкие фигуры вдали, без лиц";
+    if (scale !== "scene") return "люди — только мелкие фигуры вдали, без лиц: scale scene";
+  }
   if (PAPERS.test(text)) return "дипломы, награды и отзывы не создаём: это было бы подделкой";
   if (["venue", "company", "shop", "event"].includes(b.kind) && ROOMS.test(text)) return "здание, зал и вывеску не создаём: их примут за настоящие";
   for (const [field, what] of [["content.works", "работа"], ["content.goods", "товар"]]) for (const item of b.fields?.[field]?.value ?? []) {
@@ -45,14 +58,24 @@ export function forbidden(subject, b) {
   return null;
 }
 
+/** How the whole series is coloured, one of two: said first and in the same words to every picture. */
+const COLOUR = {
+  full: "Colour mode of the whole series, the same in every picture: FULL COLOUR. The subject, everything around it and the background are all in colour, of one saturation. Never a grey or monochrome picture, never a single coloured object on a grey one.",
+  accent: "Colour mode of the whole series, the same in every picture: ONE ACCENT. Everything is in calm neutral greys, only the main subject has one saturated colour, the same accent colour in every picture. Never full colour.",
+};
+const ACCENT = /черно ?бел|монохром|(^| )ч б( |$)|оттенк\S* серого|градаци\S* серого|(один|одним|одно|одного|единственн\S+) (\S+ )?(акцент|пятн)/;
+/** The person's own word on his colours decides, otherwise it is full colour. The words of the program's palette do not count. */
+export const seriesColour = b => ACCENT.test(plain([b.fields?.["look.colors"]?.value].flat().filter(v => typeof v === "string").join(" "))) ? "accent" : "full";
+
 /** The request to the generator: the subject is the engine's, all the rest — of the look, one for the whole site. */
 export function requestFor(item, b) {
   const colours = b.fields?.["look.colors"]?.value ?? b.look.palette?.say;
-  return [item.subject.trim(), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Palette, the same for every picture of the site: " + colours + "." : null,
+  // The colours are those of the site: «белая бумага, один насыщенный цвет» read as an order for the picture gave grey ones with a red spot beside full ones.
+  return [COLOUR[b.colour] ?? COLOUR[seriesColour(b)], item.subject.trim(), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Colours of the site around the picture, to be in harmony with, they do not change the colour mode: " + colours + "." : null,
     EMPTY[item.empty] ? "Composition: keep " + EMPTY[item.empty] + " calm and almost empty, one even tone — text will stand there; the subject is whole on the other side, away from the edges." : "Composition: the subject is whole and away from the edges."].filter(Boolean).join("\n");
 }
 
-export const picturesSchema = {type: "object", additionalProperties: false, required: ["items"], properties: {items: {type: "array", minItems: 1, maxItems: 30, items: {type: "object", additionalProperties: false, required: ["place", "subject", "aspect", "alt"],
+export const picturesSchema = {type: "object", additionalProperties: false, required: ["items"], properties: {colour: {enum: ["full", "accent"], description: "Только когда вид выбираешь ты: вся серия полноцветная (full) или серая с одним цветом (accent)"}, items: {type: "array", minItems: 1, maxItems: 30, items: {type: "object", additionalProperties: false, required: ["place", "subject", "aspect", "alt"],
   properties: {place: {type: "string", maxLength: 30}, scene: {type: "string", maxLength: 20}, scale: {enum: Object.keys(SCALE)}, subject: {type: "string", maxLength: 600}, aspect: {enum: Object.keys(ASPECTS)}, empty: {enum: ["left", "right", "top", "bottom", "none"]}, alt: {type: "string", maxLength: 200}}}}}};
 
 /** The generator cannot work for this site: the look for a drawing by code, in words for the engine. */
@@ -69,7 +92,7 @@ async function fallback(s, why) {
 export const picturesUnavailable = s => !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;
 
 /** The tool. Returns {text} or {refused}. */
-export async function sitePictures(s, items, {note}) {
+export async function sitePictures(s, items, {note, colour}) {
   const b = s.brief, kept = s.pictures ??= new Map(), images = s.options.images;
   if (!b?.look?.manner || (!s.building && b.state === "talk")) return {refused: b?.pictures === "drawn" ? "Для этого сайта картинки не создаются: нарисуй предмет кодом, <svg class=\"drawing\">." : b?.look ? "Для этого сайта картинки не создаются." : "Сначала site_brief с build: true: манеру картинок выбирает программа."};
   if (!Array.isArray(items) || !items.length) return {refused: "items — список картинок: place, subject, aspect, empty, alt."};
@@ -83,7 +106,7 @@ export async function sitePictures(s, items, {note}) {
     if (typeof item.subject !== "string" || item.subject.trim().length < 8) { wrong.push(at + ": опиши предмет одной фразой"); continue; }
     if (!ASPECTS[item.aspect]) { wrong.push(at + ": aspect — одно из " + Object.keys(ASPECTS).join(", ")); continue; }
     if (typeof item.alt !== "string" || item.alt.trim().length < 3) { wrong.push(at + ": нужен alt — что на картинке"); continue; }
-    const no = forbidden(item.subject, b);
+    const no = forbidden(item.subject, b, item.scale) ?? (forbidden(item.alt, {...b, fields: {}, kind: b.kind === "resume" || b.kind === "portfolio" ? b.kind : "other"}, item.scale) ? "в alt названо то, чего на картинке быть не может" : null);
     if (no) { wrong.push(at + ": " + no); continue; }
     // As with an idea of its own: the engine may know better, so it is sent back twice at most.
     const alien = commonIdea(item.subject, [], words);
@@ -99,12 +122,14 @@ export async function sitePictures(s, items, {note}) {
     return {refused: (wrong.length ? "Не приняты: " + wrong.join("; ") + ". " : "") + "Ничего ещё не создано, посмотри план. " + (scenes.length >= 3 && planned.length < least ? "Сцен " + scenes.length + ", а картинок " + planned.length + ". Без картинки: " + bare.map(f => f.id + " «" + f.fact.slice(0, 70) + "»").join("; ") + ". " : "")
       + (planned.length >= 3 && scales.size === 1 ? "Все одного плана: чередуй scale — detail, object, scene. " : "") + "Добавь те, что сделают факт видимым, и закажи всё одним вызовом. Словам хватает места и без них — повтори заказ как есть."};
   }
+  // One for the whole series, whatever is ordered later: of the first order when the skills choose the look, else of the program.
+  s.pictureColour ??= b.lookBy === "skills" && COLOUR[colour] ? colour : seriesColour(b);
   const abort = s.picturesAbort ??= new AbortController(), signal = AbortSignal.any([abort.signal, s.run.stepAbort?.signal].filter(Boolean));
   for (const one of fresh) {
     kept.set(one.place, one);
     // Its own line inside the run: the machine's one is for all the runs and is short.
     const turn = (s.pictureTurns ??= Array.from({length: images.config.parallel ?? 1}, () => Promise.resolve())), at = [...kept.keys()].indexOf(one.place) % turn.length;
-    one.done = turn[at] = turn[at].then(() => make(s, one, requestFor(one, b), signal));
+    one.done = turn[at] = turn[at].then(() => make(s, one, requestFor(one, {...b, colour: s.pictureColour}), signal));
   }
   s.drawing = Promise.all([...kept.values()].map(p => p.done).filter(Boolean)).catch(() => {});
   if (fresh.length) note("Создаю картинки для сайта: " + fresh.map(p => p.place).join(", ") + " · " + String(b.look.manner.say).split(":")[0]);

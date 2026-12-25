@@ -14,6 +14,7 @@ import {pathToFileURL} from "node:url";
 const TOOLS = [
   ["cms_site_get", "cms.site.read", "Сайт"], ["cms_site_phone_list", "cms.site_contact.read", "Телефоны сайта"], ["cms_site_phone_create", "cms.site_contact.write", "Добавить телефон"],
   ["cms_site_phone_get", "cms.site_contact.read", "Телефон сайта"], ["cms_site_phone_update", "cms.site_contact.write", "Изменить телефон"],
+  ...["email", "address", "social"].flatMap(k => [["list", "read"], ["get", "read"], ["update", "write"]].map(([op, way]) => ["cms_site_" + k + "_" + op, "cms.site_contact." + way, "Контакты сайта"])),
   ["cms_tree_get", "cms.tree.read", "Раздел сайта"], ["cms_tree_list", "cms.tree.read", "Разделы сайта"], ["cms_tree_create", "cms.tree.write", "Создать раздел"], ["cms_tree_update", "cms.tree.write", "Изменить раздел"],
   ["cms_theme_get", "cms.theme.read", "Тема"], ["cms_theme_get_active", "cms.theme.read", "Включённая тема"], ["cms_theme_update", "cms.theme.write", "Изменить оформление"],
   ["cms_content_get", "cms.content.read", "Вид публикаций"], ["cms_content_element_get", "cms.content.read", "Публикация"], ["cms_content_element_list", "cms.content.read", "Публикации"],
@@ -25,7 +26,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 export async function fakeSites({port = 0, host = "127.0.0.1", secret = randomBytes(16).toString("hex")} = {}) {
   const make = (code, title) => ({code, title, requests: [], writes: [], files: new Map(), keys: new Map(), delay: 0, status: null,
     // `lose`: "before" — a write is neither done nor answered, "after" — done and not answered, "late" — done after the connection is lost.
-    lose: null, phones: new Map([[7, {id: 7, value: "+7 495 000-00-00", name: "Магазин", priority: 100}]]),
+    lose: null, contacts: {email: new Map(), address: new Map(), social: new Map()}, phones: new Map([[7, {id: 7, value: "+7 495 000-00-00", name: "Магазин", priority: 100}]]),
     // `page(path)` — an HTTP status or a text of the page instead of the ordinary one; view_file `missing…` answers 500, as a real site does.
     page: null, old: false, theme: {id: 1, is_active: 1, code: "unify", config: {css_code: "body{margin:0}"}}, elements: new Map(), uploads: [],
     pages: new Map([[1, {id: 1, pid: null, name: "Главная", path: "/", active: "Y", is_index: 1, description_full: "<h1>" + title + "</h1><p>Старый текст главной.</p>"}],
@@ -119,6 +120,14 @@ export async function fakeSites({port = 0, host = "127.0.0.1", secret = randomBy
       if (!phone) return refuse("cms_site_phone not found on the selected site.");
       if (name.endsWith("update")) for (const key of ["value", "name", "priority"]) if (args[key] !== undefined) phone[key] = args[key];
       return answer({...phone});
+    }
+    const contact = /^cms_site_(email|address|social)_(list|get|update)$/.exec(name);
+    if (contact) {
+      const kept = site.contacts[contact[1]], item = kept.get(Number(args.id));
+      if (contact[2] === "list") return ok({items: [...kept.values()], total: kept.size});
+      if (!item) return refuse("not found on the selected site.");
+      if (contact[2] === "update") for (const [k, v] of Object.entries(args)) if (k !== "id") item[k] = v;
+      return answer({...item});
     }
     if (name === "cms_content_get") return args.id === 1 ? ok({id: 1, name: "Новости", base_role: null}) : args.id === 2 ? ok({id: 2, name: "Товары", base_role: "products"}) : refuse("cms_content #" + args.id + " not found.");
     if (name === "cms_content_element_list") return ok({items: [...site.elements.values()].filter(e => args.content_id === undefined || e.content_id === args.content_id), total: site.elements.size});
