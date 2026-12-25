@@ -36,7 +36,15 @@ export function normalizeTalk(raw, providers, problems) {
   if (raw.auth !== undefined && !["bearer", "x-api-key"].includes(raw.auth)) problems.push("talk.auth — bearer или x-api-key");
   const params = raw.params ?? {};
   if (!plain(params) || ["messages", "tools", "tool_choice", "functions", "stream", "model", "response_format", "max_tokens"].some(k => k in params)) problems.push("talk.params — дополнительные поля обращения; messages, tools, stream, model, response_format и max_tokens задаёт программа");
-  return {provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
+  const headers = {}, wrong = "talk.headers — список строк «имя: значение» без ключей; Authorization, Content-Type, Host и Cookie задаёт программа";
+  if (raw.headers !== undefined && !Array.isArray(raw.headers)) problems.push(wrong);
+  for (const line of Array.isArray(raw.headers) ? raw.headers : []) {
+    const m = typeof line === "string" ? /^([A-Za-z0-9-]{1,60}):[ \t]*([\x20-\x7e]{1,300})$/.exec(line) : null, name = m?.[1].toLowerCase();
+    // A key is a file of the provider, never a line of the settings: they are read by more people than the key.
+    if (!m || name in headers || /auth|key|token|secret|cookie|password/.test(name) || /^(host|connection|transfer-encoding|content-.*|expect|te|upgrade)$/.test(name)) problems.push(wrong + ": «" + (m?.[1] ?? "строка " + (raw.headers.indexOf(line) + 1)) + "»");
+    else headers[name] = m[2].trim();
+  }
+  return {headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
     // The service waits for two calls one after another: (wait + timeout) × 2 must stay under its own 40 s.
     maxConcurrent: int("maxConcurrent", 2, 1, 16), maxWaiting: int("maxWaiting", 4, 0, 100), waitSeconds: int("waitSeconds", 5, 0, 15), timeoutSeconds: int("timeoutSeconds", 12, 1, 15), maxTokens: int("maxTokens", 1500, 100, 8000)};
 }
@@ -125,7 +133,7 @@ export function createTalk({config, log}) {
     const key = secretFile(config.keyFile, "talk", []);
     if (!key) return reject(refusal(503, "key", "Ключ поставщика недоступен."));
     const url = new URL(config.url), text = JSON.stringify(body);
-    const request = (url.protocol === "https:" ? https : http).request(url, {method: "POST", headers: {"content-type": "application/json", "content-length": Buffer.byteLength(text), ...(config.auth === "x-api-key" ? {"x-api-key": key} : {authorization: "Bearer " + key})}}, answer => {
+    const request = (url.protocol === "https:" ? https : http).request(url, {method: "POST", headers: {...config.headers, "content-type": "application/json", "content-length": Buffer.byteLength(text), ...(config.auth === "x-api-key" ? {"x-api-key": key} : {authorization: "Bearer " + key})}}, answer => {
       const parts = [];
       let size = 0;
       answer.on("data", part => { size += part.length; if (size > 1048576) request.destroy(Error("size")); else parts.push(part); });

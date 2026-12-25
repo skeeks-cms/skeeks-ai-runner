@@ -77,14 +77,17 @@ export async function facts({width, limit}) {
     all += text + "\n";
     if (texts.length >= 400 || text.length < 2 || taken.has(el) || el.closest("[disabled],[aria-disabled=true],svg")) continue;
     const range = document.createRange(); range.selectNodeContents(node);
-    const r = [...range.getClientRects()].find(b => b.width > 3 && b.height > 3);
+    const lines = [...range.getClientRects()].filter(b => b.width > 3 && b.height > 3), r = lines[0], head = el.closest("h1");
     if (!r || r.left < 0 || r.right > width + 1 || r.top < 0 || r.bottom > limit) continue;
     const st = getComputedStyle(el), dim = opacity(el);
     if (dim < 0.1) continue;
     if (!fixed(el) && covers.some(c => c.left < r.right && c.right > r.left && c.top < r.bottom && c.bottom > r.top)) continue;
     taken.add(el);
     const clip = (st.webkitBackgroundClip || st.backgroundClip || "").includes("text");
-    texts.push({x: r.left, y: r.top, w: r.width, h: r.height, color: st.webkitTextFillColor || st.color, clip, dim, size: parseFloat(st.fontSize), bold: Number(st.fontWeight) >= 700, tag: el.localName, what: name(el), text: text.slice(0, 50), zone: zoneOf(el)});
+    texts.push({x: r.left, y: r.top, w: r.width, h: r.height, color: st.webkitTextFillColor || st.color, clip, dim, size: parseFloat(st.fontSize), bold: Number(st.fontWeight) >= 700, tag: el.localName, what: name(el), text: text.slice(0, 50), zone: zoneOf(el),
+      first: r.top < innerHeight, role: head ? "h1" : el.closest("a,button") ? "act" : el.closest("p,li,dd") ? "p" : null});
+    // The heading is looked at whole: its second line may lie on another part of the picture.
+    if (head) for (const b of lines.slice(1, 6)) if (b.left >= 0 && b.right <= width + 1 && b.bottom <= limit) texts.push({...texts.at(-1), x: b.left, y: b.top, w: b.width, h: b.height});
   }
   out.texts = texts;
   out.text = all.slice(0, 60000);
@@ -265,6 +268,111 @@ let field = 0, color = "";
     if (lost.length) out.push({name, lost});
   }
   return out;
+}
+
+/**
+ * The drawing of the main page (drawing.mjs): svg.drawing or an svg in a .drawing. `first` — some of it is on the first screen, `covers` — what it lies over,
+ * `pushed` — what would be on the first screen without it, `words` — everything written in it, `texts` — what is seen of that and how large,
+ * `lost` — what is hidden here and is not said beside it. Leaves the page as it was.
+ */
+export function drawing() {
+  scrollTo(0, 0);
+  const {shown, zoneOf} = window.__skai, H = innerHeight, W = innerWidth, squeeze = text => text.replace(/\s+/g, " ").trim();
+  const all = [...document.querySelectorAll("svg.drawing,.drawing svg")].filter(el => zoneOf(el) === "page" && !el.parentElement.closest("svg"));
+  const seen = all.filter(shown), first = seen.filter(el => { const r = el.getBoundingClientRect(); return r.top < H && r.bottom > 0; });
+  const out = {count: seen.length, first: first.length > 0, html: all.map(el => el.outerHTML.slice(0, 60000)), covers: [], pushed: [], lost: [], texts: [], words: [], cells: null};
+  const inside = selector => all.flatMap(el => [...el.querySelectorAll(selector)]);
+  const shapes = inside("path,rect,circle,ellipse,line,polyline,polygon,text,use");
+  out.shapes = shapes.length;
+  out.bytes = Math.max(0, ...all.map(el => new TextEncoder().encode(el.outerHTML).length));
+  out.uses = inside("use").length;
+  out.pattern = inside("pattern").length > 0;
+  const drawn = shapes.filter(el => !/^(text|use)$/.test(el.localName) && !el.closest("clipPath,mask")), paint = el => getComputedStyle(el);
+  out.filled = drawn.filter(el => paint(el).fill !== "none").length;
+  out.stroked = drawn.filter(el => paint(el).stroke !== "none").length;
+  out.wide = Math.round(Math.max(0, ...first.map(el => { const r = el.getBoundingClientRect(); return Math.min(W, r.right) - Math.max(0, r.left); })) / W * 100);
+  const body = squeeze(document.body.innerText).toLowerCase().replace(/ё/g, "е");
+  for (const el of inside("text,tspan,textPath")) {
+    const text = squeeze([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(" "));
+    if (!text) continue;
+    out.words.push(text);
+    const m = el.getScreenCTM();
+    if (shown(el) && m) out.texts.push({text, px: Math.round(parseFloat(getComputedStyle(el).fontSize) * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) * 10) / 10});
+    else if (!body.includes(text.toLowerCase().replace(/ё/g, "е"))) out.lost.push(text);
+  }
+  const root = first[0] ?? seen[0] ?? all[0];
+  if (!root) return out;
+  const named = root.closest("[aria-label],[aria-labelledby]"), title = [...root.children].find(el => el.localName === "title");
+  out.hidden = !!root.closest("[aria-hidden=true],[role=presentation],[role=none]");
+  out.label = squeeze(root.getAttribute("aria-label") || (named && named !== root && named.querySelectorAll("a,button,h1,p").length === 0 ? named.getAttribute("aria-label") : "") || (root.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => id && document.getElementById(id)?.textContent || "").join(" ") || title?.textContent || "") || null;
+  const h1 = [...document.querySelectorAll("h1")].find(shown);
+  if (!h1) return out;
+  // The button of the first screen: a link or a button after the heading, whichever it is.
+  const acts = () => [...document.querySelectorAll("a[href],button")].filter(el => shown(el) && zoneOf(el) === "page" && h1.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const whole = el => { const r = el.getBoundingClientRect(); return r.top >= -1 && r.bottom <= H + 1; };
+  const style = document.createElement("style");
+  document.documentElement.append(style);
+  // Hit by the shapes themselves, though the page lets the pointer through.
+  style.textContent = "svg.drawing,.drawing svg,svg.drawing *,.drawing svg *{pointer-events:visiblePainted!important}";
+  const range = document.createRange(); range.selectNodeContents(h1);
+  const over = rects => { const points = rects.filter(r => r.width > 4 && r.height > 4).flatMap(r => [0.1, 0.3, 0.5, 0.7, 0.9].map(x => [r.left + r.width * x, r.top + r.height / 2])).filter(([x, y]) => x > 0 && x < W && y > 0 && y < H); return points.length > 0 && points.filter(([x, y]) => all.some(el => el.contains(document.elementFromPoint(x, y)))).length > points.length * 0.15; };
+  if (over([...range.getClientRects()])) out.covers.push("заголовок");
+  if (acts().filter(whole).some(el => over([el.getBoundingClientRect()]))) out.covers.push("кнопку");
+  const now = [whole(h1), acts().some(whole)];
+  style.textContent = "svg.drawing,.drawing:not(:has(h1,h2,p,a,button)),.drawing svg{display:none!important}";
+  const without = [whole(h1), acts().some(whole)];
+  style.remove();
+  if (without[0] && !now[0]) out.pushed.push("заголовок");
+  if (without[1] && !now[1]) out.pushed.push("главную кнопку");
+  return out;
+}
+
+/**
+ * Pictures of the page as they are shown: `first` — on the first screen, `far` — well below it, `crop` — what part of the picture is seen, in shares of it: [left, right, top,
+ * bottom]. `made` — [{url, width, height}], for pictures of styles, whose size the page does not tell.
+ */
+export function pictures(made) {
+  scrollTo(0, 0);
+  const {shown, zoneOf} = window.__skai, W = innerWidth, H = innerHeight, out = {images: []};
+  const share = (at, room) => { const n = parseFloat(at); return Number.isNaN(n) ? 0.5 : /%$/.test(at) ? n / 100 : room ? Math.max(0, Math.min(1, n / room)) : 0.5; };
+  /** The seen part of a picture nw by nh that covers a box, whose sides may go beyond the window. */
+  const crop = (r, nw, nh, fit, position) => {
+    if (!nw || !nh || !r.width || !r.height) return null;
+    let x = [0, 1], y = [0, 1];
+    if (fit === "cover") {
+      const k = Math.max(r.width / nw, r.height / nh), sw = r.width / (nw * k), sh = r.height / (nh * k), [px, py = "50%"] = position.split(" ");
+      const left = share(px, r.width - nw * k) * (1 - sw), top = share(py, r.height - nh * k) * (1 - sh);
+      x = [left, left + sw]; y = [top, top + sh];
+    }
+    const a = Math.max(0, -r.left) / r.width, b = Math.max(0, r.right - W) / r.width;
+    return [x[0] + (x[1] - x[0]) * a, x[1] - (x[1] - x[0]) * b, ...y].map(v => Math.round(v * 1000) / 1000);
+  };
+  const push = (el, src, more) => { const r = el.getBoundingClientRect(); out.images.push({src: src.slice(0, 400), first: r.top < H && r.bottom > 0, far: r.top > H * 1.2, large: r.width * r.height > W * H * 0.04, ...more(r)}); };
+  for (const img of [...document.images].filter(el => shown(el) && zoneOf(el) === "page").slice(0, 80)) {
+    const s = getComputedStyle(img);
+    push(img, img.currentSrc || img.src, r => ({tag: true, lazy: img.loading === "lazy", alt: img.getAttribute("alt")?.trim() ?? null, hidden: !!img.closest("[aria-hidden=true],[role=presentation],[role=none]"), crop: crop(r, img.naturalWidth, img.naturalHeight, s.objectFit, s.objectPosition)}));
+  }
+  for (const el of [...document.querySelectorAll("body *")].slice(0, 4000)) for (const pseudo of [null, "::before", "::after"]) {
+    const s = getComputedStyle(el, pseudo), src = /url\("?([^")]+)/.exec(s.backgroundImage)?.[1];
+    if (!src || /^data:/.test(src) || !shown(el) || zoneOf(el) !== "page") continue;
+    const known = made.find(m => src.endsWith(m.url));
+    push(el, src, r => ({tag: false, crop: known ? crop(r, known.width, known.height, s.backgroundSize, s.backgroundPosition) : null}));
+  }
+  return out;
+}
+
+/**
+ * What part of the window the drawing touches, in percent: two pictures, with it and without, cells of 24 px from the upper left corner. By cells, not by
+ * paint: a line takes 2 % of the paint and holds a third of the screen.
+ */
+export async function cells({withIt, without, size}) {
+  const read = async data => { const b = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob()), g = new OffscreenCanvas(b.width, b.height).getContext("2d", {willReadFrequently: true}); g.drawImage(b, 0, 0); return {w: b.width, h: b.height, d: g.getImageData(0, 0, b.width, b.height).data}; };
+  const a = await read(withIt), b = await read(without), across = Math.floor(a.w / size), down = Math.floor(a.h / size), touched = new Uint8Array(across * down);
+  for (let y = 0; y < down * size; y++) for (let x = 0; x < across * size; x++) {
+    const i = (y * a.w + x) * 4;
+    if (0.299 * Math.abs(a.d[i] - b.d[i]) + 0.587 * Math.abs(a.d[i + 1] - b.d[i + 1]) + 0.114 * Math.abs(a.d[i + 2] - b.d[i + 2]) > 12) touched[Math.floor(y / size) * across + Math.floor(x / size)] = 1;
+  }
+  return Math.round(touched.reduce((n, v) => n + v, 0) / touched.length * 1000) / 10;
 }
 
 /**

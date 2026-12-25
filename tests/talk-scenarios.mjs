@@ -44,12 +44,15 @@ try {
   ok(problems({...base, url: "https://evil.example/chat"}).list.length === 1 && problems({...base, url: "http://api.example.com/chat"}).list.length === 1, "настройки: ключ не уходит на другой узел и без шифрования");
   ok(problems({...base, provider: "x"}).list.length && problems({...base, params: {tools: []}}).list.length && problems({...base, timeoutSeconds: 60}).list.length, "настройки: чужой поставщик, инструменты и слишком долгий срок — отказ");
 
+  ok(problems({...base, headers: ["X-Data-Retention: none", "x-region:eu"]}).value.headers["x-data-retention"] === "none" && !problems({...base, headers: ["X-A: 1"]}).list.length, "заголовки поставщика приняты");
+  for (const headers of ["X-A: 1", {a: 1}, ["Authorization: Bearer x"], ["X-Api-Key: x"], ["X-Auth-Token: x"], ["Host: evil"], ["Content-Length: 1"], ["Cookie: a=b"], ["X-A: 1\r\nX-B: 2"], ["без двоеточия"], ["X-A: 1", "x-a: 2"], [1]]) ok(problems({...base, headers}).list.length && !problems({...base, headers}).list.join().includes("Bearer"), "заголовок не принят: " + JSON.stringify(headers));
+
   // ---------- the provider ----------
   let reply = null, seen = [], hold = null, now = 0, most = 0;
   const say = (content, more = {}, choice = {}) => ({choices: [{finish_reason: "stop", message: {content: typeof content === "string" ? content : JSON.stringify(content), ...more}, ...choice}], usage: {prompt_tokens: 1000, prompt_cache_hit_tokens: 800, completion_tokens: 50}});
   const provider = http.createServer(async (req, res) => {
     let text = ""; for await (const part of req) text += part;
-    seen.push({auth: req.headers.authorization, body: JSON.parse(text)});
+    seen.push({auth: req.headers.authorization, retention: req.headers["x-data-retention"], body: JSON.parse(text)});
     now++; most = Math.max(most, now);
     if (hold) await hold;
     now--;
@@ -60,7 +63,7 @@ try {
   const origin = "http://127.0.0.1:" + provider.address().port;
   writeFileSync(join(dir, "key"), "secret-key-value\n", {mode: 0o600});
   const lines = [], log = createLog("debug", line => lines.push(line));
-  const talkConfig = more => normalizeTalk({provider: "p", url: origin + "/chat/completions", model: "flash", params: {thinking: {type: "disabled"}}, ...more}, {p: {baseUrl: origin + "/anthropic", keyFile: join(dir, "key")}}, []);
+  const talkConfig = more => normalizeTalk({provider: "p", url: origin + "/chat/completions", model: "flash", params: {thinking: {type: "disabled"}}, headers: ["X-Data-Retention: none"], ...more}, {p: {baseUrl: origin + "/anthropic", keyFile: join(dir, "key")}}, []);
   const SECRET = "Тайное слово гостя", ask = (more = {}) => ({version: 1, system: "Правила", messages: [{role: "user", text: SECRET}], heard: [SECRET + ", с восьми до восьми"], ...more});
   const {talk} = createTalk({config: talkConfig(), log});
   const refused = async (t = talk, body = ask()) => { try { await t(body); return null; } catch (e) { return e; } };
@@ -70,7 +73,7 @@ try {
   ok(first.answer.set["contact.hours"] === "8:00–20:00" && !("contact.address" in first.answer.set) && first.unheard["contact.address"] && !("about.name" in first.answer.set) && first.spoke, "ответ: сказанное оставлено, выдуманный адрес вынут и назван, пустое убрано", JSON.stringify(first));
   ok(first.usage.input === 200 && first.usage.cached === 800 && first.usage.output === 50, "расход: вход без кеша, кеш и выход отдельно");
   const sent = seen.at(-1);
-  ok(sent.auth === "Bearer secret-key-value" && sent.body.model === "flash" && sent.body.response_format.type === "json_object" && sent.body.thinking.type === "disabled" && !("tools" in sent.body) && sent.body.stream === false && sent.body.messages[0].role === "system", "обращение: ключ из файла поставщика, модель и поля из настроек, инструментов нет");
+  ok(sent.auth === "Bearer secret-key-value" && sent.retention === "none" && sent.body.model === "flash" && sent.body.response_format.type === "json_object" && sent.body.thinking.type === "disabled" && !("tools" in sent.body) && sent.body.stream === false && sent.body.messages[0].role === "system", "обращение: ключ из файла поставщика, модель и поля из настроек, инструментов нет");
 
   for (const [name, answer, reason] of [["вызов инструмента", () => [200, say({reply: "x"}, {tool_calls: [{id: "1"}]})], "answer"], ["обрыв по длине", () => [200, say({reply: "x"}, {}, {finish_reason: "length"})], "answer"], ["не JSON", () => [200, say("Привет! " + SECRET)], "answer"], ["список вместо объекта", () => [200, say("[1]")], "answer"],
     ["пустой ответ", () => [200, "{}"], "answer"], ["кончились деньги", () => [402, SECRET], "balance"], ["ключ не принят", () => [401, SECRET], "key"], ["предел поставщика", () => [429, SECRET], "limit"], ["ошибка поставщика", () => [500, SECRET], "engine"]]) {
