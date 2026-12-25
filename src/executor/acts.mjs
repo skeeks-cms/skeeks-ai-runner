@@ -238,7 +238,7 @@ export async function actsOver(s) {
   await s.acting;
 }
 
-async function perform(s, target, {tool, args, file, send = {}, confirm, timeoutMs = 60000}) {
+async function perform(s, target, {tool, args, file, send = {}, confirm, part, timeoutMs = 60000}) {
   const run = s.run;
   if (s.actsClosed) return {state: "no", reason: "Поручение заканчивается, изменений больше не будет."};
   if (s.pending && !confirm) return {state: "no", reason: "Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Закончи работу."};
@@ -254,7 +254,7 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, timeout
     if (error instanceof Stop) throw error;
     return {state: "no", reason: "Прежнее состояние прочитать не удалось, ничего не изменено. " + error.message};
   }
-  const wanted = prints(values, field => values[field]), ref = confirm ? "confirm-" + confirm : randomBytes(24).toString("base64url");
+  const wanted = prints(values, field => values[field]), ref = confirm ? "confirm-" + confirm + (part === undefined ? "" : "-" + part) : randomBytes(24).toString("base64url");
   let key;
   try { ({key} = await s.blobs.put(run.project.id, Buffer.from(run.hide(JSON.stringify(former))))); }
   catch (error) { if (error?.status === 507) return {state: "no", reason: error.message + " Прежнее состояние сохранить негде, сайт не изменён."}; throw error; }

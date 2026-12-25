@@ -16,6 +16,8 @@ import {act} from "./acts.mjs";
 import {pathGiven, siteCheck} from "./site-check.mjs";
 import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
+import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
+import {askSections} from "./brief-turn.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
 
@@ -128,6 +130,8 @@ function restTools(s, target, {note, refuse}) {
           return shrink(await templateExamples(s, args.parent_id, site ? target : null));
         }
         if (isWrite(tool)) {
+          const early = site ? tooEarly(s, tool.name, args) : null;
+          if (early) return refuse(early);
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           let made = "";
           if (site && tool.name === "cms_storage_file_upload" && typeof args.base64 === "string") {
@@ -384,6 +388,19 @@ export function runTools(s) {
         return say("Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.");
       },
     },
+    ...(site && s.brief ? [{
+      name: "site_brief",
+      description: "Бриф сайта проекта: данные, по которым собирается сайт (навык site_brief — прочитай его). kind — вид сайта; set — [{field, value, from: said|seen|chosen, quote?, file?}], value null — человек сказал, что этого нет; clear — убрать; ask — поля, о которых спрашиваешь в этом ответе (не больше двух); " +
+        "decide — человек написал «решай сам»; off и on — правила проверки, которые человек отменил или вернул; again — другой вид; build: true — начать сборку: программа выберет вид и вернёт всё для вёрстки. Отвечает, чего не хватает и чего не спрашивать.",
+      inputSchema: briefSchema(s.brief.kinds, s.brief.fieldsAll),
+      async call(args) { const {text, refused} = await siteBrief(s, args, {note}); return refused ? refuse(refused) : say(text); },
+    }] : []),
+    ...(site ? [{
+      name: "site_sections_off",
+      description: "Снять с сайта ненужные старые разделы (Каталог, Доставка, Новости) все вместе. ids — номера разделов из cms_tree_list. Один раз в конце работы: под ответом появится одна кнопка на все, снимет их программа. Прежнее можно вернуть.",
+      inputSchema: object({ids: {type: "array", minItems: 1, maxItems: 20, items: {type: "integer", minimum: 1}}}, ["ids"]),
+      async call({ids}) { const {text, refused} = await askSections(s, site, ids, {note}); return refused ? refuse(refused) : say(text); },
+    }] : []),
     ...(kit ? [{
       name: "site_compose",
       description: "Собрать сайт или страницу программой: ты даёшь данные, строение и стили берутся из образцов навыка " + kit.code + " (сначала прочитай его). describe: [блоки] — какие у них поля. character — характер, colors — свои цвета, site — название, телефон, ссылки меню для шапки и подвала, " +

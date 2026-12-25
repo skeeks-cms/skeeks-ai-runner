@@ -1,0 +1,187 @@
+import {Stop} from "./run.mjs";
+import {extractFile} from "./attachment.mjs";
+import {attachmentFile} from "./agent.mjs";
+
+/**
+ * The brief of the project's site (README, «Бриф сайта»; cms-ai-service, SiteBrief). The service keeps it, knows the rules of every kind of
+ * site and chooses the look; here is the tool of the engine and what only the executor can do: tell whether the person has really said it —
+ * by the words of the chat, his files and the contacts of his site.
+ *
+ * By sense, not by letters: «с 7 до 21» and «7:00–21:00», a phone with 8 and with +7, figures in words after a voice. A refusal in vain is worse
+ * than one more question, so the engine may give `quote`, the very words of the person, and a fact read from a picture is taken when that
+ * very picture is named (`file`): photos of bread in the chat are no reason to believe everything. Both leave a note on the card.
+ */
+const plain = v => v !== null && typeof v === "object" && !Array.isArray(v);
+export const flat = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9@]+/g, " ").trim();
+
+const WORDS = [
+  [/^(ноль|нуля|нуль|нулей)$/, 0], [/^(один|одна|одного|одной|час|перв\S+)$/, 1], [/^(два|две|двух|двум|втор(ой|ого|ое|ая))$/, 2], [/^(три|трех|трем|трет\S+)$/, 3], [/^(четыре|четырех|четырем|четверт(ый|ого|ое))$/, 4],
+  [/^(пять|пяти|пят(ый|ого|ое))$/, 5], [/^(шесть|шести|шест(ой|ого|ое))$/, 6], [/^(семь|семи|седьм\S+)$/, 7], [/^(восемь|восьми|восьм\S+)$/, 8], [/^(девять|девяти|девят(ый|ого|ое))$/, 9],
+  [/^десят(ь|и|ый|ого|ое)$/, 10], [/^одиннадцат/, 11], [/^двенадцат/, 12], [/^тринадцат/, 13], [/^четырнадцат/, 14], [/^пятнадцат/, 15], [/^шестнадцат/, 16], [/^семнадцат/, 17], [/^восемнадцат/, 18], [/^девятнадцат/, 19],
+  [/^двадцат/, 20], [/^тридцат/, 30], [/^сорок(а|ов\S+)?$/, 40], [/^пят(ь|и)десят/, 50], [/^шест(ь|и)десят/, 60], [/^сем(ь|и)десят/, 70], [/^вос(е|ь)м(ь|и)десят/, 80], [/^девяност/, 90],
+  [/^(сто|ста)$/, 100], [/^двести|^двухсот/, 200], [/^триста|^трехсот/, 300], [/^четыреста|^четырехсот/, 400], [/^пят(ь|и)сот/, 500], [/^шест(ь|и)сот/, 600], [/^сем(ь|и)сот/, 700], [/^вос(е|ь)м(ь|и)сот/, 800], [/^девят(ь|и)сот/, 900],
+];
+
+/** Everything that is a number in the words: {all — Set of them, digits — one after another, as a phone is read}. */
+export function numbersIn(text) {
+  const tokens = String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").match(/\d+(?:[.,]\d+)?|[а-я]+/g) ?? [];
+  const all = new Set(), raw = [];
+  let sum = null, size = 0;
+  const close = () => { if (sum !== null) { all.add(String(sum)); raw.push(String(sum)); } sum = null; size = 0; };
+  for (const token of tokens) {
+    if (/^\d/.test(token)) {
+      close();
+      raw.push(token.replace(/\D/g, ""));
+      for (const part of [token.replace(",", "."), ...token.split(/[.,]/)]) all.add(String(Number(part)));
+      sum = null; size = 0;
+      all.last = Number(token.replace(",", "."));
+      continue;
+    }
+    if (/^тыс/.test(token)) {
+      const n = sum ?? all.last ?? 1;
+      if (sum === null && all.last !== undefined) raw.pop();
+      all.add(String(Math.round(n * 1000)));
+      sum = Math.round(n * 1000); size = 1000; all.last = undefined;
+      continue;
+    }
+    all.last = undefined;
+    if (/^полтор/.test(token)) { close(); sum = 1.5; size = 1; continue; }
+    const n = WORDS.find(([pattern]) => pattern.test(token))?.[1];
+    if (n === undefined) { close(); continue; }
+    const rank = n >= 100 ? 100 : n >= 20 ? 10 : 1;
+    if (sum !== null && n > 0 && rank < size) { sum += n; size = n >= 10 && n < 20 ? 1 : rank; }
+    else { close(); sum = n; size = n >= 10 && n < 20 ? 1 : rank; }
+  }
+  close();
+  delete all.last;
+  return {all, digits: raw.join("")};
+}
+
+/** Latin letters of a name said aloud and written down in Russian: «марина» — marina. */
+const LATIN = {а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sch", ъ: "", ы: "y", ь: "", э: "e", ю: "yu", я: "ya"};
+const latin = text => text.toLowerCase().replace(/ё/g, "е").replace(/[а-я]/g, c => LATIN[c] ?? c);
+const stems = text => flat(text).split(" ").filter(w => w.length >= 4 && !/^\d/.test(w)).map(w => w.slice(0, 5));
+const hours = text => [...String(text).matchAll(/(\d{1,2})(?:[:.](\d{2}))?/g)].map(m => [Number(m[1]), m[2] ?? "00"]).filter(([h]) => h <= 24);
+const MONTHS = ["янв", "февр", "март", "апрел", "ма[йя]", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"];
+
+/** Has the person said it? true, false, or null — a field nobody can check, words of the engine about his words. */
+export function heardAs(field, value, heard) {
+  const text = Array.isArray(heard) ? heard.join("\n") : heard, said = flat(text), {all, digits} = numbersIn(text);
+  const figures = v => [...String(v).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").matchAll(/\d+/g)].map(m => String(Number(m[0])));
+  const some = v => { const list = stems(v); return !list.length || list.some(w => said.includes(w)); };
+  const phone = v => { const n = v.replace(/\D/g, "").slice(-10); return n.length >= 5 && digits.includes(n); };
+  const time = v => hours(v).every(([h, m]) => (all.has(String(h)) || h > 12 && all.has(String(h - 12)) || h % 24 === 0 && /полноч|полуноч/.test(said) || h === 12 && /полд/.test(said)) && (m === "00" || all.has(String(Number(m))) || m === "30" && /полов|пол /.test(said)));
+  switch (field) {
+    case "contact.phone": return phone(value);
+    case "contact.email": {
+      const voiced = text.toLowerCase().replace(/\s*собака\s*/g, "@").replace(/\s*точка\s*/g, ".").replace(/\s*(дефис|тире)\s*/g, "-");
+      return text.toLowerCase().includes(value.toLowerCase()) || latin(voiced).replace(/\s+/g, "").includes(value.toLowerCase());
+    }
+    case "contact.messenger": {
+      const name = value.trim().replace(/^.*[/@\s]/, "").toLowerCase();
+      return /^\+?[\d()\s-]{7,}$/.test(value) || /\d{7}/.test(name) ? phone(value) : name.length >= 3 && (text.toLowerCase().replace(/\s+/g, "").includes(name) || latin(text).replace(/[^a-z0-9]+/g, "").includes(name.replace(/[^a-z0-9]+/g, "")));
+    }
+    case "contact.address": return figures(value).every(n => all.has(n)) && some(value);
+    case "contact.hours": return hours(value).length ? time(value) : /круглосут|сутки/.test(flat(value)) ? /круглосут|сутки|24/.test(said) : some(value);
+    case "content.date": {
+      const month = MONTHS.findIndex(m => new RegExp("(^| )" + m).test(flat(value))), days = figures(value).filter(n => Number(n) <= 31);
+      return days.every(n => all.has(n)) && (month < 0 || new RegExp("(^| )" + MONTHS[month]).test(said) || all.has(String(month + 1)));
+    }
+    case "content.reviews": return (Array.isArray(value) ? value : []).every(r => { const list = stems(typeof r === "string" ? r : r.text ?? r.title); return !list.length || list.filter(w => said.includes(w)).length >= list.length * 0.7; });
+    case "content.goods": case "content.services": case "content.experience": case "content.education": case "content.works": case "content.program":
+      return (Array.isArray(value) ? value : []).every(r => typeof r === "string" ? some(r) : figures([r.price, r.year].filter(Boolean).join(" ")).every(n => all.has(n)) && (!r.time || time(r.time)) && (some(r.title ?? "") || some(r.place ?? "")));
+  }
+  return null;
+}
+
+const ABOUT = {"contact.phone": "такого телефона", "contact.email": "такой почты", "contact.messenger": "такого имени в мессенджере", "contact.address": "такого адреса", "contact.hours": "таких часов", "content.date": "такой даты", "content.reviews": "такого отзыва",
+  "content.goods": "таких товаров или цен", "content.services": "таких услуг или цен", "content.experience": "таких мест или лет работы", "content.education": "такого образования", "content.works": "таких работ или лет", "content.program": "такой программы"};
+
+/** Everything the person has said here and what is written in his files; `pictures` — names and numbers of the files only the engine can read. */
+async function sources(s) {
+  const words = [...(s.history ?? []).filter(m => m.role === "user").map(m => m.text), s.asked ?? "", s.knowledge?.projectRules ?? "", ...(s.heard ?? [])];
+  if (!s.fileWords) {
+    const texts = [];
+    const pictures = new Map();
+    for (const file of (s.files ?? []).slice(0, 12)) {
+      try {
+        const parsed = await extractFile(await attachmentFile(s, file.id), s.options.python);
+        if (parsed.image) for (const key of [file.id, file.name, file.path]) key && pictures.set(String(key), String(file.name)); else texts.push(JSON.stringify(parsed));
+      } catch (error) { if (error instanceof Stop) throw error; for (const key of [file.id, file.name, file.path]) key && pictures.set(String(key), String(file.name)); }
+    }
+    for (const tool of ["cms_site_phone_list", "cms_site_email_list", "cms_site_address_list"]) {
+      if (!s.run.targets.site) break;
+      try { for (const item of (await s.run.call(s.run.targets.site, "/tools/" + tool, {limit: 50})).data?.items ?? []) texts.push([item.value, item.name, item.work_time].filter(v => typeof v === "string").join(" ")); }
+      catch (error) { if (error instanceof Stop) throw error; }
+    }
+    s.fileWords = {texts, pictures};
+  }
+  return {heard: [...words, ...s.fileWords.texts].map(String), pictures: s.fileWords.pictures};
+}
+
+const text = max => ({type: "string", maxLength: max});
+export const briefSchema = (kinds, fields) => ({type: "object", additionalProperties: false, properties: {
+  kind: {enum: kinds}, words: text(100), needs: {type: "array", maxItems: 3, items: {enum: fields}}, skips: {type: "array", maxItems: 20, items: {enum: fields}},
+  set: {type: "array", maxItems: 40, items: {type: "object", additionalProperties: false, required: ["field", "value", "from"], properties: {field: {enum: fields}, value: {}, from: {enum: ["said", "seen", "chosen"]}, quote: text(600), file: text(300)}}},
+  clear: {type: "array", maxItems: 40, items: {enum: fields}}, ask: {type: "array", maxItems: 2, items: {enum: fields}}, decide: {type: "boolean"}, off: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}}, on: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}},
+  again: {type: "boolean"}, build: {type: "boolean"}}});
+
+/** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. */
+const allowed = s => s.run.auto || !!s.brief.build;
+
+/** The tool. Returns {text} or {refused}. */
+export async function siteBrief(s, args, {note}) {
+  const given = args.set ?? [], set = [], refused = [];
+  if (!Array.isArray(given)) return {refused: "set — список {field, value, from}."};
+  if (given.some(one => plain(one) && one.from === "said" && one.value !== null)) {
+    const {heard, pictures} = await sources(s), all = flat(heard.join("\n"));
+    for (const {quote, file, ...one} of given.filter(plain)) {
+      if (one.from !== "said" || one.value === null || heardAs(one.field, one.value, heard) !== false) { set.push(one); continue; }
+      const own = flat(quote);
+      if (own.length >= 3 && all.includes(own)) set.push({...one, note: "понято со слов «" + String(quote).trim().slice(0, 120) + "»"});
+      else if (file && pictures.has(String(file).trim())) set.push({...one, note: "прочитано с картинки «" + pictures.get(String(file).trim()).slice(0, 100) + "»"});
+      else refused.push(one.field + ": " + (ABOUT[one.field] ?? "такого") + " в словах человека и его файлах нет. Он сказал это иначе — дай quote, его дословный отрывок; написано на картинке из вложения — file, её имя; не говорил — спроси.");
+    }
+  } else set.push(...given.filter(plain).map(({quote, file, ...one}) => one));
+  if (args.build) {
+    const has = field => set.some(one => one.field === field && one.value) || s.brief.fields?.[field]?.value;
+    const need = ["pages.heading", "pages.own"].filter(field => !has(field));
+    if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
+  }
+  const {build, ...rest} = args, go = build === true && allowed(s);
+  const answer = await s.run.bridge("agentBrief", {...rest, set, ...(go ? {build: true} : {})});
+  if (!plain(answer.brief)) return {refused: "Бриф сейчас недоступен. Продолжай без него и скажи об этом."};
+  s.brief = {...s.brief, ...answer.brief};
+  const b = s.brief, told = [...refused, ...(answer.told ?? [])], more = told.length ? {notTaken: told} : {};
+  note(go && b.ready ? "Бриф готов, начинаю сборку" : "Записываю в бриф сайта");
+  if (go && b.ready) {
+    s.building = true;
+    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), look: b.look, fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
+      ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
+  }
+  const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading и pages.own и вызови build: true." : "Бриф записан.";
+  return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.state !== "talk" && b.look ? {look: b.look} : {}), ...more, next})};
+}
+
+/** A site is not made past a brief that has been begun: whole pages and the look of the site wait for build. Small edits do not. */
+export function tooEarly(s, tool, args) {
+  if (!s.brief?.kind || s.brief.state !== "talk" || s.building) return null;
+  const config = args?.config ?? {}, whole = args?.attributes?.view_file === "html-content" || (tool === "cms_theme_update" && ["header_custom_html", "footer_custom_html", "css_code", "font_css"].some(k => config[k]));
+  return whole ? "Бриф сайта ещё не готов к сборке. Сначала site_brief: дополни его и вызови build: true." : null;
+}
+
+/** The brief as it is now: the person may have corrected a line of the card during the work. Never in the way of the check. */
+export async function refreshBrief(s) {
+  if (!s.brief?.look) return;
+  try { const {brief} = await s.run.bridge("agentBrief", {}); if (plain(brief)) s.brief = {...s.brief, ...brief}; }
+  catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.refresh", {run: s.run.id, error}); }
+}
+
+/** What of the brief the check compares the site with (site-rules.mjs, judgeBrief); null — there is no site made by it yet. */
+export function expected(s) {
+  const b = s.brief;
+  if (!b?.look || (b.state === "talk" && !s.building)) return null;
+  const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
+  return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
+    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), building: !!s.building};
+}

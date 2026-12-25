@@ -160,3 +160,56 @@ export function report(merged, {pages, missed, left}) {
   return {result: bad ? "есть ошибки" : missed.length ? "на проверенных страницах ошибок нет" : "ошибок нет", pages, ...(missed.length ? {notChecked: missed} : {}), errors: cut("error", 20), remarks: cut("note", 12), checksLeft: left,
     advice: bad ? "Исправь ошибки и проверь снова. Замечания «вид» исправь заодно, остальные — на твоё усмотрение. Не исправить — скажи об этом в ответе прямо." : "Замечания «вид» исправь: по ним узнают сайт, собранный по привычке. Остальные — на твоё усмотрение. Посмотри страницы и глазами: программа не судит о красоте."};
 }
+
+// ---------- the brief ----------
+
+const plainText = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+const SHAPE = {none: "без фото", right: "фото справа от заголовка", left: "фото слева от заголовка", cover: "фото под всем экраном", below: "фото под заголовком", above: "фото над заголовком", row: "ряд из трёх фото", over: "заголовок наезжает на фото"};
+/** Hours of the text as pairs «from — to»: «7:00–21:00», «с 7 до 21», «09:00 - 18:00». */
+const spans = text => [...String(text).matchAll(/(?<![\d.:])(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|до)\s*(\d{1,2})(?:[:.](\d{2}))?(?![\d.:])/g)].filter(m => (m[2] || m[4] || /до/.test(m[0]) && /(^|\s)с\s*$/i.test(text.slice(Math.max(0, m.index - 3), m.index))) && Number(m[1]) <= 24 && Number(m[3]) <= 24)
+  .map(m => ({key: Number(m[1]) * 60 + Number(m[2] ?? 0) + "-" + (Number(m[3]) * 60 + Number(m[4] ?? 0)), text: m[0].trim()}));
+const phonesOf = text => [...String(text).matchAll(/(?:\+7|(?<!\d)8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}(?!\d)/g)].map(m => ({key: digits(m[0]).slice(-10), text: m[0].trim()}));
+
+/**
+ * One page beside the brief of the site: `want` — brief.mjs, expected; `seen` — page-probe.mjs, brief. Only what belongs to this kind of site and is
+ * filled in: no address on a resume is no error. What the program cannot tell for sure is a remark. Findings have `brief: true`: they are the
+ * work of the run that builds the site on whatever page they are.
+ */
+export function judgeBrief(want, facts, seen, {page, view}) {
+  const out = [], add = (level, rule, key, what, fix, common = false) => { const id = idOf("бриф", rule, key); if (!out.some(f => f.id === id)) out.push({id, level, rule: "бриф: " + rule, page, view, common, brief: true, what, fix}); };
+  const main = page === "/", whole = facts.text + "\n" + facts.links.filter(l => /^tel:/.test(l.raw)).map(l => l.raw.slice(4)).join("\n");
+  const phones = [digits(want.phone ?? "").slice(-10), ...phonesOf(want.facts).map(p => p.key)].filter(Boolean);
+  for (const p of phonesOf(whole)) if (!phones.includes(p.key)) add("error", "телефон", p.key, want.phone ? "телефон " + p.text + " не тот, что в брифе: " + want.phone : "показан телефон " + p.text + ", а в брифе его нет", want.phone ? "поставь телефон из брифа" : "убери его; если его дал человек — сначала запиши в бриф", facts.zones?.[p.key] === "common");
+  const known = new Set(spans(want.facts).map(s => s.key)), factory = FACTORY_HOURS.test(facts.text);
+  for (const s of spans(facts.text)) if (!known.has(s.key)) add("error", "часы", s.key, (factory ? "заводские часы работы " : "часы ") + s.text + " не из брифа" + (want.hours ? ": там " + want.hours : ", там часов нет"), want.hours ? "поставь часы из брифа; «Контакты» нового сайта сделай своей страницей" : "убери их; заводские «Контакты» замени своей страницей или сними", false);
+  if (seen.empty.length) add("error", "пустое место", seen.empty.join(), "подпись без значения: " + seen.empty.map(quote).join(", "), "впиши значение из брифа или убери подпись; заводскую страницу замени своей");
+  if (seen.running.length && view === "desktop") add("error", "движение", "running", "движение не остановлено для тех, кто его отключил: " + seen.running.map(quote).join(", "), "все анимации — только внутри @media (prefers-reduced-motion: no-preference)");
+  if (view !== "desktop") return out;
+  if (want.fonts && seen.headFont && (main || seen.made)) {
+    const {heading, text} = want.fonts;
+    if (seen.unlinked.length) add("error", "шрифты", "link", "не подключён шрифт " + seen.unlinked.join(", "), "ключ темы font_css — ровно адрес look.fonts.css");
+    if (seen.headFont !== heading && (main || seen.headFont !== text)) add("error", "шрифты", "heading", "заголовок набран шрифтом " + seen.headFont + ", а не " + heading, "font-family заголовков: \"" + heading + "\"");
+    if (seen.textFont && seen.textFont !== text) add("error", "шрифты", "text", "текст набран шрифтом " + seen.textFont + ", а не " + text, "font-family текста: \"" + text + "\"");
+  }
+  if (!main) return out;
+  if (want.motion && !seen.moves) add("error", "движение", "still", "на первом экране ничего не движется при открытии", "сделай приём из брифа: " + want.motion);
+  if (want.hero && seen.shape !== want.hero.shape) add(seen.shape ? "error" : "note", "первый экран", "shape", "строение первого экрана: " + (SHAPE[seen.shape] ?? "не определить") + ", а нужно — " + SHAPE[want.hero.shape], want.hero.say);
+  if (want.name && seen.heading) {
+    const h = plainText(seen.heading), name = plainText(want.name);
+    if (name && (h === name || (" " + h + " ").includes(" " + name + " ") && h.replace(name, "").split(" ").filter(Boolean).length <= 2)) add("error", "заголовок", "name", "заголовок " + quote(seen.heading) + " — только название", "поставь мысль из pages.heading, название уже есть в шапке");
+  }
+  if (want.own && !seen.own) add("note", "свой приём", "own", "на главной нет блока с классом own — своего приёма из брифа", "сделай его: " + String(want.own).slice(0, 160));
+  return out;
+}
+
+/** What must be found somewhere on the site: the way to reach the person. `texts` — of all pages looked at. */
+export function judgeBriefSite(want, texts) {
+  const all = texts.join("\n"), out = [], add = (rule, what) => out.push({id: idOf("бриф", "нет", rule), level: "error", rule: "бриф: " + rule, page: "", view: null, common: true, brief: true, what, fix: "добавь из брифа там, где посетитель это ищет"});
+  if (!texts.length) return out;
+  if (want.phone && !phonesOf(all).some(p => p.key === digits(want.phone).slice(-10)) && !digits(all).includes(digits(want.phone).slice(-10))) add("телефон", "на сайте нет телефона " + want.phone);
+  if (want.address) { const said = plainText(all), figures = want.address.match(/\d+/g) ?? [], stems = plainText(want.address).split(" ").filter(w => w.length >= 5).map(w => w.slice(0, 5)); if (!figures.every(n => new RegExp("(^| )" + n + "( |$)").test(said)) || (stems.length && !stems.some(w => said.includes(w)))) add("адрес", "на сайте нет адреса: " + want.address); }
+  const need = spans(want.hours ?? "").map(s => s.key), have = new Set(spans(all).map(s => s.key));
+  if (need.some(k => !have.has(k))) add("часы", "на сайте нет часов: " + want.hours);
+  if (want.date) { const day = /\d{1,2}/.exec(want.date)?.[0]; if (day && !new RegExp("(^|\\D)0?" + Number(day) + "(\\D|$)").test(all)) add("дата", "на сайте нет даты: " + want.date); }
+  return out;
+}

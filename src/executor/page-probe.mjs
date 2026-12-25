@@ -266,3 +266,66 @@ let field = 0, color = "";
   }
   return out;
 }
+
+/**
+ * What of the page is compared with the brief of the site (site-rules.mjs, judgeBrief). `families` — [of headings, of the text]. This visitor
+ * has motion switched off, so whatever still runs by the clock was not stopped. `shape` — where the main picture of the first screen is
+ * about the heading; null — it cannot be told for sure.
+ */
+export function brief({families}) {
+  scrollTo(0, 0);
+  const {shown, words, zoneOf} = window.__skai, W = innerWidth, H = innerHeight, out = {};
+  const page = el => zoneOf(el) === "page", family = el => getComputedStyle(el).fontFamily.split(",")[0].replace(/["']/g, "").trim();
+  const count = selector => { const seen = {}; for (const el of document.querySelectorAll(selector)) if (shown(el) && page(el) && el.textContent.trim()) seen[family(el)] = (seen[family(el)] ?? 0) + 1; return seen; };
+  const most = seen => Object.entries(seen).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const h1 = [...document.querySelectorAll("h1")].find(shown);
+  out.heading = h1 ? words(h1, 300) : "";
+  out.headFont = h1 ? family(h1) : null;
+  out.textFont = most(count("p,li,dd,td,blockquote"));
+  const sheets = [...document.querySelectorAll("link[rel=stylesheet]")].map(l => decodeURIComponent(l.href).replace(/\+/g, " ")).join("\n"), faces = [...document.fonts].map(f => f.family.replace(/["']/g, ""));
+  out.unlinked = families.filter(f => !sheets.includes("family=" + f) && !sheets.includes("|" + f) && !faces.includes(f));
+  out.running = document.getAnimations().filter(a => a.playState === "running" && a.timeline === document.timeline && a.effect?.getComputedTiming().duration > 20).map(a => a.effect.target).filter(el => el && page(el)).map(el => words(el, 40) || el.localName).slice(0, 3);
+  const moving = [];
+  const walk = rules => { for (const rule of rules) { const s = rule.style, name = s?.animationName || s?.animation; if (rule.selectorText && name && !/^(none|)$/.test(name)) moving.push(rule); if (rule.cssRules) try { walk(rule.cssRules); } catch {} } };
+  for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch {}
+  out.moves = moving.some(rule => {
+    const lines = (rule.style.animationTimeline || "auto").split(",").map(t => t.trim());
+    if (lines.every(t => t !== "auto")) return false;
+    try { return [...document.querySelectorAll(rule.selectorText.replace(/::(before|after)/g, ""))].some(el => page(el) && el.getBoundingClientRect().top < H); } catch { return false; }
+  });
+  // Made by the brief; a page of the template keeps the letters of its theme.
+  out.made = [...document.querySelectorAll(".pg")].some(page);
+  out.own = [...document.querySelectorAll(".own")].some(el => shown(el) && page(el));
+  // A label with nothing beside it: «Телефон» and no phone.
+  const LABEL = /^(Телефон|E-?mail|Почта|Адрес|Время работы|Часы работы)(?![а-яё])/i;
+  out.empty = [...document.querySelectorAll("h2,h3,h4,h5,dt,b,strong,span,div,p")].filter(el => page(el) && shown(el) && !el.children.length && LABEL.test(el.textContent.trim()) && el.textContent.trim().length <= 14).filter(el => {
+    // The biggest box that says nothing but the label, and what stands right after it.
+    let box = el;
+    while (box.parentElement && box.parentElement !== document.body && box.parentElement.innerText.trim() === el.innerText.trim()) box = box.parentElement;
+    const said = node => node.nodeType === 3 ? node.textContent.trim() : node.nodeType === 1 && shown(node) ? node.innerText.trim() : "";
+    let next = box.nextSibling;
+    while (next && !said(next)) next = next.nextSibling;
+    // A neighbour with a label of its own is another entry: a row of columns, the next line of a list.
+    return !next || LABEL.test(said(next));
+  }).map(el => words(el, 30)).slice(0, 4);
+  out.shape = null;
+  if (!h1) return out;
+  const range = document.createRange(); range.selectNodeContents(h1);
+  const lines = [...range.getClientRects()].filter(r => r.width > 2), t = lines.length ? {left: Math.min(...lines.map(r => r.left)), right: Math.max(...lines.map(r => r.right)), top: Math.min(...lines.map(r => r.top)), bottom: Math.max(...lines.map(r => r.bottom))} : h1.getBoundingClientRect();
+  const cut = r => ({left: Math.max(0, r.left), right: Math.min(W, r.right), top: Math.max(0, r.top), bottom: Math.min(H, r.bottom)}), area = r => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
+  const pictures = [...document.querySelectorAll("body *")].filter(el => shown(el) && page(el) && (/^(IMG|VIDEO|PICTURE)$/.test(el.tagName) || /url\(/.test(getComputedStyle(el).backgroundImage) || ["::before", "::after"].some(p => /url\(/.test(getComputedStyle(el, p).backgroundImage))))
+    .map(el => cut(el.getBoundingClientRect())).map(r => ({...r, share: area(r) / W / H})).filter(r => r.share >= 0.04 && r.bottom > r.top).sort((a, b) => b.share - a.share)
+    .filter((r, i, all) => !all.slice(0, i).some(o => Math.abs(o.left - r.left) < 4 && Math.abs(o.top - r.top) < 4 && Math.abs(o.right - r.right) < 4));
+  const big = pictures[0];
+  if (!big || big.share < 0.06) { out.shape = "none"; return out; }
+  const cross = area({left: Math.max(big.left, t.left), right: Math.min(big.right, t.right), top: Math.max(big.top, t.top), bottom: Math.min(big.bottom, t.bottom)}) / Math.max(1, area(t));
+  const side = pictures.filter(p => Math.min(p.bottom, big.bottom) - Math.max(p.top, big.top) > 0.4 * (p.bottom - p.top) && p.share > big.share * 0.3);
+  if (cross >= 0.9 && big.share >= 0.5) out.shape = "cover";
+  else if (cross > 0.06) out.shape = "over";
+  else if (side.length >= 3) out.shape = "row";
+  else if (big.top >= t.bottom - 12) out.shape = "below";
+  else if (big.bottom <= t.top + 12) out.shape = "above";
+  else if (big.left >= t.right - 12) out.shape = "right";
+  else if (big.right <= t.left + 12) out.shape = "left";
+  return out;
+}

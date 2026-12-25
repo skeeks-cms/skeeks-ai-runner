@@ -19,6 +19,7 @@ const GONE = {
   skills: ["## Навыки", "- Навыков больше нет: прежний список не действует."],
   memory: ["## Память проекта", "- Предложить запись в память проекта сейчас нельзя: инструмента memory_propose у этого поручения нет. Не обещай запомнить."],
   siteCheck: ["## Проверка сайта", "- Программы site_check у этого поручения нет: проверяй страницы глазами."],
+  brief: ["## Бриф сайта", "- Инструмента site_brief у этого поручения нет: бриф сайта не меняй и не обещай."],
   user: "- Сведений о сотруднике больше нет.",
   project: "- Сведений о проекте SkeekS AI больше нет.",
   record: "- Записи CRM у этого чата больше нет.",
@@ -77,7 +78,7 @@ export function composePrompt(parts, known, context, say = text => text) {
     if (now.closed && now.closed !== was.closed) lost.push(say("- Сайт проекта сейчас закрыт для поручения: " + JSON.stringify(now.closed) + "."));
     lines.push("", say("## Доступ изменился"), ...lost, ...(part("access")?.lines ?? []).filter(line => line !== ""));
   }
-  for (const name of ["skeeks", "projectRules", "skills", "memory", "siteCheck"]) {
+  for (const name of ["skeeks", "projectRules", "skills", "memory", "siteCheck", "brief"]) {
     if (!changed(name)) continue;
     if (hashes[name]) lines.push(...part(name).lines);
     else if (GONE[name]) lines.push("", ...GONE[name].map(say));

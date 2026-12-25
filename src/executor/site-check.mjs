@@ -4,7 +4,8 @@ import {Stop} from "./run.mjs";
 import {siteFetch} from "./targets.mjs";
 import {VIEWS, browserLine, contextOf, launchGuarded, phoneAgent} from "./browser-guard.mjs";
 import * as probe from "./page-probe.mjs";
-import {judge, judgeSite, merge, pageError, report, verdict} from "./site-rules.mjs";
+import {judge, judgeBrief, judgeBriefSite, judgeSite, merge, pageError, report, verdict} from "./site-rules.mjs";
+import {expected, refreshBrief} from "./brief.mjs";
 
 /**
  * The check of the project's site by a program (README, «Проверка сайта»; owner's decision 24.12.2026): its pages are opened as a
@@ -74,12 +75,14 @@ export function pageChanged(s, {tool, path, former = []}) {
 }
 
 /** For the checkpoint: a run that goes on after a restart knows what it has changed, though not how it looked. */
-export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued ? {changed: [...(s.siteChanged ?? [])].slice(0, 60), checks: s.siteChecks ?? 0, continued: !!s.siteContinued} : undefined;
+export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, changed: [...(s.siteChanged ?? [])].slice(0, 60), checks: s.siteChecks ?? 0, continued: !!s.siteContinued} : undefined;
 export function resumeCheck(s, state) {
   if (!state || typeof state !== "object") return;
   s.siteChanged = new Map((Array.isArray(state.changed) ? state.changed : []).filter(item => Array.isArray(item) && pathGiven(item[0])).map(([path, info]) => [path, {created: info?.created === true, was: pathGiven(info?.was) ? info.was : path}]));
   s.siteChecks = Number(state.checks) | 0;
   s.siteContinued = state.continued === true;
+  s.building = state.building === true && !!s.brief;
+  if (Array.isArray(state.off?.ids) && state.off.ids.every(id => Number.isSafeInteger(id) && id > 0)) s.sectionsOff = {ids: state.off.ids.slice(0, 20), names: (state.off.names ?? []).map(String).slice(0, 20), paths: (state.off.paths ?? []).filter(pathGiven)};
 }
 
 // ---------- the browser ----------
@@ -122,10 +125,11 @@ async function look(s, jobs, {site, signal, until, local = null}) {
       }
       try {
         if (!guard?.browser.isConnected()) { peak = Math.max(peak, guard?.peak() ?? 0); await guard?.close(); guard = await launchGuarded(chromium, {channel: options.browser.channel, memoryMb: check.memoryMb, measure: options.browser.measure}); if (signal?.aborted) close(); }
-        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until});
+        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until, families: site.brief ? [...new Set([site.brief.fonts?.heading, site.brief.fonts?.text].filter(Boolean))] : null});
         if (facts.title || facts.h1[0]) names.set(job.path, facts.h1[0] || facts.title);
         facts.gone = job.gone ?? [];
         findings.push(...judge(facts, {page: job.path, view: job.view, site: {...site, own}, file: !!local}));
+        if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); }
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         const heavy = guard?.over();
@@ -146,7 +150,7 @@ const POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src
 /** Files a page may load: of the site itself only, by GET, of the kinds a page is made of; scripts — the published ones of the site. */
 const allowed = (type, path) => type === "script" ? /^\/assets\/[a-zA-Z0-9_./-]+\.js(\?|$)/.test(path) : ["stylesheet", "font", "image"].includes(type) && /\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)(\?|$)/i.test(path);
 
-async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs}) {
+async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null}) {
   const context = await browser.newContext(contextOf(view, browser.version()));
   const time = () => Math.max(1000, Math.min(25000, until - Date.now()));
   context.setDefaultTimeout(time());
@@ -173,6 +177,7 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
     await page.evaluate(probe.walk, limit);
     const facts = await page.evaluate(probe.facts, {width: VIEWS[view].width, limit});
     facts.habits = await page.evaluate(probe.habits);
+    facts.brief = families ? await page.evaluate(probe.brief, {families}) : null;
     facts.changed = view === "desktop" && refs?.length ? await page.evaluate(probe.compare, refs) : [];
     if (facts.texts.length) {
       await page.evaluate(probe.blank);
@@ -222,8 +227,11 @@ async function deadLinks(s, pages, own, signal) {
 /** A page is asked for its HTML once for the links and once more by the browser's turn: the first answer is used for both. */
 async function run(s, paths, {signal, must = [], menuWanted = true, compare = null}) {
   const check = s.options.browser.check, started = Date.now(), until = Math.min(started + check.timeoutSeconds * 1000, s.run.deadlineAt - 5000), own = ownPath(s);
+  await refreshBrief(s);
   const around = await surroundings(s);
-  const chosen = [...new Set([...paths, ...(menuWanted ? ["/", ...around.menu] : [])])], pages = chosen.slice(0, check.pages), missed = new Map(chosen.slice(check.pages).map(path => [path, "больше " + check.pages + " страниц за раз"]));
+  // Sections that wait for the button to be taken off are nobody's work: their troubles go with them.
+  const leaving = s.sectionsOff?.paths ?? [];
+  const chosen = [...new Set([...paths, ...(menuWanted ? ["/", ...around.menu.filter(path => !leaving.includes(path))] : [])])], pages = chosen.slice(0, check.pages), missed = new Map(chosen.slice(check.pages).map(path => [path, "больше " + check.pages + " страниц за раз"]));
   const jobs = [];
   for (const view of ["phone", "desktop"]) for (const path of pages) jobs.push({path, view, must: must.includes(path)});
   const texts = [], queue = [...jobs];
@@ -234,11 +242,13 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   if (compare) for (const job of jobs) if (job.view === "desktop" && job.html) Object.assign(job, await compare(job.html, job.path).catch(error => { if (error instanceof Stop) throw error; return {}; }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
-  const site = {broken, shop: around.shop, phones: around.phones, menu: true};
+  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null};
   const seen = await look(s, jobs, {site, signal, until});
   for (const [path, why] of seen.missed) missed.set(path, why);
   s.run.log.info("site.check", {run: s.run.id, pages: pages.length, missed: missed.size || undefined, seconds: Math.round((Date.now() - started) / 100) / 10, memoryMb: seen.peak || undefined});
-  return {findings: [...seen.findings, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until};
+  // Whether something is missing on the whole site is told only when the whole site was looked at.
+  const lacking = want && menuWanted && !missed.size ? judgeBriefSite(want, site.texts) : [];
+  return {findings: [...seen.findings, ...lacking, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until};
 }
 
 /** One check at a time on the machine. null — too many are waiting. */
@@ -289,24 +299,25 @@ export async function finalCheck(s, {unavailable = null} = {}) {
   s.run.event("Проверяю изменённые страницы сайта на телефоне и компьютере", "tool");
   try {
     const result = await inLine(s, async () => {
-      const last = s.siteLast?.rev === (s.siteRev ?? 0) && changed.every(path => s.siteLast.pages.includes(path)) ? s.siteLast : null;
-      const now = last ?? await run(s, changed, {signal, menuWanted: false});
+      // A site just made by its brief is looked at whole: a factory «Контакты» with somebody's hours is its fault too.
+      const last = !s.building && s.siteLast?.rev === (s.siteRev ?? 0) && changed.every(path => s.siteLast.pages.includes(path)) ? s.siteLast : null;
+      const now = last ?? await run(s, changed, {signal, menuWanted: !!s.building});
       s.siteLast = {...now, rev: s.siteRev ?? 0};
-      const errors = now.findings.filter(f => f.level === "error" && (changed.includes(f.page) || !f.page));
+      const errors = now.findings.filter(f => f.level === "error" && (changed.includes(f.page) || !f.page || (f.brief && s.building)));
       const jobs = new Map(), formerOf = path => s.siteFormer?.get(s.siteChanged.get(path)?.was) ?? null;
       const want = (path, view, kept) => { if (kept) jobs.set(path + "|" + view, {path, view, html: kept[view]}); };
-      for (const f of errors) if (f.page) { const info = s.siteChanged.get(f.page), kept = info.created ? f.common ? s.siteFormer?.get("/") : null : formerOf(f.page); want(info.created ? "/" : info.was, f.view, kept); }
-      const before = jobs.size ? await look(s, [...jobs.values()], {site: now.site, signal, until: Math.min(Date.now() + browser.check.timeoutSeconds * 1000, s.run.deadlineAt - 5000)}) : {findings: [], missed: new Map()};
+      for (const f of errors) if (f.page && !(f.brief && s.building)) { const info = s.siteChanged.get(f.page), kept = info.created ? f.common ? s.siteFormer?.get("/") : null : formerOf(f.page); want(info.created ? "/" : info.was, f.view, kept); }
+      const before = jobs.size ? await look(s, [...jobs.values()], {site: {...now.site, texts: null}, signal, until: Math.min(Date.now() + browser.check.timeoutSeconds * 1000, s.run.deadlineAt - 5000)}) : {findings: [], missed: new Map()};
       const had = (path, id) => before.findings.some(b => b.page === path && b.id === id), fresh = [], old = [];
       for (const f of errors) {
         const info = f.page ? s.siteChanged.get(f.page) : null, base = info?.created ? "/" : info?.was;
         // Of a new page everything of its own is new; of the header and the footer — what the main page did not have.
-        const isNew = !info ? false : info.created && !f.common ? true : !!s.siteFormer?.get(base) && !before.missed.has(base) && !had(base, f.id);
+        const isNew = f.brief && s.building ? true : !info ? false : info.created && !f.common ? true : !!s.siteFormer?.get(base) && !before.missed.has(base) && !had(base, f.id);
         (isNew ? fresh : old).push(f);
       }
       const label = page => { const name = now.names.get(page); return name ? "«" + name.slice(0, 40) + "»" : page; };
       const missed = changed.filter(path => now.missed.has(path)), told = {fresh: merge(fresh, label), old: merge(old.filter(f => !fresh.some(n => n.id === f.id)), label)};
-      return {line: verdict({...told, pages: now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length === changed.length ? now.missed.get(missed[0]) : null}), fresh: told.fresh, engine: merge(fresh)};
+      return {line: verdict({...told, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length === changed.length ? now.missed.get(missed[0]) : null}), fresh: told.fresh, engine: merge(fresh)};
     });
     return result ?? {line: verdict({failed: "сейчас проверяются другие сайты"}), fresh: []};
   } catch (error) {

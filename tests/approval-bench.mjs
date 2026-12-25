@@ -74,14 +74,14 @@ export const service = http.createServer(async (req, res) => {
     switch (data.op) {
       case "agentStart": r.status = "running";
         if (r.revert) return send(200, {cancel: r.cancel, revert: leftOf(r).map(a => ({id: a.id, tool: a.tool, object: a.reported.object, beforeKey: a.beforeKey, result: a.reported.result ?? null, wanted: a.wanted}))});
-        return send(200, {message: r.message, messageId: r.messageId, confirmed: r.confirmed, state: r.state, cancel: r.cancel, redelivered: r.redelivered, knowledge: r.knowledge ?? {},
+        return send(200, {message: r.message, messageId: r.messageId, confirmed: r.confirmed, state: r.state, cancel: r.cancel, redelivered: r.redelivered, knowledge: r.knowledge ?? {}, ...(r.brief ? {brief: r.brief} : {}),
         // A service that is wrong: the executor must not let these reach the engine of this mode.
         project: {id: 6, name: "Роза", description: "Цветочный магазин", links: [{kind: "cms_company", title: "Клиент", record: 5, name: MARK}]}, record: {kind: "cms_company", title: "Клиент", record: 5, name: MARK},
         site: r.site, approval: r.auto ? "auto" : "ask", ...(r.oldService ? {} : {journal: true}), siteDone: chat.done.filter(d => d.act.back?.state !== "done").map(({act, ...d}) => d),
         siteReverted: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["done", "partial"].includes(a.back?.state)).map(a => ({run: a.back.run, title: a.title, path: a.reported.path, number: a.reported.object, state: a.back.state, hidden: a.reported.way === "hide", reason: a.back.reason})),
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
-      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: []});
+      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
       case "agentEvent": r.events.push(data.text); return send(200, {cancel: r.cancel, notes: []});
       case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: []});
       case "agentBack": {
@@ -110,6 +110,8 @@ export const service = http.createServer(async (req, res) => {
         if (act) { Object.assign(act, {state: data.state, reported: data}); if (data.state === "done") chat.done.push({id: chat.done.length + 1, act, mode: r.auto ? "auto" : "ask", run: r.id, title: act.title, path: data.path ?? null, number: data.object ?? null}); }
         return send(200, {saved: !!act});
       }
+      case "file": { const f = (r.files ?? []).find(x => x.id === data.fileId); return send(200, f ? {name: f.name, base64: f.base64} : {ok: true}); }
+      case "agentBrief": (r.briefs ??= []).push(data); return send(200, {brief: r.brief = r.onBrief ? r.onBrief(r.brief, data) : r.brief, told: r.told ?? []});
       case "agentSkillFile": (r.skillFiles ??= []).push(data.file); return send(200, {text: r.samples?.[data.file] ?? null});
       case "agentClaimWrite": r.claims++; return send(200, {claimed: r.oldService === true && r.claims === 1});
       case "agentWriteResult": r.state.outcome = data.outcome; return send(200, {});

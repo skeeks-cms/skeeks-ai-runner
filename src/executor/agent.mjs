@@ -6,6 +6,7 @@ import {Stop} from "./run.mjs";
 import {folderLoop} from "./folder.mjs";
 import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
 import {act, actsOver, settleOpen} from "./acts.mjs";
+import {sectionsOff} from "./brief-turn.mjs";
 import {memoryContext} from "./memory.mjs";
 import {audienceOf, refusalText, wording} from "./audience.mjs";
 
@@ -511,7 +512,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {});
+  const job = await run.bridge("agentStart", {brief: 1});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
@@ -530,6 +531,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   }
   // The memory the run may propose changes to (memory.mjs); a service that does not name it gets no proposal.
   s.memory = memoryContext(job, run.project);
+  // The brief of the project's site (brief.mjs); a service that does not know it, or makes sites the former way, gives none.
+  s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
   s.engine = engines(chat.engine, chat.owner_id);
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files;
@@ -601,7 +604,7 @@ async function steps(s, run, job, options, folder) {
       return run.finish({text: "Действие не выполнено, ничего не изменено: у поручения нет доступа к сайту, для которого оно подтверждено.", failed: true});
     }
     let result;
-    try { result = await confirmedAct(s, run.targets.site, p); }
+    try { result = p.tool === "site_sections_off" ? await sectionsOff(s, run.targets.site, p) : await confirmedAct(s, run.targets.site, p); }
     catch (error) {
       if (!(error instanceof Stop) || error.reason !== "cancel") throw error;
       return run.finish({text: "Поручение остановлено до изменения.", canceled: true});
