@@ -47,9 +47,10 @@ const HOP = new Set(["connection", "proxy-connection", "keep-alive", "proxy-auth
 
 /**
  * @param policy {allow, deny, internet, readUrlLength, readUploadBytesPerConnection, readUploadBytesPerRun, allowPrivate}
+ * @param sent {bytes} counted by several launches together: the commands of one run (shell.mjs) have one budget of sending, not one each
  * @param resolveHost optional DNS for tests: async host => [{address, family}]
  */
-export function createEgress({policy, log, run, resolveHost}) {
+export function createEgress({policy, log, run, resolveHost, sent: total = {bytes: 0}}) {
   const stats = {allowed: 0, denied: 0, readBytesSent: 0, bytesReceived: 0, deniedHosts: []};
   // A limit of what the caller may receive through this mediator (web-view.mjs: a page's volume, chunked answers included); none for engines.
   const received = (chunk, stop) => {
@@ -126,7 +127,7 @@ export function createEgress({policy, log, run, resolveHost}) {
     const verdict = decide(policy, host, port);
     if (verdict.kind === "deny") { deny(host, port, verdict.why); return refuse(403, "адрес недоступен из среды: " + verdict.why); }
     if (verdict.kind === "read" && !(policy.readPorts ?? [443]).includes(port)) { deny(host, port, "порт"); return refuse(403, "на узлы, открытые только на чтение, разрешён порт 443"); }
-    if (verdict.kind === "read" && stats.readBytesSent >= policy.readUploadBytesPerRun) { deny(host, port, "исчерпан объём отправки"); return refuse(403, "исчерпан объём отправки на узлы, открытые только на чтение"); }
+    if (verdict.kind === "read" && total.bytes >= policy.readUploadBytesPerRun) { deny(host, port, "исчерпан объём отправки"); return refuse(403, "исчерпан объём отправки на узлы, открытые только на чтение"); }
     let target;
     try { target = await address(host, port); } catch (error) {
       deny(host, port, error.denied ? error.message : "имя не найдено");
@@ -151,7 +152,8 @@ export function createEgress({policy, log, run, resolveHost}) {
         const forward = chunk => {
           sent += chunk.length;
           stats.readBytesSent += chunk.length;
-          if (sent > policy.readUploadBytesPerConnection || stats.readBytesSent > policy.readUploadBytesPerRun) {
+          total.bytes += chunk.length;
+          if (sent > policy.readUploadBytesPerConnection || total.bytes > policy.readUploadBytesPerRun) {
             deny(host, port, "превышен объём отправки");
             return close();
           }

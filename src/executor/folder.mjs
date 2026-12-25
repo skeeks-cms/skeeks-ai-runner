@@ -155,7 +155,7 @@ export function promptParts(ctx, s, {currentUser, site, skills, policy, outcome,
     "",
     "## Программы и пакеты",
     // An engine without a shell of its own (shell.mjs); for the others the rules are the ones there were.
-    s.engine?.commands !== "apart" ? null : ctx.isolated ? "- Команды выполняй только инструментом shell_run сервера skeeks: своей командной строки у тебя здесь нет." : "- Командной строки в этой работе нет: обходись файлами и инструментами.",
+    s.engine?.commands !== "apart" ? null : ctx.isolated ? "- Команды выполняй только инструментом shell_run сервера skeeks: своей командной строки у тебя здесь нет. Где навык или правила говорят «выполни команду», «запусти» или дают блок bash — это shell_run; папку внутри рабочей задаёт dir." : "- Командной строки в этой работе нет: обходись файлами и инструментами.",
     "- Есть обычные средства: python3 (numpy и Pillow, если они есть на машине), ImageMagick (magick или convert), git, node. Системные пакеты (apt, sudo) не ставятся.",
     // Documents (sandbox/tools.mjs): only what the environment has; without it the line is not there and the rules are as before.
     ...(documents ? [documents] : []),
@@ -390,7 +390,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           // The draft's limit for this run (storage.mjs, runRoom) and the engine's own, whichever is lower.
           limits: {...engine.limits, ...(ws.limits?.diskMb ? {diskMb: Math.min(ws.limits.diskMb, engine.limits?.diskMb ?? Infinity)} : {}),
             timeoutSeconds: Math.max(1, Math.ceil((run.deadlineAt - Date.now()) / 1000) + 30)},
-          network: engine.network,
+          network: engine.network, sent: s.sent,
           signal: AbortSignal.any([signal, idle.signal, answered.signal]),
           // The addresses of this launch are known only here: the engine's settings are written before its start.
           setup: async ctx => {

@@ -224,7 +224,7 @@ export function createLinuxSandbox(config, {log} = {}) {
         const own = (network.allow ?? []).map(text => { const rule = hostRule(text); if (!rule) throw new SandboxError("Некорректный узел в списке сети запуска: " + text); return rule; });
         const policy = {...config.network, allow: [...config.network.allow, ...own], internet: network.internet === "off" ? "off" : config.network.internet};
         if (policy.allow.length || policy.internet !== "off") {
-          egress = createEgress({policy, log, run: spec.runId, resolveHost: spec.resolveHost});
+          egress = createEgress({policy, log, run: spec.runId, resolveHost: spec.resolveHost, sent: spec.sent});
           sockets.push({name: "proxy.sock", path: join(runDir, "proxy.sock"), port: PROXY_PORT});
           await egress.listen(sockets.at(-1).path);
         }

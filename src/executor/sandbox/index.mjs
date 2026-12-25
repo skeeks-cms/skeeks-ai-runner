@@ -21,6 +21,7 @@ export {SandboxError, REASONS} from "./launch.mjs";
  *     projectId, runId,
  *     limits: {timeoutSeconds, memoryMb, cpuPercent, tasks, diskMb, fileMb},   // not above the configured ones
  *     network: {allow: ["site.example"], internet: "read" | "off"} | false,
+ *     sent: {bytes: 0},           // one budget of sending to hosts open for reading, for all launches given the same object
  *     signal,                     // AbortSignal: stops the whole process tree
  *   });
  *   launch.stdin / launch.stdout / launch.stderr / launch.pid / launch.ctx / launch.kill()

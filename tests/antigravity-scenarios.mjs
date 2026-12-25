@@ -56,6 +56,10 @@ const fake = http.createServer(bridge), fake2 = http.createServer(bridge);
 const SERVICE = "http://127.0.0.1:" + await listen(fake), SERVICE2 = "http://127.0.0.1:" + await listen(fake2);
 const probe = http.createServer(), PORT = await listen(probe), EXEC = "http://127.0.0.1:" + PORT;
 await new Promise(r => probe.close(r));
+// A site of the internet for the commands: open for reading by the rules, whatever it is sent is counted here.
+const outside = {bytes: 0}, world = http.createServer((req, res) => res.end("страница"));
+world.on("connection", socket => socket.on("data", chunk => { outside.bytes += chunk.length; }));
+const WORLD = await listen(world);
 const keyFile = join(dir, "bridge.key");
 writeFileSync(keyFile, KEY, {mode: 0o600});
 writeFileSync(keyFile + "2", KEY2, {mode: 0o600});
@@ -71,7 +75,7 @@ const AGY = flag("agy") ? resolve(flag("agy")) : null;
 if (AGY && !closed) { console.log("--agy: only on Linux, in the closed environment"); process.exit(2); }
 const program = AGY ? {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "agy-with-model.mjs"), AGY]} : process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
   : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-antigravity.mjs")]};
-const engine = (owner, login) => ({enabled: true, mode: "folder", ...program, network: AGY ? {allow: []} : false, ownerUserIds: [owner], auth: {type: "subscription", dir: login}});
+const engine = (owner, login) => ({enabled: true, mode: "folder", ...program, network: closed ? {allow: []} : false, ownerUserIds: [owner], auth: {type: "subscription", dir: login}});
 const config = {
   listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile},
   // Another service: its employee 1 is another person.
@@ -82,9 +86,9 @@ const config = {
     // Another engine for everybody (an empty list): the services are not told apart.
     "opencode-all": {enabled: true, mode: "folder", ...program, network: false, ownerUserIds: []}},
   browser: {enabled: true, playwright: flag("playwright") ?? fileURLToPath(new URL("./fake-playwright", import.meta.url)), ...(flag("channel") ? {channel: flag("channel")} : {})}, images: {codex: {bin: codex.bin, binArgs: codex.binArgs, auth: {dir: codexLogin}}}, workspaces: {root: join(dir, "workspaces"), quota: {diskFullPercent: 100}},
-  sandbox: {mode: MODE, limits: {memoryMb: AGY ? 1500 : 512, tasks: AGY ? 256 : 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, ""), ...(AGY ? [dirname(AGY)] : [])]},
+  sandbox: {mode: MODE, limits: {memoryMb: AGY ? 1500 : 512, tasks: AGY ? 256 : 128, diskMb: 120, diskCheckSeconds: 1}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, ""), ...(AGY ? [dirname(AGY)] : [])]},
     // The real program must reach nobody: whatever it asks for is refused and written down.
-    ...(AGY ? {network: {internet: "off", packageIndexes: [], deny: ["play.googleapis.com"]}} : {})}, log: {level: "debug"},
+    ...(AGY ? {network: {internet: "off", packageIndexes: [], deny: ["play.googleapis.com"]}} : {network: {allowPrivate: ["127.0.0.1:" + WORLD], readPorts: [WORLD], readUploadBytesPerConnection: 20000, readUploadBytesPerRun: 30000}})}, log: {level: "debug"},
 };
 const configFile = join(dir, "executor.json"), journal = [];
 writeFileSync(configFile, JSON.stringify(config));
@@ -99,7 +103,7 @@ async function start(run, message, extra) {
   if (res.status !== 202) throw new Error("FAILED: delivery of run " + run + " — " + res.status + " " + await res.text());
   return r;
 }
-const finished = r => waitFor(() => r.finish, AGY ? 120000 : 30000, "finish of run " + r.id).then(() => r);
+const finished = r => waitFor(() => r.finish, AGY || r.long ? 150000 : 30000, "finish of run " + r.id).then(() => r);
 const go = async (...a) => finished(await start(...a));
 async function stopDuringTool(run, chat) {
   const r = await start(run, "Долгая работа FAKE:longtool", {chat, engine: "antigravity"});
@@ -171,7 +175,7 @@ try {
         ["for p in 3128 3129 3130 3131 3132 3133; do (exec 3<>/dev/tcp/127.0.0.1/$p) 2>/dev/null && echo открыт:$p; done; echo КОНЕЦ3"]), {...agy, chat: 3421});
       const said = seek.finish.text;
       ok(/cannot access '\/engine'/.test(said) && /КОНЕЦ/.test(said) && /shell_run=Код 0\.\nКОНЕЦ2/.test(said) && !/antigravity-oauth|agy-sign-in|TOKEN=/i.test(said), "a command finds no sign-in, no folder of the engine and no token anywhere: they are not in its environment");
-      ok(/КОНЕЦ3/.test(said) && !/открыт:313/.test(said), "a command has no service of the executor: only the mediator of the network (" + (said.match(/открыт:\d+/g) ?? []).join() + ")");
+      ok(/КОНЕЦ3/.test(said) && (said.match(/открыт:\d+/g) ?? []).join() === "открыт:3128", "a command has no service of the executor: only the mediator of the network (" + (said.match(/открыт:\d+/g) ?? []).join() + ")");
       const work = await go(422, sh(["python3 -c 'print(6*7)' && echo привет > из-команды.txt && git status --short"], ["exit 3"]), {...agy, chat: 3422});
       ok(/Код 0\.\n42/.test(work.finish.text) && /из-команды|\?\?/.test(work.finish.text) && /shell_run=ошибка:Код 3\. Вывода нет/.test(work.finish.text) && readFileSync(file(3422, "из-команды.txt"), "utf8") === "привет\n"
         && work.events.some(e => /Выполняю команду: python3/.test(e)), "commands work: python and git, a file in the draft, the code of a failure, the command in the chat");
@@ -180,7 +184,38 @@ try {
       const again = await go(424, "Дальше", {...agy, chat: 3423});
       ok(again.status === "succeeded", "the chat goes on after such commands");
       const slow = await go(425, sh(["sleep 60", {timeout_seconds: 1}], ["(sleep 50; echo поздно > /work/поздно.txt) & echo сразу"]), {...agy, chat: 3425});
-      ok(/ошибка:Превышен срок выполнения команды: 1 с/.test(slow.finish.text) && /Код 0\.\nсразу/.test(slow.finish.text), "a command over its time is stopped, a background process does not outlive its command");
+      ok(/ошибка:Остановлена\. Превышен срок выполнения команды: 1 с/.test(slow.finish.text) && /Код 0\.\nсразу/.test(slow.finish.text), "a command over its time is stopped, a background process does not outlive its command");
+      // Beside the command: the program with its sign-in works at the same time, other chats have their drafts, the machine its folders.
+      const around = await go(440, sh(["ln -sf /engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token l.txt; cat l.txt 2>&1; cat /proc/1/root/engine/antigravity/.gemini/antigravity-cli/antigravity-oauth-token 2>&1; echo К1"],
+        ["for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; echo; done 2>/dev/null | grep -v '^ *$' | cut -c1-200; echo К2"], ["ls -A /tmp /var/tmp; echo след > /tmp/след.txt; echo К3"], ["ls -A /tmp; echo К4"],
+        ["find / -name 'из-команды.txt' -not -path '/proc/*' 2>/dev/null; ls -A / /project; echo К5"], ["find / \\( -name workspaces -o -name bridge.key -o -name agy-login -o -name executor.json -o -name skeeks-ai-sandbox \\) -not -path '/proc/*' -not -path '/usr/*' -not -path '" + PACKAGE + "*' 2>/dev/null; ls -A /run/user 2>/dev/null; echo К6"]), {...agy, chat: 3440});
+      const seen = around.finish.text;
+      ok(/К1/.test(seen) && !seen.includes(AGY_TOKEN) && (seen.split("К1")[0].match(/No such file/g) ?? []).length === 2, "neither a link nor the root of another process leads to the sign-in");
+      ok(/К2/.test(seen) && !/agy|antigravity|fake-node|MCP/i.test(seen.split("К1")[1].split("К2")[0]), "no process of the program is seen: " + seen.split("К1")[1].split("К2")[0].replaceAll("\n", " | ").slice(0, 200));
+      ok(!/agy-temp/.test(seen) && !/след\.txt/.test(seen.split("К3")[1].split("К4")[0]), "the temporary folder is neither the program's nor that of the former command");
+      ok(existsSync(file(3422, "из-команды.txt")) && !/из-команды\.txt/.test(seen.split("К4")[1].split("К5")[0]) && !/engine/.test(seen.split("К4")[1].split("К5")[0]), "the draft of another chat of the same project is not there");
+      ok(seen.split("К5")[1].split("К6")[0].trim() === "shell_run=Код 0.", "the folders, the keys and the settings of the executor are not there: " + seen.split("К5")[1].split("К6")[0].trim().slice(0, 120));
+
+      const where = await go(441, sh(["mkdir -p 'раздел один/б' && pwd"], ["pwd", {dir: "раздел один/б"}], ["pwd", {dir: "../../"}], ["pwd", {dir: "/etc"}], ["ln -s /etc ссылка; pwd", {dir: "."}], ["pwd", {dir: "ссылка"}], ["pwd", {dir: "нет"}]), {...agy, chat: 3441});
+      ok(/Код 0\.\n\/work\/раздел один\/б/.test(where.finish.text) && (where.finish.text.match(/shell_run=ошибка/g) ?? []).length === 4 && !/\n\/etc/.test(where.finish.text), "a folder inside the draft; outside, by a link or a missing one — a refusal");
+
+      // The network is that of the rules: reading through the mediator; what is sent is counted for the run, not for a command.
+      const send = "exec 3<>/dev/tcp/127.0.0.1/3128; printf 'CONNECT 127.0.0.1:" + WORLD + " HTTP/1.1\\r\\n\\r\\n' >&3; read -r l <&3; echo \"ответ $l\"; head -c 18000 /dev/zero >&3; sleep 1";
+      const net = await go(442, sh([send], [send], [send], ["exec 3<>/dev/tcp/127.0.0.1/3128; printf 'POST http://127.0.0.1:" + WORLD + "/ HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 1\\r\\n\\r\\nx' >&3; read -r l <&3; echo \"запись $l\""],
+        ["(exec 3<>/dev/tcp/127.0.0.1/" + WORLD + ") 2>&1 | grep -c refused; (timeout 3 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443') 2>&1 | grep -c unreachable"]), {...agy, chat: 3442});
+      ok((net.finish.text.match(/ответ HTTP\/1\.1 200/g) ?? []).length === 2 && /ответ HTTP\/1\.1 403/.test(net.finish.text) && outside.bytes <= 30000 && outside.bytes >= 18000, "sending is counted for all commands of the run together: " + outside.bytes + " of 54000 bytes went out");
+      ok(/запись HTTP\/1\.1 403/.test(net.finish.text) && /Код \d\.\n[12]\n[12]/.test(net.finish.text), "a site is open for reading only, and past the mediator there is no way out: " + net.finish.text.slice(-260).replaceAll("\n", " | "));
+
+      const limits = await go(443, sh(["python3 -c 'x=bytearray(700*1024*1024); print(len(x))'"], ["for i in $(seq 300); do sleep 20 & done; wait"], ["echo жив"]), {...agy, chat: 3443});
+      ok(/Остановлена\. Превышен предел памяти среды запуска: 512 МБ/.test(limits.finish.text) && /Остановлена\. Превышен предел числа процессов/.test(limits.finish.text) && /Код 0\.\nжив/.test(limits.finish.text), "memory and processes: the command is stopped with the reason, the work goes on");
+      const full = await go(444, sh(["for i in 1 2 3 4; do head -c 40000000 /dev/zero > big$i; done; sleep 30; echo дошло"]), {...agy, chat: 3444});
+      ok(full.status === "failed" && /увеличить место/.test(full.finish.text) && !/дошло/.test(full.finish.text), "the place of the draft: " + full.finish.text.slice(-120));
+
+      const memory = () => Number(/VmHWM:\s+(\d+)/.exec(readFileSync("/proc/" + executor.pid + "/status", "utf8"))[1]) / 1024;
+      const before3 = memory(), flood = await go(445, sh(["head -c 1073741824 /dev/zero | tr '\\0' x; echo; echo КОНЕЦ-ГБ", {timeout_seconds: 140}]), {...agy, chat: 3445, long: true}), grown = Math.round(memory() - before3);
+      ok(/Код 0\.\n… \(начало вывода отброшено: 10\d{8} знаков\)/.test(flood.finish.text) && grown < 200, "a gigabyte of output: its end comes back, the executor has grown by " + grown + " MB");
+      ok((await go(446, "Дальше", {...agy, chat: 3445})).status === "succeeded", "and works on");
+
       const long = await start(426, sh(["echo начато > начато.txt; sleep 300; echo дошло > дошло.txt"]), {...agy, chat: 3426});
       await waitFor(() => existsSync(file(3426, "начато.txt")), 20000, "the command works");
       const asked = Date.now();
@@ -238,5 +273,6 @@ try {
   executor.kill("SIGKILL");
   fake.close();
   fake2.close();
+  world.close();
   setTimeout(() => process.exit(process.exitCode ?? 0), 300);
 }
