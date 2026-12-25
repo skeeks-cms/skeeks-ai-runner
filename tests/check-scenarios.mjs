@@ -28,6 +28,15 @@ const GOOD = '<h1>Хлеб на закваске</h1><p>Печём каждое 
 const REVEAL = "<style>@keyframes r{from{opacity:0}to{opacity:1}}.r{animation:r 1s both}";
 rosa.phones.set(7, {id: 7, value: "+7 495 000-00-00"});
 
+// A page made of the kit: only such pages are judged by their look.
+const KIT = '<style>.pg h1{font-size:44px}.pg h2{font-size:30px}.pg .in{min-height:560px}.pg .low{margin-top:380px}summary{list-style:none;padding:12px 0}summary::-webkit-details-marker{display:none}</style>';
+const KHEAD = '<header class="pg"><nav><a href="/" style="padding-left:4px">Зерно</a><a href="/about">О нас</a><a href="/menu">Меню</a></nav></header>';
+const kit = (body, header = KHEAD) => page('<div class="pg"><div class="in">' + body + '<p class="low"><a class="b" href="/about">О пекарне</a></p></div></div>', {head: KIT, header});
+const H1 = "<h1>Хлеб на закваске</h1><p>Печём каждое утро с семи часов.</p>", CARD = ["Хлеб", "Булки", "Торты"].map(t => '<div style="flex:1;border:1px solid #234;padding:12px"><h3>' + t + "</h3><p>Каждый день</p></div>").join("");
+// A site of one front page and one more: the menu is made of anchors.
+const ANCHORS = '<a href="/">Главная</a><a href="/#hleb">Хлеб</a><a href="/about">О нас</a>';
+const FOLD = inside => '<header><style>header details{display:none}header summary{color:#fff;padding:14px;list-style:none}@media(max-width:700px){header>nav{display:none}header details{display:block}}</style><nav>' + ANCHORS + "</nav><details><summary>Меню</summary>" + inside + "</details></header>";
+
 /** name → [the rule that must be found, the page]; `note:` — a remark, not an error. */
 const BROKEN = {
   sideways: ["прокрутка вбок", page(GOOD + '<div class="wide" style="width:1700px">Широко</div>')],
@@ -61,6 +70,15 @@ const BROKEN = {
   long: ["note:длинные строки", page(GOOD + '<p class="long" style="width:1200px">' + "Мы печём хлеб из муки грубого помола. ".repeat(12) + "</p>", {head: "<style>main{max-width:none}@media(max-width:1300px){.long{width:auto!important}}</style>"})],
   tel: ["note:телефон", page(GOOD.replace("tel:+74950000000", "tel:+74951112233"))],
   hours: ["note:часы работы", page(GOOD + "<div>Пн, Вт, Ср, Чт, Пт 09:00 - 18:00</div><div>Сб 09:00 - 16:00</div>")],
+  "menu-anchors": ["меню на телефоне", page(GOOD, {header: FOLD('<nav style="display:none">' + ANCHORS + "</nav>")})],
+  "menu-onepage": ["меню на телефоне", page(GOOD + '<h2 id="ceny">Цены</h2>', {header: '<header><style>@media(max-width:700px){nav{display:none}}</style><nav><a href="/#hleb">Хлеб</a><a href="/#ceny">Цены</a></nav></header>'})],
+  "menu-many": ["меню на телефоне", page(GOOD, {header: '<header><style>@media(max-width:700px){.more{display:none}}</style><nav><a href="/">Главная</a><a href="/about">О нас</a><span class="more"><a href="/menu">Меню</a><a href="/#a1">Хлеб</a><a href="/#a2">Торты</a></span></nav></header>'})],
+  "menu-half": ["меню на телефоне", page(GOOD, {header: FOLD('<nav><a href="/">Главная</a></nav>')})],
+  "look-kicker": ["note:вид: надпись над заголовком", kit('<p style="font-size:14px">Пекарня на углу</p>' + H1)],
+  "look-marker": ["note:вид: стандартный треугольник", kit(H1 + '<details><summary style="list-style:disclosure-closed">Есть ли парковка?</summary><p>Да</p></details>')],
+  "look-short": ["note:вид: пустой экран", page('<div class="pg" style="min-height:800px"><h1>Контакты</h1><p>Приходите за хлебом.</p></div>', {head: KIT, header: KHEAD})],
+  "look-off": ["note:вид: шапка не по сетке", kit(H1, KHEAD.replace("padding-left:4px", "margin-left:60px"))],
+  "look-cards": ["note:вид: одинаковые карточки", kit(H1 + '<div style="display:flex;gap:12px">' + CARD + "</div>")],
   foreign: ["note:чужая картинка", page(GOOD + '<img src="https://cdn.example.net/a.png" width="60" height="60" alt="Чужая">')],
 };
 /** What looks suspicious and is right. */
@@ -73,6 +91,14 @@ const FINE = {
   lazy: page(GOOD + '<div style="height:3000px"></div><img src="/uploads/bread.png" loading="lazy" width="80" height="80" alt="Внизу">'),
   // A script of the page chooses by the name of the browser: on a phone it must see a phone.
   agent: page(GOOD + "<script>if(innerWidth<700&&!/Android.*Mobile/.test(navigator.userAgent))document.querySelector('main').style.cssText='width:1700px;max-width:none'</script>"),
+  "menu-anchors": page(GOOD, {header: FOLD("<nav>" + ANCHORS + "</nav>")}),
+  "menu-single": page(GOOD, {header: '<header><style>@media(max-width:700px){nav{display:none}}</style><b style="color:#fff">Зерно</b><nav><a href="/about">О нас</a></nav></header>'}),
+  "factory-marker": page(GOOD + '<details><summary style="padding:14px 0">Есть ли парковка?</summary><p>Да</p></details>'),
+  "menu-one": page(GOOD + '<h2 id="ceny">Цены</h2>', {header: '<header><a href="/">Зерно</a></header>'}),
+  "menu-own": page(GOOD + '<h2 id="ceny">Цены</h2>', {header: '<header><a href="#ceny">Цены</a><a href="/">Зерно</a></header>'}),
+  kit: kit(H1 + "<h2>Наши цены</h2><details><summary>Есть ли парковка?</summary><p>Да</p></details>"),
+  // A label over one block of the page and pictures of different size are nobody's habit.
+  "kit-label": kit(H1 + '<p style="font-size:14px">С 2012 года</p><h2>Печём сами</h2><div style="display:flex;gap:12px">' + CARD.replace("flex:1", "flex:2") + "</div>"),
   callback: page(GOOD + '<p><a class="b" href="#sx-callback" data-toggle="modal">Заказать звонок</a></p>'),
 };
 
@@ -156,6 +182,10 @@ try {
     ok(all.pages.join() === "/,/about,/menu" && all.remarks.some(e => e.rule === "страница 404" && /кодом 200/.test(e.what)), "without parameters — the pages of the menu; a wrong address that answers 200 is a remark: the engine cannot correct it");
     const stuck = bare(), again = []; for (let i = 0; i < 3; i++) again.push(JSON.parse((await siteCheck(stuck, {pages: ["/b-cart", ...(i === 2 ? ["/b-no-h1"] : [])]})).text));
     ok(again[0].errors.length === 1 && again[1].errors.length === 1 && again[2].errors.every(e => e.rule === "h1") && again[2].remarks.some(e => e.rule === "магазин не нужен" && /называлось уже дважды/.test(e.fix)), "what is common for the site and is not corrected in two checks becomes a remark; the page's own error stays an error");
+    const own = mak.page, front = async html => { mak.page = path => path === "/" ? html : own(path); try { return (await checked(["/"], {}, "mak")).remarks.map(e => e.rule); } finally { mak.page = own; } };
+    const MOVE = extra => "<style>@media(prefers-reduced-motion:no-preference){.pg h1{animation:up 1s both" + extra + "}@keyframes up{from{transform:translateY(40px)}}}</style>";
+    const [still, scrolled, moving, below] = [await front(kit(H1)), await front(kit(MOVE(";animation-timeline:view()") + H1)), await front(kit(MOVE("") + H1)), await front(kit(MOVE("").replace(".pg h1{", ".pg .deep{") + H1 + '<p class="deep" style="margin-top:1500px">Внизу</p>'))];
+    ok([still, scrolled, below].every(r => r.join() === "вид: первый экран стоит на месте") && !moving.length, "the front page of the kit must show its motion by itself at the first sight: " + JSON.stringify([still, scrolled, moving, below]));
     const before = rosa.requests.length, some = await checked(["/b-link", "/moved", "/logo.png", "/zzz"], {}), asked = rosa.requests.slice(before);
     ok(some.notChecked.length === 2 && some.notChecked.some(t => /\/moved — страница ведёт на другой адрес/.test(t)) && some.errors.some(e => /ошибка 404/.test(e.what) && e.where.includes("/zzz")), "a redirect and a file are «not checked», a page asked for that is not there is an error");
     ok(asked.every(q => q.path.startsWith("/tools/") || (q.method === "GET" && !q.headers.authorization)) && asked.some(q => q.headers["user-agent"] === phoneAgent("")), "only GET, no key to the pages, a phone is a phone for the site");

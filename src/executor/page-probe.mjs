@@ -136,24 +136,69 @@ export async function contrast({image, texts}) {
   });
 }
 
-/** Can a person with a phone get to the other pages? Presses the button of the menu when the links are not in sight. */
+/**
+ * Can a person with a phone get to everything the header offers? Its own links are counted by their full address: «/», «/#menu» and
+ * «/contacts» are three places. A header that offers one place or none has nothing to open. Presses the button of the menu when
+ * something is out of sight.
+ */
 export async function openMenu() {
   scrollTo(0, 0);
   const {shown, words, name, opacity} = window.__skai, wait = ms => new Promise(r => setTimeout(r, ms));
-  const links = () => new Set([...document.querySelectorAll("a[href]")].filter(a => {
+  const place = a => a.origin === location.origin && !/^(#|)$/.test(a.getAttribute("href").trim()) ? a.pathname + a.search + a.hash : null;
+  const all = () => [...document.querySelectorAll("a[href]")].filter(a => a.closest("header,nav,menu,dialog,[popover],[class*=menu],[id*=menu]") && !a.closest("footer") && place(a) && (a.textContent.trim() || a.getAttribute("aria-label")));
+  const seen = () => new Set(all().filter(a => {
     const r = a.getBoundingClientRect();
-    return shown(a) && opacity(a) > 0.5 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && words(a, 40) && a.origin === location.origin && a.pathname !== "/" && !a.getAttribute("href").startsWith("#") && a.closest("header,nav,menu,dialog,[popover],[class*=menu],[id*=menu]");
-  }).map(a => a.getAttribute("href")));
-  const before = links();
-  if (before.size >= 2) return {ok: true};
+    return shown(a) && opacity(a) > 0.5 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+  }).map(place));
+  const offered = new Set(all().map(place)), need = offered.size <= 3 ? offered.size : Math.max(3, Math.ceil(offered.size / 2));
+  if (offered.size < 2 || seen().size >= need) return {ok: true};
   const buttons = [...document.querySelectorAll('button,summary,[role=button],label[for],a[href^="#"],[popovertarget],[class*=burger],[class*=toggler]')].filter(el => {
     const r = el.getBoundingClientRect();
     return shown(el) && r.top < 180 && r.width >= 14 && !el.closest("form") && !/search|поиск|callback|звон|cookie|принима/i.test(name(el) + " " + words(el) + " " + (el.getAttribute("href") ?? "") + (el.dataset.target ?? ""));
   });
   const top = buttons.filter(el => !buttons.some(other => other !== el && other.contains(el))).sort((a, b) => /menu|меню|burger|toggler/i.test(b.outerHTML.slice(0, 300)) - /menu|меню|burger|toggler/i.test(a.outerHTML.slice(0, 300))).slice(0, 3);
+  const before = seen().size;
+  let best = before;
   for (const el of top) {
     el.click();
-    for (let i = 0; i < 8; i++) { await wait(150); if ([...links()].filter(href => !before.has(href)).length >= 2) return {ok: true, by: name(el)}; }
+    // Links that were in sight may be covered by the opened menu: what counts is everything a person has seen by now.
+    for (let i = 0; i < 8; i++) { await wait(150); const now = seen().size; best = Math.max(best, now); if (now >= need) return {ok: true, by: name(el)}; }
   }
-  return {ok: false, by: top[0] ? name(top[0]) : null};
+  return {ok: false, by: top[0] ? name(top[0]) : null, seen: best, offered: offered.size};
+}
+
+/**
+ * Signs of a page put together by habit (site-rules.mjs, «вид»): only of a page made of the kit (`.pg`) — a factory page is not the
+ * engine's work. What moves is read from the styles: this visitor has motion switched off.
+ */
+export function habits() {
+  const {shown, words, name, zoneOf} = window.__skai;
+  if (!document.querySelector(".pg")) return null;
+  const own = el => zoneOf(el) === "page" && el.closest(".pg"), out = {};
+  // A short line right above a heading, much smaller than it.
+  out.kicker = [...document.querySelectorAll("h1,h2")].filter(h => shown(h) && own(h)).map(h => {
+    const up = h.previousElementSibling, text = up && shown(up) ? words(up, 80) : "";
+    return text && text.length <= 60 && !up.querySelector("a,img,button") && !/^H[1-6]$/.test(up.tagName) && parseFloat(getComputedStyle(up).fontSize) < parseFloat(getComputedStyle(h).fontSize) * 0.6 ? {text, tag: h.localName} : null;
+  }).filter(Boolean).slice(0, 4);
+  out.marker = [...document.querySelectorAll("summary")].filter(shown).some(s => { const st = getComputedStyle(s); return st.display === "list-item" && /^disclosure/.test(st.listStyleType) && !getComputedStyle(s, "::marker").content.replace(/normal|none|""/g, ""); });
+  // How much of a screen the page has to say, from its first text or picture to the last: a height given to a block fills nothing.
+  const said = [...document.querySelectorAll(".pg :is(h1,h2,h3,h4,p,li,dt,dd,a,button,summary,td,label,img,svg,form,address,span)")].filter(el => own(el) && shown(el)).map(el => el.getBoundingClientRect());
+  out.short = said.length ? Math.round((Math.max(...said.map(r => r.bottom)) - Math.min(...said.map(r => r.top))) / innerHeight * 100) : null;
+  // The first word of the header and the first heading stand on one line, or far apart on purpose.
+  const left = el => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect().left; };
+  const h1 = [...document.querySelectorAll("h1")].find(el => shown(el) && own(el)), first = [...document.querySelectorAll("header a,header img")].filter(shown).sort((a, b) => left(a) - left(b))[0];
+  out.off = h1 && first ? Math.round(Math.abs(left(h1) - (first.localName === "img" ? first.getBoundingClientRect().left : left(first)))) : 0;
+  // Three or more neighbours of one size, each with a heading and a line of text.
+  out.cards = [...document.querySelectorAll(".pg *")].filter(el => el.children.length >= 3 && own(el)).map(el => [...el.children].filter(shown)).filter(list => list.length >= 3 && list.length <= 4
+    && list.every(c => c.querySelector("h2,h3,h4") && !c.querySelector("img[src]") && c.innerText.trim().length < 220 && Math.abs(c.offsetWidth - list[0].offsetWidth) < 3 && Math.abs(c.offsetTop - list[0].offsetTop) < 3 && (getComputedStyle(c).backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(getComputedStyle(c).borderTopWidth) > 0))).slice(0, 1).map(list => name(list[0].parentElement))[0] ?? null;
+  const moving = [];
+  const walk = rules => { for (const rule of rules) { if (rule.selectorText && rule.style && (rule.style.animationName || rule.style.animation) && !/^(none|)$/.test(rule.style.animationName || rule.style.animation)) moving.push(rule); if (rule.cssRules) try { walk(rule.cssRules); } catch {} } };
+  for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch {}
+  // By the clock, not by the scroll: what a visitor sees in the first seconds without touching anything.
+  out.moves = moving.some(rule => {
+    const lines = (rule.style.animationTimeline || "auto").split(",").map(t => t.trim());
+    if (lines.every(t => t !== "auto")) return false;
+    try { return [...document.querySelectorAll(rule.selectorText.replace(/::(before|after)/g, ""))].some(el => own(el) && el.getBoundingClientRect().top + scrollY < innerHeight); } catch { return false; }
+  });
+  return out;
 }

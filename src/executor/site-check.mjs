@@ -171,6 +171,7 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
     const covered = await page.evaluate(probe.heading);
     await page.evaluate(probe.walk, limit);
     const facts = await page.evaluate(probe.facts, {width: VIEWS[view].width, limit});
+    facts.habits = await page.evaluate(probe.habits);
     if (facts.texts.length) {
       await page.evaluate(probe.blank);
       const height = Math.min(facts.height, limit);
@@ -229,7 +230,7 @@ async function run(s, paths, {signal, must = [], menuWanted = true}) {
   }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
-  const site = {broken, shop: around.shop, phones: around.phones, menu: around.known ? around.menu.filter(p => p !== "/").length >= 2 : false};
+  const site = {broken, shop: around.shop, phones: around.phones, menu: true};
   const seen = await look(s, jobs, {site, signal, until});
   for (const [path, why] of seen.missed) missed.set(path, why);
   s.run.log.info("site.check", {run: s.run.id, pages: pages.length, missed: missed.size || undefined, seconds: Math.round((Date.now() - started) / 100) / 10, memoryMb: seen.peak || undefined});

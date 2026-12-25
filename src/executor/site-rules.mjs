@@ -74,7 +74,17 @@ export function judge(facts, {page, view, site = {}, file = false}) {
   if (FACTORY_HOURS.test(facts.text)) add("note", "часы работы", "factory", "показаны заводские часы работы: пн–пт 9–18, сб 9–16", "уточни часы у человека; если они другие, сделай «Контакты» своей страницей");
   if (facts.logo) add("error", "заводской логотип", "logo", "показан заводской логотип", "поставь логотип или название человека: своя шапка либо ключ темы logo", true);
   if (site.shop === false && facts.shop.length) add("error", "магазин не нужен", "shop", "видны ссылки магазина, хотя каталога на сайте нет: " + facts.shop.slice(0, 4).map(quote).join(", "), "скрой их общими стилями или сделай свою шапку (header = custom)", true);
-  if (facts.menu && !facts.menu.ok) add("error", "меню на телефоне", "menu", facts.menu.by ? "меню на телефоне не открывается: нажата " + facts.menu.by + ", ссылок на страницы не появилось" : "на телефоне нет меню: до других страниц не добраться", "сделай видимые ссылки или кнопку, которая открывает меню", true);
+  if (facts.menu && !facts.menu.ok) add("error", "меню на телефоне", "menu", facts.menu.by ? "меню на телефоне не открывается: нажата " + facts.menu.by + ", видно ссылок " + facts.menu.seen + " из " + facts.menu.offered : "на телефоне нет меню: из " + facts.menu.offered + " ссылок шапки видно " + facts.menu.seen, "сделай видимые ссылки или кнопку, которая открывает меню", true);
+  // How the page looks, as far as a program can tell: remarks that name the habit, never errors.
+  const h = facts.habits;
+  if (h?.marker) add("note", "вид: стандартный треугольник", "marker", "у раскрывающегося меню или вопроса стандартный треугольник браузера", "спрячь его (list-style:none и ::-webkit-details-marker) и поставь свой знак");
+  if (h && view === "desktop") {
+    if (h.kicker.some(k => k.tag === "h1") || h.kicker.length > 1) add("note", "вид: надпись над заголовком", "kicker", "мелкая надпись над заголовком: " + h.kicker.slice(0, 3).map(k => quote(k.text)).join(", "), "убери: название уже в шапке, смысл — в самом заголовке");
+    if (h.short !== null && h.short < 45) add("note", "вид: пустой экран", "short " + page, "содержания на " + h.short + " % экрана компьютера, остальное пусто", "добавь то, что нужно посетителю: как пройти, фото входа, цены, вопросы — или собери страницу с другой");
+    if (h.off > 12 && h.off < 160) add("note", "вид: шапка не по сетке", "off", "левый край шапки не совпадает с левым краем заголовка на " + h.off + " точек", "дай шапке и страницам одни поля: общие --pad и --wide, блок .in");
+    if (h.cards) add("note", "вид: одинаковые карточки", "cards", "ряд одинаковых карточек в " + h.cards, "замени строками во всю ширину или плитками разного размера: образцы services");
+    if (page === "/" && !h.moves) add("note", "вид: первый экран стоит на месте", "still", "на первом экране ничего не движется, пока посетитель не тронул страницу", "покажи запоминающийся приём сразу, одним движением при открытии: образцы hero");
+  }
   for (const item of facts.unseen) add("error", "текст не виден", item.what, "текст " + quote(item.text) + " не появляется, если у посетителя отключено движение", "в @media (prefers-reduced-motion: reduce) показывай его сразу: opacity:1, без анимации");
 
   const shaky = [], dim = new Map();
@@ -145,5 +155,5 @@ export function report(merged, {pages, missed, left}) {
   const cut = (level, size) => { const all = merged.filter(f => f.level === level), shown = all.slice(0, size).map(({rule, where, what, fix}) => ({rule, where, what, fix})); return all.length > size ? [...shown, "и ещё " + (all.length - size)] : shown; };
   const bad = merged.some(f => f.level === "error");
   return {result: bad ? "есть ошибки" : missed.length ? "на проверенных страницах ошибок нет" : "ошибок нет", pages, ...(missed.length ? {notChecked: missed} : {}), errors: cut("error", 20), remarks: cut("note", 12), checksLeft: left,
-    advice: bad ? "Исправь ошибки и проверь снова. Замечания — на твоё усмотрение. Не исправить — скажи об этом в ответе прямо." : "Замечания — на твоё усмотрение. Посмотри страницы и глазами: программа не судит о красоте."};
+    advice: bad ? "Исправь ошибки и проверь снова. Замечания «вид» исправь заодно, остальные — на твоё усмотрение. Не исправить — скажи об этом в ответе прямо." : "Замечания «вид» исправь: по ним узнают сайт, собранный по привычке. Остальные — на твоё усмотрение. Посмотри страницы и глазами: программа не судит о красоте."};
 }
