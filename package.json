@@ -1,6 +1,6 @@
 {
   "name": "skeeks-ai-runner",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Исполнитель SkeekS AI: служба поручений и адаптеры движков с общим договором шага",
   "private": true,
   "type": "module",
