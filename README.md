@@ -59,7 +59,7 @@
 | `runs.engineEndSeconds` | `30` | Движок ответил, но его программа не завершилась: через столько секунд она снимается, ответ и расход остаются |
 | `runs.settleSeconds` | `65` | Сколько ждать, прежде чем считать изменение сайта без ответа не выполненным (раздел «Запись внутри поручения»); не меньше срока запроса к сайту (60 с) |
 | `runs.finishRetrySeconds` | `[5, 15, 30, 60]` | Паузы перед повторами итога, который сервис не принял (раздел «Договор с сервисом», `agentFinish`); до 10 пауз от 0 до 600 с. Сумма — меньше `contactTimeoutSeconds`, иначе повтор прервёт потеря связи |
-| `engines.<имя>.mode` | `steps` | `folder` — движок работает в папке чата (раздел «Движки в папке», там же остальные параметры); `steps` — запасной пошаговый режим, параметры ниже. Имя — `codex`, `claude`, `opencode`, `test` или `<движок>-<профиль>` |
+| `engines.<имя>.mode` | `steps` | `folder` — движок работает в папке чата (раздел «Движки в папке», там же остальные параметры); `steps` — запасной пошаговый режим, параметры ниже. Имя — `codex`, `claude`, `opencode`, `antigravity` (только `folder`), `test` или `<движок>-<профиль>` |
 | `engines.codex` | выключен | `enabled`, `ssh.host`, `ssh.identityFile`, `ssh.hostKeyAlias`, `remote.dir` (`/opt/skeeks-ai`), `remote.user` (`codex`), `remote.node`, `stepTimeoutSeconds` (95) |
 | `engines.claude` | выключен | `ssh.*`, `profile` (`vclaude`/`personal`), `remote.user` (`skeeks-claude`/`skeeks-claude-personal`), `remote.node`, `remote.script`, `ownerUserIds` — кому доступен (пусто — всем с правом) |
 | `engines.opencode` | выключен | `enabled`, `bin` (программа), `home` (свои папки, `~/.skeeks-ai/opencode`), `defaultModel`, `stepTimeoutSeconds` (110) |
@@ -933,6 +933,7 @@ node bin/skeeks-ai-executor.mjs backup-check [--restore-test] [--config <фай�
 | Codex | `sessions/…/rollout-*.jsonl` (ход сессии), `state_*.sqlite` (указатель сессий), `skeeks-session.json` | `plugins/cache`, `cache/`, `.tmp/`, `tmp/` |
 | Claude | `projects/<папка>/<сессия>.jsonl`, `skeeks-session.json` | `cache/` |
 | OpenCode | `data/opencode/` (база сессий), `skeeks-session.json` | `cache/`, `tmp/` |
+| Antigravity | `.gemini/antigravity-cli/conversations` (переписка), `skeeks-session.json` | `.gemini/antigravity-cli/`: `cache/`, `log/`, `updater/` и копия файла входа |
 
 - **Codex**: с включёнными по умолчанию функциями `plugins`, `remote_plugin` и `apps` программа скачивает в `CODEX_HOME` каталог и копии дополнений аккаунта ChatGPT (`plugins/cache/openai-curated-remote/…`, `cache/remote_plugin_catalog`, `cache/codex_apps_tools` — около 45 МБ) — в каждый чат отдельно: при пределе проекта 2 ГБ это около сорока чатов. Исполнитель выключает эти функции в `config.toml` каждого запуска (`[features] plugins = false, remote_plugin = false, apps = false`): дополнения и приложения аккаунта движку исполнителя не нужны (CRM и сайты — только через MCP-сервер исполнителя), и это ещё одна дверь наружу меньше. Ключи проверены `codex features list` на 0.145 и 0.179; что после этого кеш не появляется при настоящем входе — **проверить на машине** (раздел «Проверки», «На машине исполнения»).
 - Общую папку кеша для всех чатов не делаем: дополнения содержат навыки и настройки MCP, которые программа исполняет, — папка, доступная на запись движкам разных проектов, позволила бы одному проекту подложить их другому, а только для чтения программа не смогла бы её обновлять.
@@ -970,6 +971,7 @@ node bin/skeeks-ai-executor.mjs backup-check [--restore-test] [--config <фай�
 | Claude Code по подписке | Событие `rate_limit_event` вывода — период и доля, если программа их назвала. На настоящем аккаунте не проверялось | То же событие со `status: "rejected"` |
 | Kimi (Claude Code через шлюз) | **Не отдаёт**: Claude Code читает остаток из заголовков своего поставщика, при работе по ключу их нет | Текст отказа («5-hour», «weekly», «monthly usage limit»), времени в нём нет — `resetsAt: null` |
 | OpenCode | **Не отдаёт** в `run`: остаток есть только у подписки Go, отдельным запросом к серверу программы со входом в её консоль | Вид ошибки (`provider.free-limit`, `provider.go-limit` и другие), время — `retryAfterMs`, если его назвал поставщик |
+| Antigravity | **Не передаём**: остаток показывает отдельная команда `agy usage --json`, в поручении его нет | Слова «Individual quota reached», время — «Resets in 2h15m3s». Лимит считается лимитом модели (`scope: "model"`): у Gemini и у моделей партнёров он раздельный. Слова отказа взяты из чужих журналов, на настоящем аккаунте не проверялись |
 
 Мусор вместо числа, периода или времени отбрасывается по одному окну; больше 100 процентов — это 100.
 
@@ -1019,7 +1021,7 @@ Codex по подписке не называет модель ни в кома�
 
 | `auth.type` | Как | Когда |
 | --- | --- | --- |
-| `subscription` | Файлы входа движка (Codex — `auth.json`, Claude — `.credentials.json`, OpenCode — `data/opencode/auth.json`) копируются из папки входа `auth.dir` в служебную папку движка чата перед запуском; обновлённый программой файл копируется обратно. Содержимое не читается и не пишется в журнал. Узлы поставщика — в `network.allow` движка | Только разработка (решение владельца 19.12.2026): данные входа лежат в `/engine`, движок может их прочитать |
+| `subscription` | Файлы входа движка (Codex — `auth.json`, Claude — `.credentials.json`, OpenCode — `data/opencode/auth.json`, Antigravity — `.gemini/antigravity-cli/antigravity-oauth-token`) копируются из папки входа `auth.dir` в служебную папку движка чата перед запуском; обновлённый программой файл копируется обратно. Содержимое не читается и не пишется в журнал. Узлы поставщика — в `network.allow` движка | Только разработка (решение владельца 19.12.2026): данные входа лежат в `/engine`, движок может их прочитать |
 | `gateway` | Программа получает адрес шлюза ключей и маркер запуска (`ctx.gateway`); ключ поставщика подставляет шлюз вне среды из файла `sandbox.gateway.providers.<имя>.keyFile` | Рабочая установка: ключа модели в среде нет |
 | `none` | Вход не нужен (бесплатные модели OpenCode Zen, тестовый движок) | — |
 
@@ -1048,6 +1050,8 @@ Codex по подписке не называет модель ни в кома�
 | `programCost` | `true` только при `auth.type: "none"` | Принимать ли цену, которую считает сама программа движка. Программа считает по своему прейскуранту (Claude Code — по ценам Claude): через шлюз другого поставщика (Kimi) и по подписке эта цифра неверна, и исполнитель её не передаёт — сервис считает по каталогу моделей (`cmsAi.models`) или не показывает цену. `true` — только для программы у её собственного поставщика по его ценам |
 | `limits` | пределы `sandbox.limits` | `memoryMb`, `cpuPercent`, `tasks`, `diskMb`, `fileMb`, `tmpMb` запуска этого движка (не выше общих) |
 | `env` | — | Дополнительные переменные программы без секретов |
+| `ownerUserIds` | — | Номера сотрудников, чьим чатам доступен движок; остальным — отказ до запуска программы. До 1.13 в режиме `folder` не действовал. Для `antigravity` обязателен и ровно один |
+| `ownerService` | основной сервис | Сервис, в котором считаются эти номера: в другом сервисе под тем же номером другой человек |
 | `ownSandbox` (Codex) | `off` в закрытой среде, `workspace-write` без изоляции | Собственная песочница Codex: внутри закрытой среды она не вкладывается и выключена (граница — среда) |
 | `tools` (Claude) | `Read, Edit, Write, Glob, Grep, Bash, NotebookEdit, TodoWrite` | Встроенные инструменты; `WebFetch` и `WebSearch` запрещены — сеть только через посредника среды |
 | `agent`, `config` (OpenCode) | — | Агент и объект, который добавляется в настройки программы (поставщики); `{gateway.url}` и `{gateway.token}` заменяются шлюзом запуска |
@@ -1059,9 +1063,40 @@ Codex по подписке не называет модель ни в кома�
 | Codex | Codex CLI (`codex exec --json`), настройки запуска — `config.toml` в служебной папке (`approval_policy = "never"`, MCP-сервер с `default_tools_approval_mode = "approve"` и `required = true`) | Подписка: папка входа с `auth.json` после `codex login`. Шлюз: поставщик `responses`-API в `sandbox.gateway.providers` | Подписка — `chatgpt.com`, `*.chatgpt.com`, `api.openai.com`, `auth.openai.com` в `network.allow` | Windows без изоляции, 0.179: вход по подписке из служебной папки, чтение CRM и запись с подтверждением через MCP, продолжение сессии. Запись файлов там — нет: собственная песочница Codex на Windows не настроена. Закрытая среда (WSL, 0.145, вход по подписке, узлы `chatgpt.com`, `*.chatgpt.com`, `api.openai.com`, `auth.openai.com`): файл своим инструментом, команды в оболочке (`git status` видит черновик, в корне только папки среды), чтение CRM через MCP, продолжение сессии вторым поручением. Шлюз — не проверен |
 | Claude | Claude Code CLI (программа Claude Agent SDK): `claude -p --output-format stream-json`, MCP — `skeeks-mcp.json` в служебной папке (маркер — из переменной окружения) | Шлюз: `ANTHROPIC_BASE_URL` — шлюз, маркер запуска вместо ключа. Подписка: папка входа с `.credentials.json` | Шлюз — узлы не нужны; подписка — узлы поставщика | Windows без изоляции, 2.1.353 с поддельным поставщиком через шлюз: чтение CRM через MCP, запись файла своим инструментом, продолжение сессии, ключ только у шлюза. Настоящая модель, Kimi и закрытая среда — не проверены |
 | OpenCode | OpenCode CLI **2.x** (`opencode run --standalone --format json`), настройки — `opencode.json` в служебной папке: разрешены свои инструменты в папке и инструменты `skeeks`, запрещены выход за папку и веб-инструменты. Программа — из выпусков издателя на GitHub (`sst/opencode`, Releases): архив для Linux x64, сверить контрольную сумму с опубликованной в выпуске, распаковать в `/opt/skeeks-ai/engines` (папка в `sandbox.linux.readOnlyPaths`) или `/usr/local/bin`. **Пакет `opencode-ai` из npm — версия 1.x**: с ним движок падает за секунду с «код 1», `check` пишет «не готов» с причиной | Бесплатные модели — без входа | `opencode.ai`, `*.opencode.ai` в `network.allow` — проверено в закрытой среде | Windows без изоляции, 2.4.6, бесплатная модель: файлы, CRM через MCP, запись с подтверждением, продолжение сессии; в браузере стенда. Машина З1б, закрытая среда, 2.4.6, бесплатная модель: поручение отработано. Вход по подписке — не проверен |
+| Antigravity | Antigravity CLI `agy` 1.5 и новее (`--input-format stream-json --output-format stream-json`) — раздел «Antigravity» | Личная подписка владельца: папка входа после `agy login --no-browser` | `daily-cloudcode-pa.googleapis.com`, `cloudcode-pa.googleapis.com`, `aicode.googleapis.com`, `oauth2.googleapis.com` в `network.allow` — по документации издателя, не проверено | Только подставная программа (`tests/fake-antigravity.mjs`), Windows и закрытая среда. **Настоящая программа не запускалась** |
 | test | `src/folder/test-agent.mjs` | — | — | `tests/folder-scenarios.mjs` на Windows и в закрытой среде |
 
 Проверка настоящего движка без CRM — `node tests/real-engine.mjs --engine=<имя> --settings=<файл настроек движка> "поручение" …` (поддельный сервис, один чат, печатает ход, ответ, расход и коммиты черновика); поддельный поставщик с API Anthropic для Claude — `tests/fake-anthropic.mjs`.
+
+### Antigravity
+
+Движок `antigravity` — программа Google `agy` по **личной** подписке Google AI. Адаптер `src/folder/antigravity.mjs` написан по документации издателя (`antigravity.google/docs`, прочитана 25.12.2026, версия 1.5.30).
+
+- **Пользуется только владелец подписки** (его решение 25.12.2026; условия издателя запрещают делить личную подписку). Поэтому `ownerUserIds` — ровно один номер: без него или с несколькими исполнитель не запускается. Чужое поручение отклоняется до запуска программы: «Профиль движка этого чата сейчас недоступен».
+- **Шлюза ключей нет**: вход по подписке разрешён только неизменённой программе. Файл входа лежит в служебной папке движка и виден самому движку; в резервные копии и архив черновика он не попадает.
+- **Сеть**: `read_url`, `execute_url` и `download_url` запрещены правилами, `search_web` — хуком `PreToolUse`, потому что правила для него в документации нет. Хук, который не выполнился, программа пропускает, поэтому это одна команда `echo`. Поиск выполняет сам поставщик, узлы сети его не остановят. `www.googleapis.com` в полный доступ не добавляем: за ним и чужие хранилища Google.
+- Встроенные картинки, помощники (`invoke_subagent`, `define_subagent`) и расписание выключены: расход помощников в выводе не описан.
+- **Покупные кредиты** выключены (`useG1Credits: false`): сверх подписки программа ничего не тратит.
+- **Модель и глубина** — одно имя: `gemini-4-neon` с глубиной `high` запускается как `gemini-4-neon-high`, а в расход идёт `gemini-4-neon`. Без выбора: Neon и Helium — `high`, остальные — `medium`.
+- **Расход** — по шагам; рассуждения уже входят в выход. В продолженном чате итог программы может включать прошлые поручения, поэтому считаются только шаги.
+- **Сбор данных** издателем выключает владелец в приложении: «Settings → Account → Enable Telemetry». Настройка хранится в аккаунте, в файле её задать нельзя.
+
+```json
+"antigravity": {"enabled": true, "mode": "folder", "bin": "/opt/skeeks-ai/engines/agy", "defaultModel": "gemini-4-neon",
+  "ownerUserIds": [<номер владельца подписки в CRM>],
+  "auth": {"type": "subscription", "dir": "/var/lib/skeeks-ai-executor/login/antigravity"},
+  "network": {"allow": ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com"]}}
+```
+
+Вход выполняет сам владелец, от имени пользователя службы. Программа печатает ссылку, он открывает её в своём браузере и вставляет код обратно; пароль и код никому не передаются. Пустое окружение нужно, чтобы вход сохранился в файл, а не в хранилище ключей системы:
+
+```
+sudo -u <пользователь службы> env -i HOME=/var/lib/skeeks-ai-executor/login/antigravity PATH=/usr/bin:/bin TERM=xterm /opt/skeeks-ai/engines/agy login --no-browser
+```
+
+Отзыв — та же команда с `agy logout`.
+
+Проверить при первом запуске настоящей программы: имя файла входа, узлы сети, отказ `search_web`, MCP, поля расхода, слова отказа по лимиту, `agy models`.
 
 ### Не закрыто
 
@@ -1176,12 +1211,15 @@ node tests/services-scenarios.mjs > out.txt
 node tests/sandbox-scenarios.mjs > out.txt
 node tests/web-scenarios.mjs --playwright=<путь к модулю playwright> > out.txt   # просмотр сайтов: адреса и посредник — всегда; страницы — с настоящим Chromium
 node tests/folder-scenarios.mjs > out.txt
+node tests/antigravity-scenarios.mjs > out.txt   # Antigravity с подставной программой, меньше минуты
 node tests/site-scenarios.mjs [--playwright=<модуль> --channel=chrome] > out.txt
 node tests/approval-scenarios.mjs > out.txt
 node tests/check-scenarios.mjs --playwright=<модуль> [--channel=chrome] [--part=rules-1|rules-2|rules-3|site|runs-1|runs-2|runs-3] > out.txt   # проверка сайта; части независимы, их можно запускать вместе
 node tests/revert-scenarios.mjs [--python=python3] > out.txt
 node tests/image-scenarios.mjs > out.txt
 ```
+
+Наборы в закрытой среде Linux запускаются **по одному** у одного пользователя: при старте исполнитель останавливает все запуски `skai-run-*` этого пользователя, и соседний набор падает в случайном месте. Без изоляции (`--mode=none`, Windows) наборы друг другу не мешают.
 
 Среда запуска. На любой системе — настройки и режим без изоляции (запуск, потоки, срок, прерывание дерева процессов, реестр пакетов только настройкой): 18 проверок. На Linux ещё закрытая среда — что команда видит и куда пишет, пределы памяти, числа процессов, времени и диска, сеть (сайт-цель, чтение, запреты, обход посредника), шлюз ключей, прерывание, очистка, отсутствие оставшихся процессов и служб, запуск с чужими шиной и `XDG_RUNTIME_DIR` в окружении, «не запустилась» против «запустилась и упала» (метка запуска, а не строка `bwrap:`), средства движков в среде, большой вывод программы с неблокирующими потоками при медленном исполнителе (без потерь, без роста памяти, с кодом завершения и остановкой), замер накладных расходов: всего 83 проверки. Сценарий сам спрашивает менеджер systemd с окружением исполнителя (`managerEnvironment`), поэтому проходит и без `env -i` — с чужими `XDG_RUNTIME_DIR` и шиной (проверено в WSL). Нужны `bubblewrap`, `dbus-user-session` и сеанс systemd пользователя; запускать из файловой системы Linux (в WSL — не с `/mnt/c`). Папки проверок — `~/.skeeks-ai-sandbox-test-*` и `~/tmp/skeeks-ai-*` (`~/tmp` создаётся с правами 700); убираются и при неудаче. Серверы «сайта», «CRM» и «поставщика» — в самом сценарии на `127.0.0.1`.
 

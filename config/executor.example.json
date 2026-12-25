@@ -35,6 +35,15 @@
       "defaultModel": "deepseek-v4.1-flash-free",
       "network": {"allow": ["opencode.ai", "*.opencode.ai"]}
     },
+    "antigravity": {
+      "enabled": false,
+      "mode": "folder",
+      "bin": "/opt/skeeks-ai/engines/agy",
+      "defaultModel": "gemini-4-neon",
+      "ownerUserIds": [1],
+      "auth": {"type": "subscription", "dir": "/var/lib/skeeks-ai-executor/login/antigravity"},
+      "network": {"allow": ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com"]}
+    },
     "test": {"enabled": false}
   },
   "browser": {"enabled": false, "playwright": "/opt/skeeks-ai-executor/node_modules/playwright", "channel": "", "check": {"auto": true, "pages": 12, "perRun": 6, "looks": 30, "timeoutSeconds": 180, "memoryMb": 700, "maxHeightPx": 6000}},

@@ -192,6 +192,19 @@ function folderEngine(id, raw, config, base, problems) {
     if (!Array.isArray(allow) || allow.some(host => typeof host !== "string" || !hostRule(host))) problems.push(label + ".network.allow — узлы поставщика модели с полным доступом, например api.example.com");
     else engine.network = {allow};
   }
+  // Who may use the engine: the chat's owner in the main service or in `ownerService` (executor.mjs, engineFor).
+  if (raw.ownerUserIds !== undefined) {
+    if (!Array.isArray(raw.ownerUserIds) || raw.ownerUserIds.some(user => !Number.isSafeInteger(user) || user < 1)) problems.push(label + ".ownerUserIds — список номеров сотрудников");
+    else engine.ownerUserIds = raw.ownerUserIds;
+    // An empty list is «everybody with the right», of every service.
+    if (engine.ownerUserIds?.length) engine.ownerService = raw.ownerService ?? config.service.id;
+    if (engine.ownerService && !config.services.some(s => s.id === engine.ownerService)) problems.push(label + ".ownerService — имя сервиса из services");
+  }
+  if (raw.kind === "antigravity") {
+    // A personal plan is one person's (the publisher's terms): without its owner's number the engine does not start at all.
+    if (engine.auth?.type !== "subscription") problems.push(label + ".auth.type — только subscription: вход владельца подписки");
+    if (engine.ownerUserIds?.length !== 1) problems.push(label + ".ownerUserIds — ровно один номер: личной подпиской пользуется только её владелец");
+  }
   engine.idleSeconds = int(raw.idleSeconds, 1200, 5, 7200, label + ".idleSeconds", problems);
   if (raw.limits !== undefined) {
     if (!raw.limits || typeof raw.limits !== "object" || Array.isArray(raw.limits)) problems.push(label + ".limits — пределы запуска (memoryMb, cpuPercent, tasks, diskMb, fileMb)");
@@ -332,11 +345,12 @@ export function normalize(raw, base = process.cwd()) {
   const engines = raw.engines ?? {};
   for (const [id, value] of Object.entries(engines)) {
     // A key is a kind or «<kind>-<profile>»: a second engine of the kind (another sign-in, a compatible provider).
-    const key = /^(codex|claude|opencode|test)(?:-([a-z0-9]{1,24}))?$/.exec(id);
-    if (!key) { problems.push("engines." + id + " — неизвестный движок (codex, claude, opencode, test или «<движок>-<профиль>»)"); continue; }
+    const key = /^(codex|claude|opencode|antigravity|test)(?:-([a-z0-9]{1,24}))?$/.exec(id);
+    if (!key) { problems.push("engines." + id + " — неизвестный движок (codex, claude, opencode, antigravity, test или «<движок>-<профиль>»)"); continue; }
     if (!value || typeof value !== "object" || value.enabled !== true) continue;
     const engine = {...value, kind: key[1]};
     if (value.mode !== undefined && !["steps", "folder"].includes(value.mode)) problems.push("engines." + id + ".mode — steps (пошаговый) или folder (движок работает в папке)");
+    if (engine.kind === "antigravity" && engine.mode !== "folder") problems.push("engines." + id + ".mode — движок antigravity работает только в папке (folder)");
     if (key[2]) { engine.id = id; if (key[1] === "claude" && engine.profile === undefined) engine.profile = key[2]; }
     if (engine.mode === "folder") {
       config.engines[id] = folderEngine(id, engine, config, base, problems);

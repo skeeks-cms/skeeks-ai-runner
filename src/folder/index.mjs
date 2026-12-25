@@ -18,7 +18,7 @@ import path from "node:path";
  *                        `home` is the path inside the environment, `homeReal` on the machine; `files` are
  *                        written by the executor before the start (settings with the addresses of this launch);
  *                        `model` is the model of this launch, given back to reader and journal
- *   reader({model})      → {push(line) → events, end() → events}: the program's output as common events
+ *   reader({model, resumed}) → {push(line) → events, end() → events}: the program's output as common events
  *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
  *                        | {type: "usage", input, cached, output, model?, costUsd?} | {type: "result", text}
  *                        | {type: "error", message, kind?, detail?, limit?: {resetsAt, scope?}} (limits.mjs: troubleEvent)
@@ -34,7 +34,7 @@ import path from "node:path";
  * Paths and addresses come from `ctx` only (README, «Среда запуска»): /work in the closed environment, the real
  * folder without isolation. The model key is never in `env` when the engine goes through the key gateway.
  */
-export const FOLDER_KINDS = ["codex", "claude", "opencode", "test"];
+export const FOLDER_KINDS = ["codex", "claude", "opencode", "antigravity", "test"];
 
 export async function createFolderEngine(kind, options = {}) {
   let adapter;
@@ -42,6 +42,7 @@ export async function createFolderEngine(kind, options = {}) {
     case "codex": adapter = (await import("./codex.mjs")).codexFolder(options); break;
     case "claude": adapter = (await import("./claude.mjs")).claudeFolder(options); break;
     case "opencode": adapter = (await import("./opencode.mjs")).opencodeFolder(options); break;
+    case "antigravity": adapter = (await import("./antigravity.mjs")).antigravityFolder(options); break;
     case "test": adapter = (await import("./test.mjs")).testFolder(options); break;
     default: throw new Error("Неизвестный движок SkeekS AI: " + kind);
   }
@@ -76,7 +77,9 @@ export async function createFolderEngine(kind, options = {}) {
  * goes through this list.
  */
 export const ENGINE_FOLDERS = ["engine", "engine-site"];
-export const ENGINE_CACHES = ["*/cache", "codex/plugins/cache", "codex/.tmp", "codex/tmp", "opencode/tmp"];
+export const ENGINE_CACHES = ["*/cache", "codex/plugins/cache", "codex/.tmp", "codex/tmp", "opencode/tmp",
+  // Antigravity: downloads and journals, and the copy of the owner's sign-in (it comes from auth.dir before every launch).
+  ...["cache", "log", "updater", "antigravity-oauth-token", "antigravity-oauth-token-unified"].map(name => "antigravity/.gemini/antigravity-cli/" + name)];
 
 /** Path helpers of the launch environment: POSIX inside the closed one, the machine's own without isolation. */
 export const pathsOf = ctx => ctx.isolated ? path.posix : path;

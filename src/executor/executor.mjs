@@ -114,12 +114,14 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   // The code this process runs, read once at start: a checkout moved on later does not change it (ops/install.sh compares).
   const code = {...codeRevision(), startedAt: new Date().toISOString()};
 
-  /** The chat's engine profile: an enabled adapter with the same id (claude-<profile>) and, for Claude, its owners. */
-  function engineFor(id, owner) {
+  /** The chat's engine profile: an enabled adapter with the same id (claude-<profile>) and, when the settings name them, its owners. */
+  function engineFor(id, owner, service) {
     const entry = loaded.get(id);
     if (!entry) return null;
     const owners = entry.options.ownerUserIds;
     if (Array.isArray(owners) && owners.length && !owners.includes(Number(owner))) return null;
+    // A user's number means a person only within one service: the owner of another service with the same number is somebody else.
+    if (entry.options.ownerService && service !== entry.options.ownerService) return null;
     return entry.engine;
   }
 

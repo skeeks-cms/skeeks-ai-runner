@@ -15,10 +15,10 @@
  * service folder of the engine: sessions, settings), gitDir (the draft's git: never writable by the engine)}.
  * Absolute paths of this machine; the service never sees them (README, «Рабочие папки»).
  */
-export const ENGINES = ["codex", "claude", "opencode", "test"];
+export const ENGINES = ["codex", "claude", "opencode", "antigravity", "test"];
 
 /**
- * `id` is the key of the engine in the settings: a kind (codex, claude, opencode, test) or «<kind>-<profile>».
+ * `id` is the key of the engine in the settings: a kind (codex, claude, opencode, antigravity, test) or «<kind>-<profile>».
  * `options.mode: "folder"` — the engine's own program works in the chat's folder (src/folder/index.mjs);
  * otherwise the step adapters below (the fallback, and the only way without working folders).
  */

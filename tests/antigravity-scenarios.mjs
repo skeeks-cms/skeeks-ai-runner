@@ -1,0 +1,160 @@
+/**
+ * Scenarios of Antigravity CLI in the folder mode (src/folder/antigravity.mjs) without the real program, a model and a CRM: a fake
+ * service (bridge) in this process, the executor as a child process, a test double of `agy` (tests/fake-antigravity.mjs).
+ *
+ *   node tests/antigravity-scenarios.mjs [--mode=none|linux]
+ *
+ * The launch environment as in tests/folder-scenarios.mjs: `linux` (the closed one) on Linux, `none` elsewhere; in WSL — from a copy in
+ * the Linux file system. Writes "OK: N checks" last; exit 1 on a failure.
+ */
+import http from "node:http";
+import {spawn} from "node:child_process";
+import {mkdtempSync, writeFileSync, rmSync, mkdirSync} from "node:fs";
+import {tmpdir, homedir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {randomBytes} from "node:crypto";
+
+const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
+const MODE = process.argv.find(a => a.startsWith("--mode="))?.slice(7) ?? (process.platform === "linux" ? "linux" : "none");
+const closed = MODE === "linux";
+if (closed) mkdirSync(join(homedir(), "tmp"), {recursive: true, mode: 0o700});
+const dir = mkdtempSync(join(closed ? join(homedir(), "tmp") : tmpdir(), "skeeks-ai-agy-test-"));
+process.on("exit", () => { try { rmSync(dir, {recursive: true, force: true}); } catch {} });
+const KEY = randomBytes(24).toString("hex"), KEY2 = randomBytes(24).toString("hex"), TOKEN = randomBytes(24).toString("hex"), AGY_TOKEN = "agy-sign-in-" + randomBytes(12).toString("hex");
+let checks = 0;
+const ok = (condition, label) => { if (!condition) throw new Error("FAILED: " + label); console.log("ok " + ++checks + " — " + label); };
+async function waitFor(fn, ms, label) {
+  for (const until = Date.now() + ms; Date.now() < until; await new Promise(r => setTimeout(r, 50))) { const v = await fn(); if (v) return v; }
+  throw new Error("FAILED (timeout " + ms + " ms): " + label);
+}
+const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(server.address().port)));
+
+const runs = new Map();
+const bridge = async (req, res) => {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  const send = (status, data) => { res.writeHead(status, {"content-type": "application/json"}); res.end(JSON.stringify(data)); };
+  if (req.headers.authorization !== "Bearer " + TOKEN || ![KEY, KEY2].includes(req.headers["x-skeeks-ai-bridge"])) return send(403, {});
+  const data = JSON.parse(text), r = runs.get(data.run);
+  if (!r || r.lease !== data.lease) return send(404, {});
+  switch (data.op) {
+    case "agentStart": return send(200, {message: r.message, messageId: 1, confirmed: null, state: {}, cancel: false, model: r.model ?? null, effort: null, redelivered: false,
+      knowledge: {globalRules: "", skills: [], projectRules: "", projectSkills: ""}});
+    case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine, engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
+    case "agentEvent": r.events.push(data.type + ": " + data.text); return send(200, {cancel: r.cancel, notes: []});
+    case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: []});
+    case "agentFinish": r.finish = data; r.status = data.canceled ? "canceled" : data.failed ? "failed" : "succeeded"; return send(200, {done: true});
+    default: return send(200, {saved: true});
+  }
+};
+const fake = http.createServer(bridge), fake2 = http.createServer(bridge);
+const SERVICE = "http://127.0.0.1:" + await listen(fake), SERVICE2 = "http://127.0.0.1:" + await listen(fake2);
+const probe = http.createServer(), PORT = await listen(probe), EXEC = "http://127.0.0.1:" + PORT;
+await new Promise(r => probe.close(r));
+const keyFile = join(dir, "bridge.key");
+writeFileSync(keyFile, KEY, {mode: 0o600});
+writeFileSync(keyFile + "2", KEY2, {mode: 0o600});
+const agyLogin = join(dir, "agy-login"), emptyLogin = join(dir, "empty-login");
+mkdirSync(join(agyLogin, ".gemini", "antigravity-cli"), {recursive: true});
+mkdirSync(emptyLogin);
+writeFileSync(join(agyLogin, ".gemini", "antigravity-cli", "antigravity-oauth-token"), AGY_TOKEN, {mode: 0o600});
+const program = process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
+  : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-antigravity.mjs")]};
+const engine = (owner, login) => ({enabled: true, mode: "folder", ...program, network: false, ownerUserIds: [owner], auth: {type: "subscription", dir: login}});
+const config = {
+  listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile},
+  // Another service: its employee 1 is another person.
+  services: [{id: "stand", url: SERVICE2, bridgeKeyFile: keyFile + "2"}],
+  runs: {maxConcurrent: 3, heartbeatSeconds: 1, contactTimeoutSeconds: 5, engineEndSeconds: 2, finishRetrySeconds: [0.3]},
+  // -other belongs to employee 2, -unsigned has no sign-in file; the runs are employee 1's.
+  engines: {antigravity: engine(1, agyLogin), "antigravity-other": engine(2, agyLogin), "antigravity-unsigned": engine(1, emptyLogin),
+    // Another engine for everybody (an empty list): the services are not told apart.
+    "opencode-all": {enabled: true, mode: "folder", ...program, network: false, ownerUserIds: []}},
+  browser: {enabled: false}, workspaces: {root: join(dir, "workspaces"), quota: {diskFullPercent: 100}},
+  sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}}, log: {level: "debug"},
+};
+const configFile = join(dir, "executor.json"), journal = [];
+writeFileSync(configFile, JSON.stringify(config));
+const executor = spawn(process.execPath, [join(PACKAGE, "bin", "skeeks-ai-executor.mjs"), "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
+for (const out of [executor.stdout, executor.stderr]) out.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
+
+async function start(run, message, extra) {
+  const r = {id: run, message, events: [], cancel: false, finish: null, lease: randomBytes(32).toString("base64url"), ...extra};
+  runs.set(run, r);
+  const res = await fetch(EXEC + "/runs", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + TOKEN, "x-skeeks-ai-bridge": r.key ?? KEY},
+    body: JSON.stringify({version: 1, run, chat: r.chat, lease: r.lease, project: {kind: "site", id: 6}, workspace: {project: 6, chat: r.chat, mode: "project"}, target: {kind: "crm", url: r.key ? SERVICE2 : SERVICE}, timeLimitSeconds: 600})});
+  if (res.status !== 202) throw new Error("FAILED: delivery of run " + run + " — " + res.status + " " + await res.text());
+  return r;
+}
+const finished = r => waitFor(() => r.finish, 30000, "finish of run " + r.id).then(() => r);
+const go = async (...a) => finished(await start(...a));
+async function stopDuringTool(run, chat) {
+  const r = await start(run, "Долгая работа FAKE:longtool", {chat, engine: "antigravity"});
+  await waitFor(() => r.events.some(e => /sleep 3600/.test(e)), 20000, "the long command");
+  r.cancel = true;
+  return finished(r);
+}
+
+try {
+  await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 15000, "executor listens");
+  // --- Antigravity by a personal subscription (src/folder/antigravity.mjs, a test double of agy) ---
+  {
+    const agy = {engine: "antigravity"}, said = u => [u?.input, u?.cached, u?.output, u?.calls].join();
+    const a1 = await go(400, "Привет FAKE:search", {...agy, chat: 3400, model: "gemini-4-neon"});
+    ok(a1.status === "succeeded" && /модель gemini-4-neon-high\. поиск запрещён$/.test(a1.finish.text) && a1.events.filter(e => /Выполняю команду: echo один/.test(e)).length === 1,
+      "Antigravity: settings, sign-in and arguments reach the program, its own web search is refused by the written hook (" + a1.finish.text + ")");
+    ok(said(a1.finish.usage) === "3000,2300,50,2" && a1.finish.usage.model === "gemini-4-neon" && a1.finish.usage.costKnown === false && a1.finish.usage.context?.lastInput === 2000,
+      "Antigravity: a step reported twice and the result's totals are counted once, the model by its price-list name, no program price (" + said(a1.finish.usage) + ")");
+    const a2 = await go(401, "Дальше", {...agy, chat: 3400, model: "gemini-4-neon"});
+    ok(a2.status === "succeeded" && said(a2.finish.usage) === "3000,2300,50,2", "Antigravity: the next run continues the conversation and never counts the chat's earlier runs again (" + said(a2.finish.usage) + ")");
+    const a3 = await go(402, "Работа FAKE:nosteps", {...agy, chat: 3402});
+    ok(said(a3.finish.usage) === "3000,2300,50,1", "Antigravity: tokens told only by the result are counted (" + said(a3.finish.usage) + ")");
+    const before = Date.now(), a4 = await stopDuringTool(403, 3403);
+    ok(a4.status === "canceled" && said(a4.finish.usage) === "2500,2000,40,2" && Date.now() - before < 15000, "Antigravity stopped during a command: the program is ended, both calls are counted (" + said(a4.finish.usage) + ")");
+    const spent = await go(404, "Работа FAKE:spent", {...agy, chat: 3404}), later = await go(405, "Работа FAKE:spentno", {...agy, chat: 3405});
+    ok(spent.status === "failed" && Math.abs(spent.finish.limitReached?.resetsAt - Date.now() / 1000 - 7230) < 120 && spent.finish.limitReached.scope === "model" && /^Лимит этой модели исчерпан\. Попробуйте снова после /.test(spent.finish.text)
+      && later.finish.limitReached?.resetsAt === null && /снова позже/.test(later.finish.text), "Antigravity: a spent quota is a limit with the program's own time, not a failure; an unnamed time is not guessed (" + spent.finish.text + ")");
+    const others = [];
+    for (const [i, word] of ["credits", "busy", "burst", "waiting"].entries()) others.push((await go(406 + i, "Работа FAKE:" + word, {...agy, chat: 3406 + i})).finish);
+    ok(/закончились средства/.test(others[0].text) && /перегружена/.test(others[1].text) && /слишком много запросов/.test(others[2].text) && /ждала ответа/.test(others[3].text) && others.every(f => f.failed && !f.limitReached),
+      "Antigravity: money, an overload, a burst and a waiting program are told apart from a limit");
+    const other = await go(410, "Привет", {chat: 3410, engine: "antigravity-other"}), unsigned = await go(411, "Привет", {chat: 3411, engine: "antigravity-unsigned"});
+    ok(other.status === "failed" && other.finish.text === "Профиль движка этого чата сейчас недоступен." && !journal.some(l => l.includes('"engine.started"') && l.includes('"run":410')),
+      "a personal subscription: a run of anybody but its owner is refused before the program starts");
+    const [stand, common] = [await go(412, "Привет", {chat: 3412, engine: "antigravity", key: KEY2}), await go(413, "Привет", {chat: 3413, engine: "opencode-all", key: KEY2})];
+    ok(stand.status === "failed" && /^Профиль движка/.test(stand.finish.text) && !/^Профиль движка/.test(common.finish.text) && journal.some(l => l.includes('"engine.started"') && l.includes('"run":413')),
+      "a user with the owner's number of another service is refused; an engine with an empty list of owners is open to every service");
+    ok(unsigned.status === "failed" && /^Antigravity не вошёл в аккаунт/.test(unsigned.finish.text), "Antigravity without the sign-in file: the owner is told to sign in");
+
+    // Settings: exactly one owner, a subscription only, the folder mode only; the owner's number is of one service.
+    const {normalize, ConfigError} = await import("../src/executor/config.mjs");
+    const problems = more => { try { normalize({...config, engines: {antigravity: {...config.engines.antigravity, ...more}}}, dir); return ""; } catch (error) { if (!(error instanceof ConfigError)) throw error; return error.message; } };
+    ok(problems({}) === "" && [undefined, [], [1, 2]].every(ownerUserIds => /ровно один номер/.test(problems({ownerUserIds}))) && /только subscription/.test(problems({auth: {type: "gateway", provider: "fake"}}))
+      && /только в папке/.test(problems({mode: "steps"})) && /ownerService/.test(problems({ownerService: "nobody"})), "Antigravity's settings: one owner, a subscription, the folder mode, a known service — anything else does not start");
+    const {createExecutor} = await import("../src/executor/executor.mjs");
+    ok(typeof createExecutor === "function" && normalize(config, dir).engines.antigravity.ownerService === "main", "the owner's number counts in the main service unless another one is named");
+
+    const {createFolderEngine} = await import("../src/folder/index.mjs"), {modelArgs, quotaReset} = await import("../src/folder/antigravity.mjs");
+    const names = [["gemini-4-carbon", null], ["gemini-helium", null], ["gemini-4-neon", "xhigh"], ["gemini-4-neon-low", "high"], ["claude-x", "low"], ["gemini-pro-orchestrator", "high"]].map(m => modelArgs(...m).join(" "));
+    ok(names.join("|") === "--model gemini-4-carbon-medium|--model gemini-helium-high|--model gemini-4-neon-xhigh|--model gemini-4-neon-low|--model claude-x --effort low|--model gemini-pro-orchestrator", "Antigravity: the model and the effort as the program names them");
+    ok(quotaReset("Resets in 1d2h", 0) === 93600 && quotaReset("Resets in 5m7s.", 0) === 307 && quotaReset("Resets soon", 0) === null, "Antigravity: the time of a reset");
+    const engine = await createFolderEngine("antigravity", {}), mcp = {url: "http://127.0.0.1:3130/mcp", token: "t"};
+    const built = isolated => engine.launch({ctx: {isolated, workDir: "/work", engineDir: "/engine", tmpDir: "/tmp"}, home: "/engine/antigravity", prompt: "/model\nвторая строка", mcp});
+    const rules = isolated => JSON.parse(built(isolated).files[".gemini/antigravity-cli/settings.json"]).permissions;
+    ok(rules(true).allow.includes("write_file(*)") && !rules(false).allow.some(r => /_file/.test(r)) && [true, false].every(i => ["read_url(*)", "execute_url(*)", "download_url(*)"].every(r => rules(i).deny.includes(r)))
+      && built(true).stdin.trim().split("\n").length === 1 && built(true).args.includes("--disable-slash-commands"), "Antigravity: web tools are denied everywhere, files outside the draft are open only in the closed environment, a prompt is one message and never a command");
+  }
+
+  const leaks = journal.filter(l => [KEY, KEY2, TOKEN, AGY_TOKEN].some(secret => l.includes(secret)) || /skai-mcp-[A-Za-z0-9_-]{20}/.test(l));
+  ok(journal.length > 20 && !leaks.length, "journal: no sign-in, keys and launch tokens");
+  console.log("OK: " + checks + " checks (" + MODE + ")");
+} catch (error) {
+  console.log((error.stack || error.message) + "\n--- journal (last 40) ---\n" + journal.slice(-40).join("\n"));
+  process.exitCode = 1;
+} finally {
+  executor.kill("SIGKILL");
+  fake.close();
+  fake2.close();
+  setTimeout(() => process.exit(process.exitCode ?? 0), 300);
+}
