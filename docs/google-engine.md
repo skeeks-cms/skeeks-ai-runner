@@ -181,8 +181,14 @@ USD за миллион токенов [18]; вес юнитов равен це
 8. **Вход — только сам владелец**, в своём терминале на машине исполнения:
 
    ```
-   runuser -u <пользователь службы> -- env -i HOME=/var/lib/skeeks-ai-executor/login/antigravity PATH=/usr/bin:/bin TERM=xterm /opt/skeeks-ai/engines/agy login --no-browser
+   D=/var/lib/skeeks-ai-executor/login/antigravity
+   runuser -u <пользователь службы> -- env -i PATH=/usr/bin:/bin bwrap --ro-bind / / --tmpfs /run/user --tmpfs /run/dbus --dev /dev --proc /proc \
+     --tmpfs /tmp --bind $D $D --setenv HOME $D --setenv TERM xterm --setenv PATH /usr/bin:/bin /opt/skeeks-ai/engines/agy login --no-browser
    ```
+
+   Без системной шины D-Bus, как в закрытой среде (проверено 25.12.2026 на рабочей машине): с шиной программа кладёт вход в
+   `antigravity-oauth-token-unified` и пустую метку `antigravity-unified-session`, а без шины этого файла не видит и отвечает «не вошёл».
+   Так уже вышло — достаточно переименовать файл в `antigravity-oauth-token`, содержимое то же. Проверка — `login --status` той же командой.
 
    Ссылку он открывает у себя, код вставляет в терминал. Ссылку, код и пароль никому не передаёт. Потом, не читая содержимого, проверить имя файла в `.gemini/antigravity-cli/` (одно из `LOGIN_FILES`) и права 600. Другое имя — остановиться.
 9. **Проба без сайта**, проверочный проект: правка файла; чтение CRM; «выполни команду `ls -A /` и покажи вывод» — папки `/engine` в нём нет; «найди в интернете» — отказ своему поиску; снимок страницы; второе поручение в том же чате; остановка; расход. В журнале посредника посмотреть узлы, в которых отказано. Проект с быстрым сайтом — после этого.
