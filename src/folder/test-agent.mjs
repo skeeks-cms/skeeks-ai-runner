@@ -10,6 +10,7 @@
  *   #fproject=PATH      read PATH of the project folder                  #fprojectwrite=PATH:TEXT  try to write there
  *   #git                run `git status --short` and `git log --oneline -1` in the draft, show the result
  *   #mcp=TOOL:JSON      call a tool of the executor's MCP server (JSON without spaces; default {})
+ *   #mcpfull=TOOL:JSON  the same, the answer is shown up to 5000 characters instead of 400
  *   #gateway=PROVIDER   call the key gateway: GET <gateway>/PROVIDER/ping with the launch token
  *   #envdump=PATH       write the names and values of the whole environment to PATH of the draft
  *   #sleep=S            wait S seconds                                   #hang     wait forever
@@ -118,12 +119,12 @@ for (let index = start; index < directives.length; index++) {
         ";commit=" + (commit.status === 0 ? "выполнен" : "отказ"));
       break;
     }
-    case "mcp": {
+    case "mcp": case "mcpfull": {
       if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
       let text;
       try {
         const result = await mcp("tools/call", {name: head, arguments: tail ? JSON.parse(tail) : {}});
-        text = (result.isError ? "ошибка:" : "") + String(result.content?.[0]?.text ?? "").slice(0, 400);
+        text = (result.isError ? "ошибка:" : "") + String(result.content?.[0]?.text ?? "").slice(0, op === "mcp" ? 400 : 5000);
       } catch (error) { text = "сбой:" + error.message; }
       shown.push("mcp:" + head + "=" + text);
       break;

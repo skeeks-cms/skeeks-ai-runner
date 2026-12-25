@@ -195,10 +195,74 @@ export function habits() {
   const walk = rules => { for (const rule of rules) { if (rule.selectorText && rule.style && (rule.style.animationName || rule.style.animation) && !/^(none|)$/.test(rule.style.animationName || rule.style.animation)) moving.push(rule); if (rule.cssRules) try { walk(rule.cssRules); } catch {} } };
   for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch {}
   // By the clock, not by the scroll: what a visitor sees in the first seconds without touching anything.
+  // The letters a visitor sees: a page made by the program (its marks are in the text) has the fonts of its character.
+  const letters = [...document.querySelectorAll(".pg h1,.pg h2,.pg p")].filter(shown).map(el => getComputedStyle(el).fontFamily.split(",")[0].replace(/["']/g, "").trim());
+  out.fonts = [...new Set(letters)].filter(f => /^(serif|sans-serif|system-ui|ui-\w+|-apple-system|BlinkMacSystemFont|Segoe UI|Georgia|Times( New Roman)?|Arial( Black| Narrow)?|Helvetica( Neue)?|Verdana|Tahoma|Trebuchet MS|Calibri|Cambria|Palatino( Linotype)?|Book Antiqua|Impact|Courier( New)?|Garamond)$/i.test(f));
+  const marks = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+  out.made = false;
+  for (let n; !out.made && (n = marks.nextNode());) out.made = /^ sx:(hero|services|prices|works|reviews|faq|contacts)\//.test(n.data);
   out.moves = moving.some(rule => {
     const lines = (rule.style.animationTimeline || "auto").split(",").map(t => t.trim());
     if (lines.every(t => t !== "auto")) return false;
     try { return [...document.querySelectorAll(rule.selectorText.replace(/::(before|after)/g, ""))].some(el => own(el) && el.getBoundingClientRect().top + scrollY < innerHeight); } catch { return false; }
   });
+  return out;
+}
+
+/**
+ * Blocks changed by hand beside their samples with the same data (site-compose.mjs, referencesOf): both are measured in one window, one
+ * after the other, in the same place of the page. `refs`: [{name, html}]. Returns [{name, lost: [words]}].
+ */
+export async function compare(refs) {
+  const {shown} = window.__skai, wait = () => new Promise(r => setTimeout(r, 60)), out = [];
+  const between = name => {
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
+    for (let n; (n = walk.nextNode());) if (n.data.startsWith(" sx:" + name + " ")) {
+      const nodes = [];
+      for (let e = n.nextSibling; e; e = e.nextSibling) { if (e.nodeType === 8 && e.data.trim() === "/sx:" + name) return {open: n, nodes, close: e}; nodes.push(e); }
+    }
+    return null;
+  };
+  const moving = root => {
+    let found = false;
+    const walk = rules => { for (const rule of rules) { if (found) return; if (rule.selectorText && rule.style && !/^(none|)$/.test(rule.style.animationName || rule.style.animation)) try { const s = rule.selectorText.replace(/::(before|after)/g, ""); found ||= root.matches(s) || !!root.querySelector(s); } catch {} if (rule.cssRules) try { walk(rule.cssRules); } catch {} } };
+    for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch {}
+    return found;
+  };
+  const measure = nodes => {
+    const roots = nodes.filter(n => n.nodeType === 1 && n.localName !== "style" && shown(n));
+    if (!roots.length) return null;
+    const box = roots.map(r => r.getBoundingClientRect()), height = Math.max(1, Math.max(...box.map(b => b.bottom)) - Math.min(...box.map(b => b.top)));
+    const paper = getComputedStyle(roots[0].closest(".pg") ?? document.body).backgroundColor, inside = roots.flatMap(r => [r, ...r.querySelectorAll("*")]).filter(shown);
+    const painted = el => { const s = getComputedStyle(el), c = s.backgroundColor; return c !== "rgba(0, 0, 0, 0)" && c !== paper; };
+let field = 0, color = "";
+    for (const el of inside.filter(painted)) { const b = el.getBoundingClientRect(), part = Math.min(b.width, innerWidth) * Math.min(b.height, height) / innerWidth / height; if (part > field) [field, color] = [part, getComputedStyle(el).backgroundColor]; }
+    const heads = inside.filter(el => /^(H[1-3]|LEGEND)$/.test(el.tagName)), head = heads.sort((a, b) => parseFloat(getComputedStyle(b).fontSize) - parseFloat(getComputedStyle(a).fontSize))[0];
+    return {field, color, photo: Math.max(0, ...inside.filter(el => el.localName === "img").map(el => el.getBoundingClientRect().width)) / innerWidth, size: head ? parseFloat(getComputedStyle(head).fontSize) : 0, font: head ? getComputedStyle(head).fontFamily.split(",")[0].replace(/["']/g, "").trim() : "", moves: roots.some(moving)};
+  };
+  const percent = n => Math.round(n * 100) + " %";
+  for (const {name, html} of refs) {
+    const place = between(name);
+    if (!place) continue;
+    const now = measure(place.nodes), box = document.createElement("template");
+    box.innerHTML = html;
+    const copy = [...box.content.childNodes];
+    place.nodes.forEach(n => n.remove()); place.close.before(...copy);
+    await wait();
+    const was = measure(copy);
+    copy.forEach(n => n.remove()); place.close.before(...place.nodes);
+    if (!was) continue;
+    const lost = [];
+    if (!now) lost.push("блок не виден");
+    else {
+      if (was.field > 0.45 && now.field < was.field * 0.6) lost.push("цветное поле было " + percent(was.field) + " блока, стало " + percent(now.field));
+      else if (was.field > 0.45 && was.color !== now.color) lost.push("цвет поля был " + was.color + ", стал " + now.color);
+      if (was.photo > 0.3 && now.photo < was.photo * 0.7) lost.push("фото было " + percent(was.photo) + " ширины экрана, стало " + percent(now.photo));
+      if (was.size && now.size < was.size * 0.75) lost.push("заголовок был " + Math.round(was.size) + " px, стал " + Math.round(now.size));
+      if (was.font && now.font && was.font !== now.font) lost.push("шрифт заголовка был " + was.font + ", стал " + now.font);
+      if (was.moves && !now.moves) lost.push("пропало движение");
+    }
+    if (lost.length) out.push({name, lost});
+  }
   return out;
 }

@@ -101,7 +101,7 @@ export async function fakeSites({port = 0, host = "127.0.0.1", secret = randomBy
       return answer(view(site, page));
     }
     if (name === "cms_tree_create") {
-      const id = ++next, page = {is_index: 1, description_full: "", ...(args.attributes ?? {}), id, pid: args.parent_id, name: args.name, path: "/page-" + id, active: args.publish ? "Y" : "N"};
+      const id = ++next, page = {is_index: 1, description_full: "", ...(args.attributes ?? {}), id, pid: args.parent_id, name: args.name, path: "/" + (args.attributes?.code ?? "page-" + id), active: args.publish ? "Y" : "N"};
       site.pages.set(id, page);
       return answer(view(site, page));
     }

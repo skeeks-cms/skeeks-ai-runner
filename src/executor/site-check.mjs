@@ -86,7 +86,7 @@ export function resumeCheck(s, state) {
 
 /**
  * Opens pages one by one and judges them. `jobs`: [{path, view, html?, status?}] — `html` given is a page as it was. `local` — a page
- * of the draft: {origin, url, read}. Returns {findings, missed: Map(path → why), names, peak}.
+ * of the draft: {origin, url, read}. `refs`, `gone` of a job — site-compose.mjs, referencesOf. Returns {findings, missed: Map(path → why), names, peak}.
  */
 async function look(s, jobs, {site, signal, until, local = null}) {
   const {options} = s, check = options.browser.check, origin = local?.origin ?? s.run.targets.site.origin, own = local ? address => { try { const u = new URL(address); return u.origin === origin ? u.pathname : null; } catch { return null; } } : ownPath(s);
@@ -124,6 +124,7 @@ async function look(s, jobs, {site, signal, until, local = null}) {
         if (!guard?.browser.isConnected()) { peak = Math.max(peak, guard?.peak() ?? 0); await guard?.close(); guard = await launchGuarded(chromium, {channel: options.browser.channel, memoryMb: check.memoryMb, measure: options.browser.measure}); if (signal?.aborted) close(); }
         const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until});
         if (facts.title || facts.h1[0]) names.set(job.path, facts.h1[0] || facts.title);
+        facts.gone = job.gone ?? [];
         findings.push(...judge(facts, {page: job.path, view: job.view, site: {...site, own}, file: !!local}));
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
@@ -145,7 +146,7 @@ const POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src
 /** Files a page may load: of the site itself only, by GET, of the kinds a page is made of; scripts — the published ones of the site. */
 const allowed = (type, path) => type === "script" ? /^\/assets\/[a-zA-Z0-9_./-]+\.js(\?|$)/.test(path) : ["stylesheet", "font", "image"].includes(type) && /\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)(\?|$)/i.test(path);
 
-async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until}) {
+async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs}) {
   const context = await browser.newContext(contextOf(view, browser.version()));
   const time = () => Math.max(1000, Math.min(25000, until - Date.now()));
   context.setDefaultTimeout(time());
@@ -172,6 +173,7 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
     await page.evaluate(probe.walk, limit);
     const facts = await page.evaluate(probe.facts, {width: VIEWS[view].width, limit});
     facts.habits = await page.evaluate(probe.habits);
+    facts.changed = view === "desktop" && refs?.length ? await page.evaluate(probe.compare, refs) : [];
     if (facts.texts.length) {
       await page.evaluate(probe.blank);
       const height = Math.min(facts.height, limit);
@@ -218,7 +220,7 @@ async function deadLinks(s, pages, own, signal) {
 }
 
 /** A page is asked for its HTML once for the links and once more by the browser's turn: the first answer is used for both. */
-async function run(s, paths, {signal, must = [], menuWanted = true}) {
+async function run(s, paths, {signal, must = [], menuWanted = true, compare = null}) {
   const check = s.options.browser.check, started = Date.now(), until = Math.min(started + check.timeoutSeconds * 1000, s.run.deadlineAt - 5000), own = ownPath(s);
   const around = await surroundings(s);
   const chosen = [...new Set([...paths, ...(menuWanted ? ["/", ...around.menu] : [])])], pages = chosen.slice(0, check.pages), missed = new Map(chosen.slice(check.pages).map(path => [path, "больше " + check.pages + " страниц за раз"]));
@@ -228,6 +230,8 @@ async function run(s, paths, {signal, must = [], menuWanted = true}) {
   await Promise.all(Array.from({length: 4}, async () => {
     for (let job; (job = queue.shift()) && !signal?.aborted;) try { const got = await html(s, job.path, job.view); if (got.html) { job.html = got.html; texts.push(got); } } catch {}
   }));
+  // Blocks of the kit changed by hand are looked at beside their samples; blocks this run has made and that are gone are named.
+  if (compare) for (const job of jobs) if (job.view === "desktop" && job.html) Object.assign(job, await compare(job.html, job.path).catch(error => { if (error instanceof Stop) throw error; return {}; }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
   const site = {broken, shop: around.shop, phones: around.phones, menu: true};
@@ -256,13 +260,13 @@ function tired(s, merged) {
 }
 
 /** The tool: {pages?: [paths], path?: an HTML file of the draft}. Returns {text} or {refused}. `local` serves the file (tools.mjs). */
-export async function siteCheck(s, {pages, local}) {
+export async function siteCheck(s, {pages, local, compare = null}) {
   const check = s.options.browser.check;
   if ((s.siteChecks ?? 0) >= check.perRun) return {refused: "За одно поручение можно проверить сайт не больше " + check.perRun + " раз. Закончи работу и честно скажи, какие ошибки остались: последнюю проверку сделает программа."};
   s.siteChecks = (s.siteChecks ?? 0) + 1;
   const signal = s.run.stepAbort?.signal, left = check.perRun - s.siteChecks, rev = s.siteRev ?? 0;
   const done = await inLine(s, async () => {
-    if (!local) return run(s, pages?.length ? pages : [...(s.siteChanged?.keys() ?? [])], {signal, must: pages ?? [], menuWanted: !pages?.length});
+    if (!local) return run(s, pages?.length ? pages : [...(s.siteChanged?.keys() ?? [])], {signal, must: pages ?? [], menuWanted: !pages?.length, compare});
     const seen = await look(s, ["phone", "desktop"].map(view => ({path: local.name, view, html: local.html})), {site: {menu: false}, signal, until: Date.now() + check.timeoutSeconds * 1000, local});
     return {...seen, pages: seen.missed.size ? [] : [local.name]};
   });

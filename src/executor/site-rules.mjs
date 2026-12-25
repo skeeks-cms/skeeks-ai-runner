@@ -78,6 +78,9 @@ export function judge(facts, {page, view, site = {}, file = false}) {
   // How the page looks, as far as a program can tell: remarks that name the habit, never errors.
   const h = facts.habits;
   if (h?.marker) add("note", "вид: стандартный треугольник", "marker", "у раскрывающегося меню или вопроса стандартный треугольник браузера", "спрячь его (list-style:none и ::-webkit-details-marker) и поставь свой знак");
+  if (h?.fonts?.length) add(h.made ? "error" : "note", "системный шрифт", "font", "буквы страницы — системный шрифт " + h.fonts.join(", ") + ", а не шрифт характера", h.made ? "верни переменные --display и --text характера: site_compose с replace [\"styles\"]" : "возьми пару шрифтов с характером: ключ темы font_css");
+  for (const block of facts.changed ?? []) add("note", "вид: потеряно от образца", "lost " + page + block.name, block.name + ": " + block.lost.join("; "), "верни это или собери блок заново: site_compose, change и replace [\"" + block.name + "\"]");
+  for (const name of facts.gone ?? []) add("note", "вид: потеряно от образца", "gone " + page + name, name + ": блока, собранного в этом поручении, на странице больше нет", "верни его через site_compose, если убрал не нарочно");
   if (h && view === "desktop") {
     if (h.kicker.some(k => k.tag === "h1") || h.kicker.length > 1) add("note", "вид: надпись над заголовком", "kicker", "мелкая надпись над заголовком: " + h.kicker.slice(0, 3).map(k => quote(k.text)).join(", "), "убери: название уже в шапке, смысл — в самом заголовке");
     if (h.short !== null && h.short < 45) add("note", "вид: пустой экран", "short " + page, "содержания на " + h.short + " % экрана компьютера, остальное пусто", "добавь то, что нужно посетителю: как пройти, фото входа, цены, вопросы — или собери страницу с другой");

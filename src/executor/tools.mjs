@@ -14,6 +14,7 @@ import {keepLimits} from "../folder/limits.mjs";
 import {preparePublish, previewSite, sending} from "./site.mjs";
 import {act} from "./acts.mjs";
 import {pathGiven, siteCheck} from "./site-check.mjs";
+import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
@@ -35,6 +36,8 @@ import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, s
  * image_generate makes a picture with the executor's shared generator (images.mjs) into the draft: every engine gets the
  * same means instead of installing drawing programs or sending prompts to public sites.
  * site_check looks for the errors of the project's site by a program and answers with words (site-check.mjs).
+ * site_compose makes pages of the samples of the service from data and writes them (site-compose.mjs); it is there only when the service
+ * has the samples.
  * site_publish proposes to send a file of the draft to the project's site (site.mjs): the bytes are kept at once, the confirmed
  * run sends exactly them.
  *
@@ -188,7 +191,7 @@ export function runTools(s) {
   // The executor's own sentences reach the engine in the words of the audience (audience.mjs); data never passes through it.
   const say = s.say ?? (text => text);
   const refuse = text => ({text: say(text), isError: true});
-  const skills = knowledge(s.knowledge).skills, withFiles = [...skills.values()].some(skill => skill.files);
+  const skills = knowledge(s.knowledge).skills, withFiles = [...skills.values()].some(skill => skill.files), kit = site ? kitSkill(skills) : null;
 
   const tools = [
     ...Object.values(run.targets).flatMap(target => restTools(s, target, {note, refuse})),
@@ -260,7 +263,7 @@ export function runTools(s) {
         if (path && pages) return refuse("Укажи одно: pages или path.");
         const done = path ? await withDraft(s, cleanPath(path), local => siteCheck(s, {local})) : null;
         if (!path) note("Проверяю страницы сайта на телефоне и компьютере");
-        const {text, refused} = done ?? await siteCheck(s, {pages});
+        const {text, refused} = done ?? await siteCheck(s, {pages, compare: kit ? (html, at) => referencesOf(s, kit, html, at) : null});
         return refused ? refuse(refused) : text;
       },
     }] : []),
@@ -381,6 +384,20 @@ export function runTools(s) {
         return say("Файл «" + name + "» приложен к ответу: сотрудник скачает его из чата.");
       },
     },
+    ...(kit ? [{
+      name: "site_compose",
+      description: "Собрать сайт или страницу программой: ты даёшь данные, строение и стили берутся из образцов навыка " + kit.code + " (сначала прочитай его). describe: [блоки] — какие у них поля. character — характер, colors — свои цвета, site — название, телефон, ссылки меню для шапки и подвала, " +
+        "pages: [{path, name, title, description, blocks: [{use, id, data}]}]; change вместо blocks — поправить блоки собранной страницы, дай только то, что меняется. publish: true — сразу записать на сайт. Исправленное руками не заменяется, пока не названо в replace.",
+      inputSchema: composeSchema,
+      async call(args) {
+        if (s.pending && args.publish) return refuse(WAITING(s.pending.tool));
+        let words = "";
+        try {
+          const {text, refused} = await siteCompose(s, kit, args, {note, ask: action => { words = propose(s, action, true, {note, refuse}); return true; }});
+          return refused ? refuse(refused) : typeof words === "string" ? withNote(words, text) : text;
+        } catch (error) { if (error?.told) return refuse(error.message); throw error; }
+      },
+    }] : []),
     ...(site ? [{
       name: "site_publish",
       description: "Отправить готовый файл из рабочей папки на сайт проекта. Только path — файл или картинка ляжет в хранилище сайта (до 20 МБ), вернётся её адрес. Картинка перед отправкой сама уменьшается до 1920 точек по большей стороне и переводится в WebP, имя файла тогда меняется; original: true — отправить ровно исходный файл, если нужен именно он. path HTML-страницы и tree_id — заменить содержимое раздела сайта; path, parent_id и name — создать новый раздел (publish: true — сразу опубликовать, иначе черновик). " + (run.auto ? "Обычная отправка выполняется сразу; новый раздел создаётся неопубликованным — опубликуй его, когда готов, через site_call." : "Отправка НЕ выполняется сразу: её подтверждает сотрудник, и уйдёт ровно то содержимое, которое было в файле сейчас."),

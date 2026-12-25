@@ -75,11 +75,14 @@ export const escape = text => text.replace(/[&<>"'`[\]{}]/g, c => "&#" + c.charC
 export const typeset = text => text.replace(/(^|[ («„])([а-яёa-z]{1,2}) (?=[^\s]{1,12}(\s|$))/giu, "$1$2" + NBSP).replace(/ ([—–])/g, NBSP + "$1").replace(/(\d) (?=(?:₽|%|м²|кг|г|л|см|мм|км|руб|тыс|млн|минут|дн|лет|года?|\d{3}(?!\d)))/gu, "$1" + NBSP);
 
 const digits = v => { const d = v.replace(/\D/g, ""); return v.trim().startsWith("+") ? "+" + d : d.length === 11 && d[0] === "8" ? "+7" + d.slice(1) : d.length === 10 ? "+7" + d : d; };
-/** Addresses a page may have: of the site itself, a phone, a letter. Anything else is told, not dropped. */
+/** Messengers and social networks of a client: a name in the network, nothing else — no parameters, no port, no other host. */
+const CHATS = /^https:\/\/(?:wa\.me\/\d{10,15}|t\.me\/(?:\+[\w-]{8,40}|[a-z]\w{3,31})|max\.ru\/[\w-]+(?:\/[\w-]+){0,2}|(?:vk\.com|vk\.me)\/[\w.]{2,40})\/?$/i;
+/** Addresses a page may have: of the site itself, a phone, a letter, a messenger. Anything else is told, not dropped. */
 export function address(value) {
   const v = String(value).trim();
   if (v.length > 300 || /[\s\u0000-\u001f"'<>\\`{}[\]]/.test(v)) return null;
   if (/^tel:\+?[\d-]{5,20}$/.test(v) || /^mailto:[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(v) || /^#[\wа-яё-]{1,60}$/iu.test(v)) return v;
+  if (/^https:/i.test(v)) return CHATS.test(v) && !v.includes("..") ? v : null;
   return /^\/(?![/~])[^?]*$/.test(v) && !/(^|\/)\.\.?(\/|$)/.test(v) && !/%(2f|5c|0)/i.test(v) && !/^\/cms\//.test(v) ? v : null;
 }
 export const picture = value => { const v = String(value).trim(); return /^\/uploads\/[\w./-]{1,200}\.(webp|jpe?g|png|gif|avif)$/i.test(v) && !v.includes("..") && !v.includes("//") ? v : null; };
@@ -88,14 +91,15 @@ export const picture = value => { const v = String(value).trim(); return /^\/upl
 function valueOf(field, raw, attribute) {
   if (typeof raw !== "string" && typeof raw !== "number") return {wrong: "нужен текст"};
   if (field.kind === "photo") { const v = picture(raw); return v ? {html: v} : {wrong: "нужна картинка сайта: сначала site_publish, затем адрес /uploads/… из ответа"}; }
-  if (field.kind === "link") { const v = address(raw); return v ? {html: escape(v)} : {wrong: "годится страница сайта (/kontakty, /#ceny), tel: или mailto:"}; }
+  if (field.kind === "link") { const v = address(raw); return v ? {html: escape(v)} : {wrong: "годится страница сайта (/kontakty, /#ceny), tel:, mailto: или мессенджер: https://wa.me/…, t.me, max.ru, vk.com, vk.me"}; }
   const text = words(raw);
   if (field.kind === "email") return /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(text) ? {html: escape(text)} : {wrong: "это не адрес почты"};
   if (field.kind === "tel") { const d = digits(text); if (!/^\+?\d{5,15}$/.test(d) || !/^[+\d\s()-]+$/.test(text)) return {wrong: "нужен номер цифрами"}; return {html: attribute ? d : escape(text.replace(/ /g, NBSP))}; }
   if (/\{\{|\}\}/.test(text)) return {wrong: "осталась метка образца"};
   const size = [...text].length;
   if (field.max && size > field.max) return {wrong: size + " знаков при пределе " + field.max + ": сократи"};
-  return {html: escape(attribute ? text : typeset(text))};
+  // The signs some heading fonts do not have: the character gives them another (.rub).
+  return {html: attribute ? escape(text) : escape(typeset(text)).replace(/[₽№]/g, "<span class=\"rub\">$&</span>")};
 }
 
 /**
@@ -214,6 +218,15 @@ export function fitHeadings(html) {
 /** The address of the character's fonts for the theme (font_css). */
 export const fontCss = character => "//fonts.googleapis.com/css2?" + character.fonts.split("|").map(f => "family=" + f).join("&") + "&display=swap";
 
+/** One block ready for a page: {html, problems}; its styles come with it, `id` — the anchor of the block. */
+export function composeBlock(sample, data, id) {
+  const made = renderSample(sample, data);
+  if (made.problems.length) return {html: "", problems: made.problems};
+  let html = fitHeadings(made.html);
+  if (id) html = html.replace(/^<([a-z]+)( [^>]*)?>/, (all, tag, rest = "") => "<" + tag + " id=\"" + id + "\"" + rest.replace(/ id="[^"]*"/, "") + ">");
+  return {html: "<style>\n" + made.css + "\n</style>\n" + html, problems: []};
+}
+
 /** Blocks of one page in their order → {html, problems}. `samples`: name → parseSample; `character` — for the width of its letters. */
 export function composePage(blocks, samples) {
   const problems = [], seen = new Set(), out = [];
@@ -224,9 +237,9 @@ export function composePage(blocks, samples) {
     if (seen.has(name)) { say("use", "этот блок уже есть на странице: возьми другой"); continue; }
     seen.add(name);
     if (name.startsWith("hero/") && i) say("use", "первый экран ставится первым и один");
-    const made = renderSample(sample, own(block, "data"));
+    const made = composeBlock(sample, own(block, "data"), own(block, "id"));
     for (const p of made.problems) say(p.field, p.what);
-    if (made.html) out.push("<style>\n" + made.css + "\n</style>\n" + fitHeadings(made.html));
+    if (made.html) out.push(made.html);
   }
   return {html: problems.length ? "" : "<div class=\"pg\">\n" + out.join("\n") + "\n</div>\n", problems};
 }

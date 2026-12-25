@@ -17,6 +17,9 @@ import {normalizeCheck, siteCheck, ownPath} from "../src/executor/site-check.mjs
 import {siteFetch} from "../src/executor/targets.mjs";
 import {createLine, memoryOf, phoneAgent} from "../src/executor/browser-guard.mjs";
 import {merge, verdict} from "../src/executor/site-rules.mjs";
+import {referencesOf} from "../src/executor/site-compose.mjs";
+import {composeBlock, parseSample} from "../src/executor/compose.mjs";
+import {createHash} from "node:crypto";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const STYLE = "body{margin:0;font:16px/1.5 sans-serif;color:#222;background:#fff}header{background:#234;padding:12px}header a{color:#fff;display:inline-block;padding:12px}main{padding:16px;max-width:640px}main a.b{display:inline-block;padding:14px 20px;background:#234;color:#fff}footer{padding:16px;background:#eee}";
@@ -29,7 +32,7 @@ const REVEAL = "<style>@keyframes r{from{opacity:0}to{opacity:1}}.r{animation:r 
 rosa.phones.set(7, {id: 7, value: "+7 495 000-00-00"});
 
 // A page made of the kit: only such pages are judged by their look.
-const KIT = '<style>.pg h1{font-size:44px}.pg h2{font-size:30px}.pg .in{min-height:560px}.pg .low{margin-top:380px}summary{list-style:none;padding:12px 0}summary::-webkit-details-marker{display:none}</style>';
+const KIT = '<style>.pg{font-family:"Prata",serif}.pg h1{font-size:44px}.pg h2{font-size:30px}.pg .in{min-height:560px}.pg .low{margin-top:380px}summary{list-style:none;padding:12px 0}summary::-webkit-details-marker{display:none}</style>';
 const KHEAD = '<header class="pg"><nav><a href="/" style="padding-left:4px">Зерно</a><a href="/about">О нас</a><a href="/menu">Меню</a></nav></header>';
 const kit = (body, header = KHEAD) => page('<div class="pg"><div class="in">' + body + '<p class="low"><a class="b" href="/about">О пекарне</a></p></div></div>', {head: KIT, header});
 const H1 = "<h1>Хлеб на закваске</h1><p>Печём каждое утро с семи часов.</p>", CARD = ["Хлеб", "Булки", "Торты"].map(t => '<div style="flex:1;border:1px solid #234;padding:12px"><h3>' + t + "</h3><p>Каждый день</p></div>").join("");
@@ -76,6 +79,7 @@ const BROKEN = {
   "menu-half": ["меню на телефоне", page(GOOD, {header: FOLD('<nav><a href="/">Главная</a></nav>')})],
   "look-kicker": ["note:вид: надпись над заголовком", kit('<p style="font-size:14px">Пекарня на углу</p>' + H1)],
   "look-marker": ["note:вид: стандартный треугольник", kit(H1 + '<details><summary style="list-style:disclosure-closed">Есть ли парковка?</summary><p>Да</p></details>')],
+  "look-font": ["note:системный шрифт", kit('<h1 style="font-family:Georgia,serif">Хлеб на закваске</h1><p>Печём каждое утро с семи часов.</p>')],
   "look-short": ["note:вид: пустой экран", page('<div class="pg" style="min-height:800px"><h1>Контакты</h1><p>Приходите за хлебом.</p></div>', {head: KIT, header: KHEAD})],
   "look-off": ["note:вид: шапка не по сетке", kit(H1, KHEAD.replace("padding-left:4px", "margin-left:60px"))],
   "look-cards": ["note:вид: одинаковые карточки", kit(H1 + '<div style="display:flex;gap:12px">' + CARD + "</div>")],
@@ -186,6 +190,17 @@ try {
     const MOVE = extra => "<style>@media(prefers-reduced-motion:no-preference){.pg h1{animation:up 1s both" + extra + "}@keyframes up{from{transform:translateY(40px)}}}</style>";
     const [still, scrolled, moving, below] = [await front(kit(H1)), await front(kit(MOVE(";animation-timeline:view()") + H1)), await front(kit(MOVE("") + H1)), await front(kit(MOVE("").replace(".pg h1{", ".pg .deep{") + H1 + '<p class="deep" style="margin-top:1500px">Внизу</p>'))];
     ok([still, scrolled, below].every(r => r.join() === "вид: первый экран стоит на месте") && !moving.length, "the front page of the kit must show its motion by itself at the first sight: " + JSON.stringify([still, scrolled, moving, below]));
+    // --- a block of the kit changed by hand beside its sample ---
+    const SAMPLE = '<!-- Поле -->\n<style>\n.big{background:#a33;color:#fff;padding:40px;animation:in 1s both}@keyframes in{from{transform:translateY(20px)}}.big h1{font-size:80px;font-family:"Prata",serif}.big img{width:100%;height:300px}\n</style>\n<section class="big"><h1>{{title!40: обещание}}</h1><img src="{{photo.src!@photo: фото}}" alt="{{photo.alt!40: что}}"></section>\n';
+    const given = {title: "Хлеб на закваске", photo: {src: "/uploads/bread.png", alt: "Буханка"}}, blockHtml = composeBlock(parseSample(SAMPLE), given).html, sign = createHash("sha256").update(blockHtml).digest("hex").slice(0, 16);
+    const shown = body => page('<div class="pg"><!-- sx:hero/pole ' + sign + " " + JSON.stringify({data: given}) + " -->\n" + body + '\n<!-- /sx:hero/pole --><p style="font-family:Prata">Печём каждое утро с семи часов.</p></div>', {header: KHEAD, head: "<style>main{max-width:none;padding:0}</style>"});
+    const kitCode = {code: "site_build", files: ["base.css", "hero/pole.html"]};
+    const beside = async (body, more = {}) => { const s = bare({}, "mak"), was = mak.page; s.run.bridge = async (op, {file}) => ({text: file === "hero/pole.html" ? SAMPLE : null}); Object.assign(s, more); mak.page = path => path === "/" ? shown(body) : was(path); try { return JSON.parse((await siteCheck(s, {pages: ["/"], compare: (html, path) => referencesOf(s, kitCode, html, path)})).text); } finally { mak.page = was; } };
+    const losses = r => r.remarks.filter(e => e.rule === "вид: потеряно от образца").map(e => e.what).join();
+    const pale = await beside(blockHtml.replace("background:#a33;color:#fff", "background:#fff;color:#222"));
+    const [same, smooth, small, gone] = [await beside(blockHtml), await beside(blockHtml.replace("background:#a33;color:#fff", "color:#222").replace("animation:in 1s both", "")), await beside(blockHtml.replace("font-size:80px", "font-size:40px").replace('"Prata"', "Georgia").replace("width:100%;height:300px", "width:300px")), await beside(blockHtml, {composed: new Map([["/", ["hero/pole", "prices/menu"]]])})];
+    ok(!losses(same) && /цвет поля был rgb\(170, 51, 51\), стал rgb\(255, 255, 255\)/.test(losses(pale)) && /^hero\/pole: цветное поле было \d+ % блока, стало 0 %; пропало движение$/.test(losses(smooth)), "a block as it was is not blamed; the field and the motion that are gone are named: " + losses(smooth));
+    ok(/фото было \d+ % ширины экрана, стало \d+ %; заголовок был 80 px, стал 40; шрифт заголовка был Prata, стал Georgia/.test(losses(small)) && small.errors.some(e => e.rule === "системный шрифт" && /Georgia/.test(e.what)) && /prices\/menu: блока/.test(losses(gone)), "a smaller picture and heading, another font, a block that is gone; the system font on such a page is an error: " + losses(small));
     const before = rosa.requests.length, some = await checked(["/b-link", "/moved", "/logo.png", "/zzz"], {}), asked = rosa.requests.slice(before);
     ok(some.notChecked.length === 2 && some.notChecked.some(t => /\/moved — страница ведёт на другой адрес/.test(t)) && some.errors.some(e => /ошибка 404/.test(e.what) && e.where.includes("/zzz")), "a redirect and a file are «not checked», a page asked for that is not there is an error");
     ok(asked.every(q => q.path.startsWith("/tools/") || (q.method === "GET" && !q.headers.authorization)) && asked.some(q => q.headers["user-agent"] === phoneAgent("")), "only GET, no key to the pages, a phone is a phone for the site");

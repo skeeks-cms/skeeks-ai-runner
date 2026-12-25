@@ -196,6 +196,7 @@ export function instructionsText(ctx, s, options) {
 export async function folderLoop(s, message, {messageId, outcome = null, resumed = null, interrupted = false}) {
   const run = s.run, engine = s.engine, sandbox = s.options.sandbox, ws = s.workspace;
   s.messageId = messageId;
+  s.asked = message;
   s.idleSeconds = engine.idleSeconds;
   run.event("Обдумываю поручение", "thinking");
   const home = join(ws.engineDir, engine.home);
@@ -225,9 +226,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   // Told with the answer only while the service still takes it (agent.mjs): the chat may have left the project meanwhile.
   resumeCheck(s, resumed?.site);
   if (resumed?.memory && typeof resumed.memory === "object") s.memoryProposal = resumed.memory;
+  if (Array.isArray(resumed?.unsaid)) s.unsaidFacts = resumed.unsaid.filter(t => typeof t === "string").slice(0, 40);
   let turns = 0;
   s.checkpoint = () => ({version: 2, mode: "folder", session, turns, usage: s.usage, pending: s.pending ?? null,
-    attachments: s.attachments?.length ? s.attachments : undefined, transfer: s.transferProposal ?? undefined, memory: s.memoryProposal ?? undefined, site: checkState(s)});
+    attachments: s.attachments?.length ? s.attachments : undefined, transfer: s.transferProposal ?? undefined, memory: s.memoryProposal ?? undefined, site: checkState(s), unsaid: s.unsaidFacts?.length ? s.unsaidFacts : undefined});
   s.stepsDone = 0;
 
   const site = knowledge(s.knowledge);
@@ -513,6 +515,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     // Messages the employee sent during the work reach the engine as the next turn of the same session.
     const notes = turns < 6 && !s.pending ? run.takeNotes() : [];
     if (notes.length) {
+      (s.heard ??= []).push(...notes);
       run.event("Учитываю сообщения, присланные во время работы", "thinking");
       answer = await again(say("Сотрудник добавил во время твоей работы:") + "\n" + notes.map(note => "- " + note).join("\n") + "\n" + say("Учти это и дополни результат. Ответь итогом по всему поручению."), notes.join("\n"));
       turns++;
@@ -535,5 +538,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
       answer = former;
     }
   }
-  return checked ? answer.slice(0, 5000) + "\n\n" + run.hide(checked.line).slice(0, 990) : answer.slice(0, 6000);
+  // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
+  const lines = [checked?.line, s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  return lines.length ? [answer.slice(0, 6000 - 1000 * lines.length), ...lines].join("\n\n") : answer.slice(0, 6000);
 }
