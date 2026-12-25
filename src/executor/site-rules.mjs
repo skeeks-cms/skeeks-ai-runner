@@ -67,11 +67,13 @@ export function judge(facts, {page, view, site = {}, file = false}) {
   for (const error of facts.scripts ?? []) add(error.own ? "error" : "note", "скрипт", error.text, "ошибка скрипта: " + error.text, error.own ? "исправь или убери этот скрипт" : "это общий код сайта, тебе его не исправить: скажи человеку", !error.own);
 
   const all = [facts.text, facts.title, facts.description, ...facts.images.map(i => i.altText), ...facts.links.filter(l => /^(tel|mailto):/.test(l.raw)).map(l => l.raw.replace(/^\w+:/, ""))].join("\n");
+  // A word of the person himself is never a factory one: his mail may be at example.org, his phone may have three zeros.
+  const said = String(site.said ?? "").toLowerCase(), saidDigits = digits(said), his = text => said.includes(text.toLowerCase()) || (digits(text).length >= 10 && saidDigits.includes(digits(text).slice(-10)));
   for (const [pattern, kind] of STUBS) {
-    const found = pattern.exec(all);
+    const found = [...all.matchAll(new RegExp(pattern.source, pattern.flags.replace("g", "") + "g"))].find(m => !his(m[0]));
     if (found) add("error", "временный текст", found[0].toLowerCase(), "на странице остался временный текст " + quote(found[0]) + " (" + kind + ")", kind === "заводское название сайта" ? "название сайта меняет человек в карточке сайта; из своих текстов убери" : "впиши настоящее или убери; настоящего не знаешь — спроси человека", kind === "заводское название сайта");
   }
-  if (FACTORY_HOURS.test(facts.text)) add("note", "часы работы", "factory", "показаны заводские часы работы: пн–пт 9–18, сб 9–16", "уточни часы у человека; если они другие, сделай «Контакты» своей страницей");
+  if (FACTORY_HOURS.test(facts.text) && !site.brief) add("note", "часы работы", "factory", "показаны заводские часы работы: пн–пт 9–18, сб 9–16", "уточни часы у человека; если они другие, сделай «Контакты» своей страницей");
   if (facts.logo) add("error", "заводской логотип", "logo", "показан заводской логотип", "поставь логотип или название человека: своя шапка либо ключ темы logo", true);
   if (site.shop === false && facts.shop.length) add("error", "магазин не нужен", "shop", "видны ссылки магазина, хотя каталога на сайте нет: " + facts.shop.slice(0, 4).map(quote).join(", "), "скрой их общими стилями или сделай свою шапку (header = custom)", true);
   if (facts.menu && !facts.menu.ok) add("error", "меню на телефоне", "menu", facts.menu.by ? "меню на телефоне не открывается: нажата " + facts.menu.by + ", видно ссылок " + facts.menu.seen + " из " + facts.menu.offered : "на телефоне нет меню: из " + facts.menu.offered + " ссылок шапки видно " + facts.menu.seen, "сделай видимые ссылки или кнопку, которая открывает меню", true);
@@ -115,7 +117,7 @@ export function judge(facts, {page, view, site = {}, file = false}) {
   const noAlt = facts.images.filter(i => !i.alt && !away(i.zone));
   if (noAlt.length) add("note", "нет подписи картинки", "alt", "у картинок нет alt: " + noAlt.length, "опиши, что на картинке; украшению поставь пустой alt");
   if (facts.foreignFonts) add("note", "чужой шрифт", "fonts", "шрифт пока загружается с чужого адреса", "обычно сайт сам кладёт копию к себе за несколько минут; на снимках до этого запасной шрифт", true);
-  if (site.phones?.length) for (const link of facts.links.filter(l => /^tel:/.test(l.raw))) if (!site.phones.includes(digits(link.raw))) add("note", "телефон", digits(link.raw), "телефон " + link.raw.slice(4) + " не совпадает с контактами сайта", "сверь номер у человека", away(link.zone));
+  if (site.phones?.length) for (const link of facts.links.filter(l => /^tel:/.test(l.raw))) if (!site.phones.includes(digits(link.raw)) && !his(link.raw)) add("note", "телефон", digits(link.raw), "телефон " + link.raw.slice(4) + " не совпадает с контактами сайта", "сверь номер у человека", away(link.zone));
   return out;
 }
 
@@ -193,13 +195,15 @@ export function judgeBrief(want, facts, seen, {page, view}) {
     if (seen.textFont && seen.textFont !== text) add("error", "шрифты", "text", "текст набран шрифтом " + seen.textFont + ", а не " + text, "font-family текста: \"" + text + "\"");
   }
   if (!main) return out;
-  if (want.motion && !seen.moves) add("error", "движение", "still", "на первом экране ничего не движется при открытии", "сделай приём из брифа: " + want.motion);
+  if (want.motion && !seen.moves) add("error", "движение", "still", seen.trifle ? "движется только кнопка или мелочь, а первый экран стоит" : "на первом экране ничего не движется при открытии", "привяжи приём к самому первому экрану — фону, заголовку, фото или рисунку, а не к кнопке: " + want.motion);
+  const way = wayOf(want, facts, seen);
+  if (way) add("error", "главное действие", "act", way, "поставь на главной кнопку «" + (want.action ?? "связаться") + "» со связью из брифа; проверка ругала контакт — исправь его, а не убирай");
   if (want.hero && seen.shape !== want.hero.shape) add(seen.shape ? "error" : "note", "первый экран", "shape", "строение первого экрана: " + (SHAPE[seen.shape] ?? "не определить") + ", а нужно — " + SHAPE[want.hero.shape], want.hero.say);
   if (want.name && seen.heading) {
     const h = plainText(seen.heading), name = plainText(want.name);
     if (name && (h === name || (" " + h + " ").includes(" " + name + " ") && h.replace(name, "").split(" ").filter(Boolean).length <= 2)) add("error", "заголовок", "name", "заголовок " + quote(seen.heading) + " — только название", "поставь мысль из pages.heading, название уже есть в шапке");
   }
-  if (want.own && !seen.own) add("note", "свой приём", "own", "на главной нет блока с классом own — своего приёма из брифа", "сделай его: " + String(want.own).slice(0, 160));
+  if (want.own && !seen.own) add("error", "свой приём", "own", "на главной нет блока с классом own — своего приёма из брифа", "сделай его: " + String(want.own).slice(0, 160));
   return out;
 }
 
@@ -210,11 +214,26 @@ export function judgeBrief(want, facts, seen, {page, view}) {
 export const foreignOn = (want, facts, seen, at) => judgeBrief(want, facts, seen, at).some(f => ["бриф: телефон", "бриф: часы"].includes(f.rule));
 export const leavingLine = names => names.length ? "Снимите " + (names.length === 1 ? "раздел " : "разделы ") + names.slice(0, 5).map(quote).join(", ") + ": на " + (names.length === 1 ? "нём" : "них") + " чужие сведения." : null;
 
+const CHAT = /^(?:https?:\/\/)?(?:t\.me|telegram\.me|wa\.me|api\.whatsapp\.com|vk\.(?:me|com)|max\.ru|viber|tg:|whatsapp:)/i;
+/** Why a visitor of the main page cannot do what the site is for; null — he can, or there is nothing in the brief to do it by. */
+function wayOf(want, facts, seen) {
+  const links = facts.links.map(l => l.raw), tel = links.some(l => /^tel:/i.test(l)), mail = links.some(l => /^mailto:/i.test(l)), chat = links.some(l => CHAT.test(l));
+  if (!want.phone && !want.email && !want.messenger) return null;
+  if (want.act === "call" && want.phone) return tel ? null : "на главной нельзя позвонить: нет ссылки с телефоном";
+  if (["look", "come"].includes(want.act)) return null;
+  return tel || mail || chat || seen.callback ? null : "на главной нет главного действия — «" + (want.action ?? "связаться") + "»: ни одна ссылка не ведёт к человеку";
+}
+
 /** What must be found somewhere on the site: the way to reach the person. `texts` — of all pages looked at. */
 export function judgeBriefSite(want, texts) {
   const all = texts.join("\n"), out = [], add = (rule, what) => out.push({id: idOf("бриф", "нет", rule), level: "error", rule: "бриф: " + rule, page: "", view: null, common: true, brief: true, what, fix: "добавь из брифа там, где посетитель это ищет"});
   if (!texts.length) return out;
   if (want.phone && !phonesOf(all).some(p => p.key === digits(want.phone).slice(-10)) && !digits(all).includes(digits(want.phone).slice(-10))) add("телефон", "на сайте нет телефона " + want.phone);
+  if (want.email && !all.toLowerCase().includes(want.email.toLowerCase())) add("почта", "на сайте нет почты " + want.email);
+  if (want.messenger) {
+    const name = want.messenger.trim().replace(/[/?].*$/s, m => /^\/\/?$/.test(m) ? "" : m).replace(/^.*[/@\s]/, "").toLowerCase(), figures = digits(want.messenger).slice(-10);
+    if (!(name && all.toLowerCase().includes(name)) && !(figures.length === 10 && digits(all).includes(figures))) add("мессенджер", "на сайте нет мессенджера " + want.messenger);
+  }
   if (want.address) { const said = plainText(all), figures = want.address.match(/\d+/g) ?? [], stems = plainText(want.address).split(" ").filter(w => w.length >= 5).map(w => w.slice(0, 5)); if (!figures.every(n => new RegExp("(^| )" + n + "( |$)").test(said)) || (stems.length && !stems.some(w => said.includes(w)))) add("адрес", "на сайте нет адреса: " + want.address); }
   const need = spans(want.hours ?? "").map(s => s.key), have = new Set(spans(all).map(s => s.key));
   if (need.some(k => !have.has(k))) add("часы", "на сайте нет часов: " + want.hours);

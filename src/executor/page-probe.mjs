@@ -288,11 +288,18 @@ export function brief({families}) {
   const moving = [];
   const walk = rules => { for (const rule of rules) { const s = rule.style, name = s?.animationName || s?.animation; if (rule.selectorText && name && !/^(none|)$/.test(name)) moving.push(rule); if (rule.cssRules) try { walk(rule.cssRules); } catch {} } };
   for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch {}
-  out.moves = moving.some(rule => {
+  // The first screen itself moves — its ground, the heading, a picture —, not a button of it: a button may go, and a visitor does not see it as motion.
+  const inFirst = moving.flatMap(rule => {
     const lines = (rule.style.animationTimeline || "auto").split(",").map(t => t.trim());
-    if (lines.every(t => t !== "auto")) return false;
-    try { return [...document.querySelectorAll(rule.selectorText.replace(/::(before|after)/g, ""))].some(el => page(el) && el.getBoundingClientRect().top < H); } catch { return false; }
+    if (lines.every(t => t !== "auto")) return [];
+    try { return [...document.querySelectorAll(rule.selectorText.replace(/::(before|after)/g, ""))].filter(el => page(el) && el.getBoundingClientRect().top < H && el.getBoundingClientRect().bottom > 0); } catch { return []; }
   });
+  const share = el => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(W, r.right) - Math.max(0, r.left)) * Math.max(0, Math.min(H, r.bottom) - Math.max(0, r.top)) / W / H; };
+  const top = [...document.querySelectorAll("h1")].find(shown), drawn = el => el.ownerSVGElement ?? (el.localName === "svg" ? el : null);
+  const large = el => !el.closest("a,button,summary") && (!!top && (top.contains(el) || el.contains(top)) || share(drawn(el) ?? el) >= 0.04);
+  out.moves = inFirst.some(large);
+  out.trifle = !out.moves && inFirst.length > 0;
+  out.callback = [...document.querySelectorAll('[data-target="#sx-callback"],[href="#sx-callback"],form[data-form_code]')].some(el => shown(el) && zoneOf(el) !== "window");
   // Made by the brief; a page of the template keeps the letters of its theme.
   out.made = [...document.querySelectorAll(".pg")].some(page);
   out.own = [...document.querySelectorAll(".own")].some(el => shown(el) && page(el));

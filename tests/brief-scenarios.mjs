@@ -9,15 +9,15 @@
  */
 import {createRequire} from "node:module";
 import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, prompt, call, write, over, flag} from "./approval-bench.mjs";
-import {expected, heardAs, privateOf} from "../src/executor/brief.mjs";
-import {judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
+import {commonIdea, expected, heardAs, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
+import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
 const LOOK = {hero: {code: "band", shape: "below", say: "заголовок во всю ширину, под ним полоса фото"}, fonts: {heading: "Prata", text: "Manrope", css: "//fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;700&display=swap"},
   palette: {say: "ягода", dark: false}, order: "поля", footer: "строка", motion: "шторка"};
 const field = (value, from = "said") => ({value, from});
-const FIELDS = {"about.what": field("пекарня"), "about.name": field("Зерно"), "contact.phone": field("+7 495 111-22-33"), "contact.address": field("Садовый переулок, 4"), "contact.hours": field("7:00–21:00"), "pages.own": field("шкала часов", "chosen"), "pages.heading": field("Печём ночью", "chosen")};
+const FIELDS = {"about.what": field("пекарня"), "about.name": field("Зерно"), "contact.phone": field("+7 495 111-22-33"), "contact.address": field("Садовый переулок, 4"), "contact.hours": field("7:00–21:00"), "pages.own": field("окно пекарни, в котором к утру разгорается печь", "chosen"), "pages.heading": field("Печём ночью", "chosen")};
 const brief = more => ({kind: "venue", words: "", fields: FIELDS, missing: [], absent: [], mayAsk: [], doNotAsk: [], ready: true, off: [], state: "talk", action: "прийти", blocks: "", tone: "", personal: false, look: null, build: null, kinds: ["venue", "resume", "other"], fieldsAll: [...Object.keys(FIELDS), "contact.email", "content.goods", "look.tone"], ...more});
 
 try {
@@ -35,14 +35,21 @@ try {
     const hit = page => secret.filter(x => x.find.test(page)).map(x => x.what).join();
     ok(secret.length === 3 && hit("родилась 12 мая 1990 года") === "дата рождения" && hit("12.5.1990") === "дата рождения" && hit("паспорт 45 09 123456") === "номер документа" && hit("Опыт с 12.2015 по 05.1990, проект 1990 года") === "", "a date of birth and numbers of documents of a file are known in any writing, other dates are left alone");
     ok(privateOf([CV], ["можно указать, что я родилась 12 мая 1990"]).length === 2 && !privateOf(["Свадьба 12.05.2027, дом 4"], [""]).length, "what she has said herself is not a secret");
+    const nothing = () => false, look = (text, has = nothing) => wishes([text], has).join("|");
+    ok(look("Сайт свадьбы 12 июня. Хочется тепло и без пафоса") === "Хочется тепло и без пафоса" && look("Пусть буквы будут строгие") === "Пусть буквы будут строгие" && look("Сайт светлый, лучше зелёный") !== "" && look("Делаем тёплые полы, телефон 123") === "" && look("Печём простой хлеб") === "", "wishes about the look are told from words about the trade");
+    ok(look("Хочется тепло и без пафоса", f => f === "look.mood") === "" && look("Хочется тепло и светлые цвета", f => f === "look.mood") !== "", "what the brief has already is not asked for again, the rest is");
+    const RES = ["хронолог", "лента", "опыт"], EV = ["расписан", "программ"], her = ["архитектор, библиотека, дом у озера, макеты из дерева"], them = ["свадьба, усадьба «Липки», сбор гостей, танцы на лужайке"];
+    ok(/есть у каждого/.test(commonIdea("хронология опыта по годам", RES, her)) && /есть у каждого/.test(commonIdea("Расписание по часам", EV, them)) && /нет ничего из слов/.test(commonIdea("красивый эффект волны", EV, them)), "what every neighbour has, and what is about nobody, is not an idea of one's own");
+    ok(commonIdea("разрез дома: проекты стоят на своих этажах", RES, her) === null && commonIdea("липовая аллея, по которой гость идёт к танцам", EV, them) === null, "an idea made of the person's words is");
+    ok(withoutFiles("Собрал страницу (`resume.html`, invitation.css). Главная — resume.html.\n- `site/invitation.css`\nАдрес: https://proba.ru/index.html, прайс.xlsx") === "Собрал страницу. Главная — страница.\nАдрес: https://proba.ru/index.html, прайс.xlsx", "names of the engine's files go from the answer, addresses and documents stay");
     ok(heardAs("about.what", "пекарня", [""]) === null && heardAs("goal.words", "x", [""]) === null, "the engine's own words about it are not looked for");
   }
 
   if (want("page")) {
     // --- rules without a browser ---
     const base = {kind: "venue", fonts: LOOK.fonts, motion: LOOK.motion, hero: LOOK.hero, own: "шкала", name: "Зерно", phone: "+7 495 111-22-33", address: "Садовый переулок, 4", hours: "7:00–21:00", date: null, facts: JSON.stringify(Object.values(FIELDS).map(f => f.value))};
-    const good = {heading: "Печём ночью, открываемся в семь", headFont: "Prata", textFont: "Manrope", unlinked: [], running: [], moves: true, own: true, empty: [], shape: "below", made: true};
-    const facts = (text, tel = []) => ({text, links: tel.map(raw => ({raw: "tel:" + raw}))});
+    const good = {heading: "Печём ночью, открываемся в семь", headFont: "Prata", textFont: "Manrope", unlinked: [], running: [], moves: true, own: true, callback: false, trifle: false, empty: [], shape: "below", made: true};
+    const facts = (text, tel = ["+74951112233"], more = []) => ({text, links: [...tel.map(raw => ({raw: "tel:" + raw})), ...more.map(raw => ({raw}))]});
     const rules = (seen, f = facts("Звоните 8 (495) 111-22-33, открыты с 7 до 21"), w = base, at = {page: "/", view: "desktop"}) => judgeBrief(w, f, {...good, ...seen}, at).map(x => (x.level === "note" ? "note:" : "") + x.rule.replace("бриф: ", "")).join();
     ok(rules({}) === "", "a page as the brief says has no findings: the same phone and hours in other letters");
     ok(rules({headFont: "Georgia"}) === "шрифты" && rules({textFont: "Open Sans"}) === "шрифты" && rules({unlinked: ["Prata"]}) === "шрифты", "a system font, another font of the text, a font that is not linked");
@@ -50,18 +57,28 @@ try {
     ok(rules({moves: false}) === "движение" && rules({running: ["строка"]}) === "движение", "no motion, or motion that does not stop for those who switched it off");
     ok(rules({shape: "right"}) === "первый экран" && rules({shape: null}) === "note:первый экран", "another first screen is an error, one that cannot be told — a remark");
     ok(rules({heading: "Зерно"}) === "заголовок" && rules({heading: "Пекарня «Зерно»"}) === "заголовок" && rules({heading: "Зерно печёт хлеб, пока город спит"}) === "", "a name for a heading is an error, a thought with the name in it is not");
-    ok(rules({own: false}) === "note:свой приём", "no own idea on the page — a remark");
+    ok(rules({own: false}) === "свой приём", "no own idea on the page — an error: without it the site is anybody's");
     ok(rules({}, facts("Тел. +7 999 000-11-22")) === "телефон" && rules({}, facts("", ["+79990001122"])) === "телефон" && rules({}, facts("с 9:00 до 18:00")) === "часы" && rules({}, facts("Пн, Вт, Ср, Чт, Пт 09:00 - 18:00\nСб 09:00 - 16:00"), base, {page: "/contacts", view: "phone"}).startsWith("часы"), "somebody else's phone and hours on any page");
     ok(rules({empty: ["Телефон", "Email"]}, undefined, base, {page: "/contacts", view: "phone"}) === "пустое место", "a label without a value");
     ok(rules({}, facts("Хлеб 240 ₽, 7-9 штук, дом 7-21, 2018–2024 годы, артикул 12-44")) === "", "figures that are not hours are left alone");
     const resume = {...base, kind: "resume", name: null, phone: null, address: null, hours: null, facts: "[\"Марина\"]"};
-    ok(rules({heading: "Марина"}, facts("Пишите @marina"), resume) === "" && !judgeBriefSite(resume, ["Пишите @marina"]).length, "a resume: the name may be the heading, no address, hours or phone is no error");
-    ok(rules({}, facts("Родилась 12 мая 1990"), {...resume, secrets: privateOf(["Дата рождения 12.05.1990"], [])}) === "личное из файла", "a date of birth from a file on the page is an error");
+    ok(rules({heading: "Марина"}, facts("Пишите @marina", []), resume) === "" && !judgeBriefSite(resume, ["Пишите @marina"]).length, "a resume: the name may be the heading, no address, hours or phone is no error");
+    ok(rules({}, facts("Родилась 12 мая 1990", []), {...resume, secrets: privateOf(["Дата рождения 12.05.1990"], [])}) === "личное из файла", "a date of birth from a file on the page is an error");
+    // The resume of the first real trial: the check called her own mail an example, the engine took the mail and the button away, and nobody noticed.
+    const her = {...resume, act: "write", action: "написать", email: "marina@example.org", messenger: "https://t.me/marina_arch", facts: "[\"marina@example.org\"]"}, bare = facts("Марина Лаврова", []);
+    ok(rules({}, bare, her) === "главное действие" && rules({}, facts("", [], ["mailto:marina@example.org"]), her) === "" && rules({}, facts("", [], ["https://t.me/marina_arch"]), her) === "" && rules({callback: true}, bare, her) === "", "nothing on the main page leads to her — an error; mail, a messenger or the site's own form will do");
+    ok(rules({}, facts("8 495 111-22-33", [], ["mailto:a@b.ru"]), {...base, act: "call", action: "позвонить"}) === "главное действие" && rules({}, bare, {...resume, act: "write"}) === "", "a call needs a phone to press; with no contact in the brief there is nothing to ask for");
+    const miss = texts => judgeBriefSite(her, texts).map(f => f.rule.replace("бриф: ", "")).join();
+    ok(miss(["Марина"]) === "почта,мессенджер" && miss(["mailto:Marina@example.org", "https://t.me/marina_arch?text=x"]) === "" && miss(["marina@example.org, телеграм @marina_arch"]) === "", "every contact of the brief must be found on the site");
+    const own = (text, said) => judge({text, title: "Марина", description: "x", h1: ["Марина"], images: [], links: [{raw: "mailto:marina@example.org", href: "mailto:marina@example.org", text: "", zone: "page", shown: true}], forms: [], texts: [], unseen: [], small: [], long: [], shop: []}, {page: "/", view: "phone", site: {said}}).map(f => f.what).join();
+    ok(/example\.org/.test(own("Пишите", "")) && own("Пишите marina@example.org, +7 999 123-45-67", "marina@example.org\n8 (999) 123-45-67") === "" && /lorem/i.test(own("marina@example.org Lorem ipsum", "marina@example.org")), "her own mail and phone are never an example, a real stub beside them still is");
+    ok(rules({moves: false, trifle: true}) === "движение", "only a button moves — the first screen stands still");
     ok(rules({}, facts("+7 495 111-22-33"), resume) === "телефон", "but a phone nobody has let out is");
     const lacks = texts => judgeBriefSite(base, texts).map(f => f.rule.replace("бриф: ", "")).join();
     ok(lacks(["Садовый пер., дом 4, 8 495 111 22 33", "с 7 до 21"]) === "" && lacks(["Хлеб"]) === "телефон,адрес,часы" && lacks([]) === "", "the site as a whole: what the brief has must be found somewhere");
     const off = expected({brief: brief({state: "made", look: LOOK, off: ["fonts", "motion", "hero", "heading", "own"], fields: {...FIELDS, "look.font": field("Arial")}})});
     ok(off.fonts === null && off.motion === null && off.hero === null && off.name === null && off.own === null && off.phone, "rules the person has put aside are not asked for again");
+    ok(expected({brief: brief({state: "made", look: LOOK, act: "come", fields: {...FIELDS, "contact.email": field("a@b.ru")}})}).email === "a@b.ru", "mail and messengers of the brief are compared too");
     ok(expected({brief: brief({fields: {...FIELDS, "look.font": field("Arial")}, state: "made", look: LOOK})}).fonts === null && expected({brief: brief({})}) === null, "his own font is above the choice; no look — nothing to compare with");
 
     // --- the first screens in a browser ---
@@ -88,6 +105,9 @@ try {
     ok(!wrong.length, Object.keys(SCREENS).length + " first screens are told apart: " + (wrong.join("; ") || "all right"));
     let seen = await measure(H + '<p style="font-family:Manrope">Хлеб</p><p>Булки</p><div class="own">шкала</div>', "@keyframes a{from{opacity:0}}@media(prefers-reduced-motion:no-preference){h1{animation:a 1s}}");
     ok(seen.headFont === "Prata" && seen.textFont === "Manrope" && seen.unlinked.join() === "Prata,Manrope" && seen.moves && !seen.running.length && seen.own, "fonts, motion for those who want it, the own idea; a font only named and not linked is told");
+    const still = "@keyframes a{from{opacity:0}}@media(prefers-reduced-motion:no-preference){", go = '<a class="go" href="#" style="display:inline-block;padding:14px">Написать</a>';
+    const what = async (css, more = "") => { const x = await measure(H + go + more, still + css + "{animation:a 1s}}"); return x.moves ? "moves" : x.trifle ? "trifle" : "still"; };
+    ok(await what(".go") === "trifle" && await what("h1") === "moves" && await what("main") === "moves" && await what(".none") === "still" && await what("path", '<svg width="700" height="400"><path d="M0 0L700 400" stroke="#000"/></svg>') === "moves" && await what("i", "<i style=\"display:block;width:20px;height:20px\"></i>") === "trifle", "motion of a button or a dot is not motion of the first screen; of the heading, the ground and a drawing it is");
     seen = await measure(H + "<p>Хлеб</p>", "@keyframes a{to{opacity:.5}}h1{animation:a 9s infinite}");
     ok(seen.running.length === 1 && !seen.own, "motion that goes on for a person who has switched it off");
     seen = await measure('<div style="display:flex"><div style="flex:1"><h3>Телефон</h3></div><div style="flex:1"><h3>Email</h3></div><div style="flex:1"><h3>Время работы</h3><p>09:00 - 18:00</p></div></div>');
@@ -129,6 +149,12 @@ try {
     ok(sent.length === 3 && sent.map(x => x.field).join() === "contact.phone,contact.hours,look.tone" && sent[1].note.startsWith("понято со слов") && !JSON.stringify(sent).includes("quote"), "what the person has not said is not sent; his own passage lets it in with a note; a sample needs no words");
     ok(/contact\.email: такой почты в словах человека/.test(r.finish.text) && /site_brief/.test(r.finish.text) && /site_sections_off/.test(r.finish.text), "the engine is told why, and has both tools");
     ok(r.bodies[0].includes('"brief":1'), "the executor says that it knows of the brief");
+    // The wishes of the person come before the choice of the look, an idea everybody has is sent back; twice at most.
+    const wed = {...brief({kind: "event", common: ["расписан"], fields: {...FIELDS, "pages.own": undefined}})};
+    r = await go("Свадьба_усадьба_Липки. Хочется тепло и без пафоса. " + say("site_brief", {build: true, set: [{field: "pages.own", value: "расписание по часам", from: "chosen"}]}) + " " + say("site_brief", {build: true, set: [{field: "look.mood", value: ["warm"], from: "said"}, {field: "pages.own", value: "расписание по часам", from: "chosen"}]}) + " " + say("site_brief", {build: true, set: [{field: "look.mood", value: ["warm"], from: "said"}, {field: "pages.own", value: "липовая аллея усадьбы вместо меню", from: "chosen"}]}), {brief: wed, onBrief});
+    ok(r.briefs.filter(b => b.build).length === 1 && r.briefs[0].set[0].field === "look.mood" && /человек говорил о нём: «Хочется тепло и без пафоса»/.test(r.finish.text) && /есть у каждого сайта такого вида/.test(r.finish.text), "his wish and an idea of everybody are told before the look is chosen");
+    r = await go("Хочется тепло и без пафоса. " + [1, 2, 3, 4].map(() => say("site_brief", {build: true, set: [{field: "pages.own", value: "расписание по часам", from: "chosen"}]})).join(" "), {brief: wed, onBrief});
+    ok(r.briefs.filter(b => b.build).length === 1, "an engine that does not listen is not sent back for ever");
     r = await go("Вот фото " + say("site_brief", {set: [{field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.address", value: "Липовая, 9", from: "said", file: "vizitka.jpg"}, {field: "contact.phone", value: "+7 495 777-88-99", from: "said", file: "net.jpg"}]}), {brief: brief({}), onBrief, files: ["hleb.jpg", "vizitka.jpg"].map((name, i) => ({id: 5 + i, name, base64: PNG.toString("base64")}))});
     ok(r.briefs[0].set.map(x => x.field + "|" + x.note).join() === "contact.address|прочитано с картинки «vizitka.jpg»", "photos in the chat vouch for nothing: only a named picture does, with a note: " + JSON.stringify(r.briefs[0].set));
     // What only the file of the person says of him.

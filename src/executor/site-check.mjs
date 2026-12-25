@@ -5,7 +5,7 @@ import {siteFetch} from "./targets.mjs";
 import {VIEWS, browserLine, contextOf, launchGuarded, phoneAgent} from "./browser-guard.mjs";
 import * as probe from "./page-probe.mjs";
 import {foreignOn, judge, judgeBrief, judgeBriefSite, judgeSite, leavingLine, merge, pageError, report, verdict} from "./site-rules.mjs";
-import {expected, refreshBrief} from "./brief.mjs";
+import {expected, refreshBrief, saidText} from "./brief.mjs";
 
 /**
  * The check of the project's site by a program (README, «Проверка сайта»; owner's decision 24.12.2026): its pages are opened as a
@@ -255,7 +255,7 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   if (compare) for (const job of jobs) if (job.view === "desktop" && job.html) Object.assign(job, await compare(job.html, job.path).catch(error => { if (error instanceof Stop) throw error; return {}; }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
-  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, foreign: new Set()};
+  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, foreign: new Set(), said: saidText(s)};
   const seen = await look(s, jobs, {site, signal, until});
   for (const [path, why] of seen.missed) if (!leaving.has(path)) missed.set(path, why);
   s.run.log.info("site.check", {run: s.run.id, pages: pages.length, missed: missed.size || undefined, seconds: Math.round((Date.now() - started) / 100) / 10, memoryMb: seen.peak || undefined});
@@ -290,7 +290,7 @@ export async function siteCheck(s, {pages, local, compare = null}) {
   const signal = s.run.stepAbort?.signal, left = check.perRun - s.siteChecks, rev = s.siteRev ?? 0;
   const done = await inLine(s, async () => {
     if (!local) return run(s, pages?.length ? pages : [...(s.siteChanged?.keys() ?? [])], {signal, must: pages ?? [], menuWanted: !pages?.length, compare});
-    const seen = await look(s, ["phone", "desktop"].map(view => ({path: local.name, view, html: local.html})), {site: {menu: false}, signal, until: Date.now() + check.timeoutSeconds * 1000, local});
+    const seen = await look(s, ["phone", "desktop"].map(view => ({path: local.name, view, html: local.html})), {site: {menu: false, said: saidText(s)}, signal, until: Date.now() + check.timeoutSeconds * 1000, local});
     return {...seen, pages: seen.missed.size ? [] : [local.name]};
   });
   if (!done) { s.siteChecks--; return {refused: "Проверка сайта сейчас занята другими поручениями: повтори через минуту."}; }

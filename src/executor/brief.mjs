@@ -150,6 +150,44 @@ export const briefSchema = (kinds, fields) => ({type: "object", additionalProper
 /** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. */
 const allowed = s => s.run.auto || !!s.brief.build;
 
+// ---------- what the engine tends to miss ----------
+
+const LOOKS = [
+  {fields: ["look.mood", "look.avoid"], find: /тепл|уют|душев|пафос|спокой|тих[оаи]|ярк|смел|дерзк|громк|строг|сдержан|делов|солидн|лаконич|минимал|прост[оы]|воздуш|нежн|весел|игрив|легк|классич|старин|винтаж|современ|технич|модн|стильн|премиал|дорого(?![а-я])|роскош|скучн|шаблон/i},
+  {fields: ["look.tone", "look.colors", "look.hue"], find: /светл|темн|цвет[аео]|бел(ый|ое|ая)|черн(ый|ое|ая)|зелен|син(ий|ее|яя)|голуб|красн|желт|оранж|фиолет|розов|бежев|серы?й|пастел/i},
+  {fields: ["look.font"], find: /шрифт|букв|с засечк/i},
+];
+/** What makes a wish of a sentence that has such a word: «хочется тепло» is about the site, «тёплый пол» is about the trade. */
+const WISH = /хоч|хотел|пусть|чтобы|давай|нравит|люблю|желат|лучше|без |не надо|не нужно|в стиле|в духе|как у|дизайн|вид|сайт|страни|оформ|цвет|шрифт/i;
+
+/** Sentences of the person about the look that the brief says nothing of. */
+export function wishes(words, has) {
+  const open = LOOKS.filter(l => !l.fields.some(has)), out = [];
+  for (const sentence of words.join("\n").split(/[.!?;\n]+/)) {
+    const text = sentence.replace(/ё/g, "е").trim();
+    if (text.length > 3 && WISH.test(text) && open.some(l => l.find.test(text))) out.push(sentence.trim().slice(0, 200));
+  }
+  return [...new Set(out)].slice(0, 5);
+}
+
+const PLAIN = /^(один|одна|свой|своя|первый|первая|главн|крупн|больш|маленьк|интерактив|блок|сайт|страниц|посетител|гост|клиент|работ|проект|услуг|событ|врем|годам?|года|день|дням?|часам?|этапам?|истори|который|которая|чтобы|можно|через|между|вместо|когда|самого|одной|одним|после|нужн|видно|сразу)/;
+/** Why the idea is not one of its own, null — it is: it begins as every site of the kind has it, or nothing in it is from the words of the person. */
+export function commonIdea(value, common, words) {
+  const all = flat(value).split(" ").filter(w => w.length >= 4), head = " " + flat(value).split(" ").slice(0, 4).join(" ");
+  const usual = common.find(c => head.includes(" " + c));
+  if (usual) return "«" + String(value).slice(0, 80) + "» есть у каждого сайта такого вида";
+  const said = flat(words.join("\n")).split(" ").filter(w => w.length >= 4 || (w.length === 3 && !/^(для|под|над|при|как|что|это|все|или|его|она|они|мне|мой|моя|наш|вас|вам|нас|там|тут|уже|еще|без|про|так|нет|тел|руб|где|кто|час|год|был|раз|два|три)$/.test(w))), own = all.filter(w => !PLAIN.test(w));
+  return own.some(w => said.some(x => { const n = Math.min(x.length, w.length) <= 4 ? 3 : 4; return x.slice(0, n) === w.slice(0, n); })) ? null : "в «" + String(value).slice(0, 80) + "» нет ничего из слов человека";
+}
+
+/** The answer is for a person: names of the engine's own page files say nothing to him. */
+export function withoutFiles(text) {
+  const name = "`?(?:[\\w.-]+\\/)*[\\w-]+\\.(html?|css|js|mjs|json)`?";
+  return text.replace(new RegExp("[ \\t]*\\((?:" + name + "(?:, | и )?)+\\)", "gi"), "")
+    .replace(new RegExp("^[ \\t]*[-*•][ \\t]*" + name + "[.;,]?[ \\t]*\\n?", "gim"), "")
+    .replace(new RegExp("(?<![\\w/:.@])" + name + "(?![\\w/])", "gi"), (m, kind) => /^html?$/i.test(kind) ? "страница" : /^css$/i.test(kind) ? "оформление" : "служебный файл");
+}
+
 /** The tool. Returns {text} or {refused}. */
 export async function siteBrief(s, args, {note}) {
   const given = args.set ?? [], set = [], refused = [];
@@ -179,6 +217,15 @@ export async function siteBrief(s, args, {note}) {
     const has = field => set.some(one => one.field === field && one.value) || s.brief.fields?.[field]?.value;
     const need = ["pages.heading", "pages.own"].filter(field => !has(field));
     if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
+  }
+  if (args.build) {
+    const value = field => set.findLast(one => one.field === field)?.value ?? s.brief.fields?.[field]?.value, {words} = await sources(s);
+    // Said once a run: the engine may know better, and a second word of the program would only cost a turn.
+    const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null);
+    if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
+    const facts = Object.values(s.brief.fields ?? {}).filter(f => f.from === "said").map(f => JSON.stringify(f.value));
+    const usual = set.findLast(one => one.field === "pages.own")?.from === "said" || s.brief.fields?.["pages.own"]?.from === "said" ? null : commonIdea(value("pages.own"), s.brief.common ?? [], [...words, ...facts]);
+    if (usual && (s.ideaTold = (s.ideaTold ?? 0) + 1) <= 2) return {refused: "pages.own: " + usual + ". Придумай приём, который не подошёл бы соседу: возьми то, что сказал только этот человек."};
   }
   const {build, ...rest} = args, go = build === true && allowed(s);
   const answer = await s.run.bridge("agentBrief", {...rest, set, ...(go ? {build: true} : {})});
@@ -210,11 +257,14 @@ export async function refreshBrief(s) {
   catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.refresh", {run: s.run.id, error}); }
 }
 
+/** What the person has said himself, as one text: never taken for a factory value or an example (site-rules.mjs), whatever it looks like. */
+export const saidText = s => Object.values(s.brief?.fields ?? {}).filter(f => f.from === "said").map(f => typeof f.value === "string" ? f.value : JSON.stringify(f.value)).join("\n");
+
 /** What of the brief the check compares the site with (site-rules.mjs, judgeBrief); null — there is no site made by it yet. */
 export function expected(s) {
   const b = s.brief;
   if (!b?.look || (b.state === "talk" && !s.building)) return null;
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
   return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
-    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
+    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
 }
