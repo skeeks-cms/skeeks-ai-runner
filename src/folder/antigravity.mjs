@@ -17,6 +17,8 @@ import {troubleEvent, troubleOf} from "./limits.mjs";
 const DATA = ".gemini/antigravity-cli/";
 /** The sign-in of a host without a D-Bus session is a file; both names are in the program 1.6.4. */
 export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravity-oauth-token-unified"];
+/** An empty mark `agy login` of 1.6.4 leaves beside: without it the program does not look into the unified file and asks to sign in. */
+const LOGIN_MARK = ".gemini/antigravity-unified-session";
 /**
  * The sign-in lies in the engine's folder, where the program needs it, and every command of the model runs as the same user: a shell
  * reads it (checked in the closed environment 2026-12-25). So the model has no shell here, nothing it writes may become a command
@@ -60,7 +62,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
     personal: true,
     // No shell of its own: commands are the executor's tool shell_run, each in an environment without this folder (shell.mjs).
     commands: "apart",
-    loginFiles: LOGIN_FILES,
+    loginFiles: [...LOGIN_FILES, LOGIN_MARK],
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
