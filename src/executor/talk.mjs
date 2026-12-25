@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import {flat, heardAs, numbersIn} from "./brief.mjs";
 import {secretFile} from "./config.mjs";
+import {untold} from "./scene-rules.mjs";
 
 /**
  * A light call to a model for a talk with a guest of the site (README, «Разговор с гостем»): words in, one JSON object out. No engine, no
@@ -112,6 +113,14 @@ export function check(field, value, words) {
   return strange.length || heardAs(field, field === "content.date" ? String(value).replace(/\d{1,2}:\d{2}/g, " ") : value, heard) === false ? {strange} : {value};
 }
 
+/** Hours and a date are told in words and written in figures: such a sentence is not lost when they are written down. */
+const WHEN = /открыт|работаем|ежедневн|кажд[а-я]+ день|будн|выходн|утра|вечера|полудн|полдень|полноч|полуноч|числа/;
+/** What the last words tell and neither the brief (`known`) nor this answer has. A hint for the service, not a refusal. */
+export function forgotten(last, known, set) {
+  const when = ["contact.hours", "content.date", "content.program"].some(f => set?.[f]);
+  return untold([String(last ?? "").replace(MARK, " ")], String(known ?? "") + "\n" + JSON.stringify(set ?? {})).filter(t => !(when && WHEN.test(flat(t))));
+}
+
 // ---------- the call ----------
 
 const refusal = (status, reason, error, more = {}) => Object.assign(Error(error), {status, reason, ...more});
@@ -166,13 +175,13 @@ export function createTalk({config, log}) {
   }
 
   /**
-   * {system, messages: [{role, text}], heard: [words of the person]} → {answer, unheard: {field: figures}, usage, model, spoke}. A field that is
+   * {system, messages: [{role, text}], heard: [words of the person], known?: values of the brief as text} → {answer, unheard: {field: figures}, untold: [sentences], usage, model, spoke}. A field that is
    * not of the person is taken out of answer.set. spoke — there is a number in his last words (the service asks again, not twice).
    */
   async function talk(request) {
     const bad = () => refusal(400, "request", "Некорректный запрос разговора.");
     if (!plain(request) || request.version !== 1 || typeof request.system !== "string" || !request.system || !Array.isArray(request.messages) || !request.messages.length || request.messages.length > 100
-      || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string")) throw bad();
+      || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string") || (request.known !== undefined && typeof request.known !== "string")) throw bad();
     const started = Date.now();
     let usage = null, state = "ok";
     try {
@@ -187,13 +196,21 @@ export function createTalk({config, log}) {
       if (plain(got.answer.set)) {
         for (const [field, value] of Object.entries(got.answer.set)) {
           if (value === null || value === "" || (Array.isArray(value) && !value.length)) { delete got.answer.set[field]; continue; }
+          if (field === "content.facts" && Array.isArray(value)) {
+            // Every fact is by itself: an invented one does not take the others with it.
+            const rows = value.map(v => check(field, [v], words)), strange = rows.filter(r => !("value" in r));
+            got.answer.set[field] = rows.flatMap(r => r.value ?? []);
+            if (strange.length) unheard[field] = strange.flatMap(r => r.strange).slice(0, 5);
+            if (!got.answer.set[field].length) delete got.answer.set[field];
+            continue;
+          }
           const result = check(field, value, words);
           if ("value" in result) got.answer.set[field] = result.value;
           else { delete got.answer.set[field]; unheard[field] = result.strange.slice(0, 5); }
         }
       }
       const last = spoken(request.heard.at(-1) ?? "");
-      return {answer: got.answer, unheard, usage, model: config.model, spoke: numbersIn(last).all.size > 0 || /круглосут|полноч|полуноч|полдень|полудн/.test(flat(last))};
+      return {answer: got.answer, unheard, untold: request.known === undefined ? [] : forgotten(request.heard.at(-1), request.known, plain(got.answer.set) ? got.answer.set : null), usage, model: config.model, spoke: numbersIn(last).all.size > 0 || /круглосут|полноч|полуноч|полдень|полудн/.test(flat(last))};
     } catch (error) {
       if (!error.reason) error = refusal(500, "failed", "Ошибка исполнителя.");
       state = error.reason; usage = error.usage ?? null;

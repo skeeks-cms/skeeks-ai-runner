@@ -23,7 +23,7 @@ try {
     ["contact.hours", "круглосуточно", "24 часа в сутки"], ["contact.hours", "12:00–24:00", "с полудня до полуночи"], ["contact.hours", "Пн–Пт 9:00–18:00, Сб 10:00–16:00", "по будням 9-18, суббота 10-16"], ["contact.hours", "по средам в 19:00", "по средам в семь вечера"],
     ["content.services", [{title: "Кровля", price: "от 1500 ₽"}], "кровлю делаем от полутора тысяч"], ["content.services", [{title: "Стрижка", price: "1500 ₽"}], "стрижка полторы тысячи"], ["content.goods", [{title: "Кружка", price: "1 800 ₽"}, {title: "Ваза", price: "2 500 ₽"}], "кружки по 1800, вазы по две с половиной тысячи"],
     ["content.goods", [{title: "Кружка", price: "1500 ₽"}], "кружка 1,5к"], ["content.goods", [{title: "Кружка", price: "1,5 тыс. ₽"}], "кружка 1500"], ["content.goods", [{title: "Капучино", price: "250 ₽"}], "капучино двести пятьдесят"], ["content.goods", [{title: "Тарелки", price: "2200"}], "тарелки 2 200 рублей"],
-    ["content.date", "12.06.2027", "12 июня 2027"], ["content.date", "12.06", "двенадцатого июня"], ["content.date", "12 июня 2027", "12.06.27"], ["content.date", "12 июня 2027 года, 15:30", "12 июня 2027, сбор в половине четвертого"],
+    ["content.goods", [{title: "Шапка", price: "900 ₽"}], "шапки по 900"], ["content.services", [{title: "Пицца"}], "печём пиццу"], ["content.date", "12.06.2027", "12 июня 2027"], ["content.date", "12.06", "двенадцатого июня"], ["content.date", "12 июня 2027", "12.06.27"], ["content.date", "12 июня 2027 года, 15:30", "12 июня 2027, сбор в половине четвертого"],
     ["content.program", [{title: "Церемония", time: "16:00"}, {title: "Ужин", time: "17:00"}], "в четыре церемония, ужин в пять"], ["content.experience", [{title: "Бюро «Пример-А»", year: "2021–2026"}], "с 2021 по 2026 работала в бюро Пример-А"],
     ["about.what", "Ремонтируем крыши с 2012 года, более 300 домов", "крыши чиним с 2012, домов триста сделали"], ["about.different", "Один из первых мастеров, скидка 10 %", "скидка десять процентов, мы одни из первых"], ["content.facts", ["Витрина до 30 товаров"], "тридцать товаров"],
     ["contact.address", "ул. Тестовая, 5", "на Тестовой улице, 5"], ["contact.address", "Тестовая, д. 5, офис 12", "тестовая пять, офис двенадцать"], ["about.what", "Кофейня", "кофейню открываем"], ["contact.phone", "[телефон 1]", "звоните [телефон 1]"],
@@ -32,7 +32,7 @@ try {
   const wrong = [
     ["contact.hours", "9:00–18:00", "кофейня в центре"], ["contact.hours", "8:00–21:00", "с восьми до восьми"], ["contact.hours", "8:15–20:00", "с восьми до восьми"], ["content.services", [{title: "Кровля", price: "от 900 ₽"}], "чиним крыши"], ["content.goods", [{title: "Кружка", price: "1600 ₽"}], "кружка полторы тысячи"],
     ["content.goods", [{title: "Кружка", price: "150 ₽"}], "кружка 1500"], ["content.date", "13 июня", "12 июня"], ["content.date", "12.07", "12 июня"], ["about.what", "Работаем 15 лет", "крыши чиним с 2012"], ["about.different", "Более пятисот клиентов", "клиентов много"], ["content.facts", ["Гарантия 5 лет"], "делаем на совесть"],
-    ["contact.address", "Тестовая, 7", "Тестовая, 5"], ["contact.address", "Садовая, 5", "Тестовая, 5"], ["contact.phone", "+7 900 000-00-09", "звоните [телефон 1]"], ["contact.email", "oleg@example.org", "почта есть"], ["about.name", "Кофейня 24", "кофейня, звоните [телефон 24]"],
+    ["content.goods", [{title: "Ваза"}], "делаем кружки"], ["content.goods", [{title: "Сумка", price: "900 ₽"}], "шапки по 900"], ["contact.address", "Тестовая, 7", "Тестовая, 5"], ["contact.address", "Садовая, 5", "Тестовая, 5"], ["contact.phone", "+7 900 000-00-09", "звоните [телефон 1]"], ["contact.email", "oleg@example.org", "почта есть"], ["about.name", "Кофейня 24", "кофейня, звоните [телефон 24]"],
   ];
   for (const [field, value, words] of wrong) ok(!("value" in check(field, value, words)), "не принято: «" + words + "» → " + JSON.stringify(value));
   ok(check("content.date", "12 июня 2027", "свадьба 12 июня").value === "12 июня", "год, которого человек не называл, убран, дата осталась");
@@ -83,6 +83,16 @@ try {
   reply = () => [200, say("нет")];
   ok((await refused()).usage.output === 50, "негодный ответ: расход всё равно назван");
   for (const body of [ask({version: 2}), ask({messages: []}), ask({messages: [{role: "system", text: "x"}]}), ask({heard: [1]}), ask({system: ""})]) ok((await refused(talk, body))?.reason === "request", "негодный запрос — отказ до обращения к модели");
+
+  // ---------- facts and what is forgotten ----------
+  const told = "Обжариваем зерно сами. Окошко кассира сохранили и выдаём через него кофе", factsOf = async (set, more = {}) => { reply = () => [200, say({set, reply: "x"})]; return talk(ask({heard: [told], known: "", ...more})); };
+  let f = await factsOf({"content.facts": ["Обжариваем зерно сами", "Гарантия 25 лет", "Лучшие бариста города"]});
+  ok(JSON.stringify(f.answer.set["content.facts"]) === '["Обжариваем зерно сами"]' && f.unheard["content.facts"]?.includes("25"), "факты: выдуманные убраны, названный рядом остался", JSON.stringify(f));
+  ok(f.untold.length === 1 && f.untold[0].startsWith("Окошко кассира"), "рассказанное и не записанное названо", JSON.stringify(f.untold));
+  ok(!(await factsOf({"content.facts": ["Обжариваем зерно сами"]}, {known: '["Окошко кассира сохранили, выдаём через него кофе"]'})).untold.length, "записанное раньше не напоминается");
+  ok(!("content.facts" in (await factsOf({"content.facts": ["Гарантия 25 лет"]})).answer.set), "одни выдуманные факты — поля нет");
+  ok(!(await factsOf({}, {heard: ["Хочу красивый сайт в тёплых тонах, покажите варианты"]})).untold.length && !(await factsOf({"contact.hours": "8:00–22:00"}, {heard: ["Открыты каждый день, с восьми утра до десяти вечера"]})).untold.length, "просьба о виде и записанные часы — не пропущенный факт");
+  ok((await factsOf({}, {known: undefined})).untold.length === 0 && (await refused(talk, ask({known: [1]})))?.reason === "request", "без known напоминаний нет, негодное — отказ");
 
   // ---------- places and time ----------
   let open; hold = new Promise(r => { open = r; }); most = 0;
