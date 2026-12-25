@@ -8,7 +8,7 @@
  */
 import {existsSync, readFileSync} from "node:fs";
 import {join} from "node:path";
-import {checks, ok, start, go, draft, call, over, prompt} from "./approval-bench.mjs";
+import {checks, executor, ok, start, go, draft, call, over, prompt} from "./approval-bench.mjs";
 import {expected} from "../src/executor/brief.mjs";
 import {judgeDrawing} from "../src/executor/drawing.mjs";
 import {requestFor} from "../src/executor/site-pictures.mjs";
@@ -54,6 +54,7 @@ try {
   // The generator cannot work: the look has no first screen of the program to speak of, the work goes on.
   const off = await go("Собери пекарню " + call("site_brief", {build: true}) + " " + call("site_pictures", {items: [{place: "hero", subject: "печь_пекарни", aspect: "16:9", alt: "Печь"}]}), {brief: brief({pictures: "made", pictureLimit: 8, fields: {...FIELDS, "pages.drawing": field("печь")}}), onBrief: (b, data) => data.plain && !data.build ? {...b, state: "build", pictures: "drawn", look: {drawing: {code: null, floor: 8, say: "любой"}}} : onBrief(b, data)});
   ok(off.status === "succeeded" && !/undefined|Cannot read|null/.test(off.finish.text.split("site_pictures=")[1]) && /Запиши pages\.drawing.*Рисунок кодом: один <svg/.test(off.finish.text) && !/Вид изменён/.test(off.finish.text), "no generator: the rules of a drawing by code, no look of the program");
+  executor.kill("SIGKILL");
   console.log("OK: " + checks + " checks");
   await over();
 } catch (error) { await over(error); }
