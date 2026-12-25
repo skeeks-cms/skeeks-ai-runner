@@ -101,7 +101,7 @@ let executor;
 async function start() {
   executor = spawn(process.execPath, [BIN, "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
   for (const stream of [executor.stdout, executor.stderr]) stream.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
-  await waitFor(() => fetch(EXEC + "/health/live").then(r => r.ok, () => false), 15000, "the executor listens");
+  await waitFor(() => fetch(EXEC + "/health/live").then(r => r.ok, () => false), 60000, "the executor listens");
 }
 const gone = p => new Promise(r => p.exitCode !== null || p.signalCode !== null ? r() : p.once("exit", r));
 

@@ -512,7 +512,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {brief: 1});
+  const job = await run.bridge("agentStart", {brief: 2});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
@@ -532,6 +532,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The memory the run may propose changes to (memory.mjs); a service that does not name it gets no proposal.
   s.memory = memoryContext(job, run.project);
   // The brief of the project's site (brief.mjs); a service that does not know it, or makes sites the former way, gives none.
+  // The studio pays for this run (cms-ai-service, SiteBuild): {mode: "build"|"talk", only} — with `only` nothing but the site or its brief comes out of it.
+  s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
   s.engine = engines(chat.engine, chat.owner_id, run.service?.id);
   // An engine by one person's subscription never works for a client, whoever the client's number belongs to.

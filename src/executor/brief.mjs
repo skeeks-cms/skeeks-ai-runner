@@ -1,6 +1,8 @@
 import {Stop} from "./run.mjs";
 import {extractFile} from "./attachment.mjs";
 import {attachmentFile} from "./agent.mjs";
+import {picturesUnavailable} from "./site-pictures.mjs";
+import {drawingRules} from "./drawing.mjs";
 
 /**
  * The brief of the project's site (README, «Бриф сайта»; cms-ai-service, SiteBrief). The service keeps it, knows the rules of every kind of
@@ -140,6 +142,12 @@ async function sources(s) {
   return {words: words.map(String), heard: [...words, ...s.fileWords.texts, ...s.fileWords.site].map(String), files: s.fileWords.texts, pictures: s.fileWords.pictures};
 }
 
+/** Everything he has said, in the chat and into the brief: what a subject must come from. */
+export async function personWords(s) {
+  const {words} = await sources(s);
+  return [...words, ...Object.values(s.brief?.fields ?? {}).filter(f => f.from === "said").map(f => JSON.stringify(f.value))];
+}
+
 const text = max => ({type: "string", maxLength: max});
 export const briefSchema = (kinds, fields) => ({type: "object", additionalProperties: false, properties: {
   kind: {enum: kinds}, words: text(100), needs: {type: "array", maxItems: 3, items: {enum: fields}}, skips: {type: "array", maxItems: 20, items: {enum: fields}},
@@ -147,8 +155,53 @@ export const briefSchema = (kinds, fields) => ({type: "object", additionalProper
   clear: {type: "array", maxItems: 40, items: {enum: fields}}, ask: {type: "array", maxItems: 2, items: {enum: fields}}, decide: {type: "boolean"}, off: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}}, on: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}},
   again: {type: "boolean"}, build: {type: "boolean"}}});
 
-/** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. */
-const allowed = s => s.run.auto || !!s.brief.build;
+/** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. `button` — by the button only: the card tells what it takes. */
+const allowed = s => !!s.brief.build || (s.run.auto && !s.brief.button);
+
+// ---------- what the engine tends to miss ----------
+
+/** «Без картинок» is a refusal; «фото нет» is not: then they are made. */
+const NO_PICTURES = /без (всяких |лишних |ваших |никаких )?(рисунк|картин|иллюстрац|фото|изображ)|(рисунк|картин|иллюстрац|изображени|фотограф)\S* не (надо|нужн|хо)|не (надо|нужн\S*|хочу) (рисунк|картин|иллюстрац|фото|изображ)|(только|одним|просто) текст/i;
+const LOOKS = [
+  {fields: ["look.mood", "look.avoid"], find: /тепл|уют|душев|пафос|спокой|тих[оаи]|ярк|смел|дерзк|громк|строг|сдержан|делов|солидн|лаконич|минимал|прост[оы]|воздуш|нежн|весел|игрив|легк|классич|старин|винтаж|современ|технич|модн|стильн|премиал|дорого(?![а-я])|роскош|скучн|шаблон/i},
+  {fields: ["look.tone", "look.colors", "look.hue"], find: /светл|темн|цвет[аео]|бел(ый|ое|ая)|черн(ый|ое|ая)|зелен|син(ий|ее|яя)|голуб|красн|желт|оранж|фиолет|розов|бежев|серы?й|пастел/i},
+  {fields: ["look.font"], find: /шрифт|букв|с засечк/i},
+  {fields: ["photos", "look.drawing"], find: NO_PICTURES},
+  {fields: ["look.drawing", "photos"], find: /прост\S* (график|рисун|картин)|схематичн/i},
+];
+/** What makes a wish of a sentence that has such a word: «хочется тепло» is about the site, «тёплый пол» is about the trade. */
+const WISH = /хоч|хотел|пусть|чтобы|давай|нравит|люблю|желат|лучше|без |не надо|не нужн|в стиле|в духе|как у|дизайн|вид|сайт|страни|оформ|цвет|шрифт/i;
+
+/** Sentences of the person about the look that the brief says nothing of. */
+export function wishes(words, has, known = null) {
+  const open = LOOKS.filter(l => !l.fields.some(has) && (!known || l.fields.some(f => known.includes(f)))), out = [];
+  for (const sentence of words.join("\n").split(/[.!?;\n]+/)) {
+    const text = sentence.replace(/ё/g, "е").trim();
+    if (text.length > 3 && WISH.test(text) && open.some(l => l.find.test(text))) out.push(sentence.trim().slice(0, 200));
+  }
+  return [...new Set(out)].slice(0, 5);
+}
+
+const PLAIN = /^(один|одна|свой|своя|первый|первая|главн|крупн|больш|маленьк|интерактив|блок|сайт|страниц|посетител|гост|клиент|работ|проект|услуг|событ|врем|годам?|года|день|дням?|часам?|этапам?|истори|который|которая|чтобы|можно|через|между|вместо|когда|самого|одной|одним|после|нужн|видно|сразу)/;
+/** Why the idea is not one of its own, null — it is: it begins as every site of the kind has it, or nothing in it is from the words of the person. */
+export function commonIdea(value, common, words) {
+  const all = flat(value).split(" ").filter(w => w.length >= 4), head = " " + flat(value).split(" ").slice(0, 4).join(" ");
+  const usual = common.find(c => head.includes(" " + c));
+  if (usual) return "«" + String(value).slice(0, 80) + "» есть у каждого сайта такого вида";
+  const said = flat(words.join("\n")).split(" ").filter(w => w.length >= 4 || (w.length === 3 && !/^(для|под|над|при|как|что|это|все|или|его|она|они|мне|мой|моя|наш|вас|вам|нас|там|тут|уже|еще|без|про|так|нет|тел|руб|где|кто|час|год|был|раз|два|три)$/.test(w))), own = all.filter(w => !PLAIN.test(w));
+  return own.some(w => said.some(x => { const n = Math.min(x.length, w.length) <= 4 ? 3 : 4; return x.slice(0, n) === w.slice(0, n); })) ? null : "в «" + String(value).slice(0, 80) + "» нет ничего из слов человека";
+}
+
+/** The answer is for a person: names of the engine's own page files say nothing to him. */
+export function withoutFiles(text) {
+  const name = "`?(?:[\\w.-]+\\/)*[\\w-]+\\.(html?|css|js|mjs|json)`?";
+  return text.replace(new RegExp("[ \\t]*\\((?:" + name + "(?:, | и )?)+\\)", "gi"), "")
+    .replace(new RegExp("^[ \\t]*[-*•][ \\t]*" + name + "[.;,]?[ \\t]*\\n?", "gim"), "")
+    .replace(new RegExp("(?<![\\w/:.@])" + name + "(?![\\w/])", "gi"), (m, kind) => /^html?$/i.test(kind) ? "страница" : /^css$/i.test(kind) ? "оформление" : "служебный файл");
+}
+
+/** The request for a picture is put together by the program (site-pictures.mjs): its English line would only be repeated by the engine. */
+export const lookFor = look => look?.manner ? {...look, manner: look.manner.say} : look;
 
 /** The tool. Returns {text} or {refused}. */
 export async function siteBrief(s, args, {note}) {
@@ -175,24 +228,39 @@ export async function siteBrief(s, args, {note}) {
       else refused.push(one.field + ": " + (ABOUT[one.field] ?? "такого") + " в словах человека и его файлах нет. Он сказал это иначе — дай quote, его дословный отрывок; написано на картинке из вложения — file, её имя; не говорил — спроси.");
     }
   } else set.push(...given.filter(plain).map(({quote, file, ...one}) => one));
+  // Where the pictures come from: the service says so, but what this very call says of them is not known to it before the look is chosen.
+  const latest = field => { const one = set.findLast(x => x.field === field); return one ? one.value : args.clear?.includes(field) ? null : s.brief.fields?.[field]?.value ?? null; };
+  const off = s.brief.pictures === undefined ? null : picturesUnavailable(s), graphics = latest("look.drawing");
+  const drawn = s.brief.pictures === undefined ? false : graphics === "yes" ? true : off ? !["none", "own"].includes(latest("photos")) && graphics !== "none" : false;
   if (args.build) {
     const has = field => set.some(one => one.field === field && one.value) || s.brief.fields?.[field]?.value;
-    const need = ["pages.heading", "pages.own"].filter(field => !has(field));
-    if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
+    const need = ["pages.heading", "pages.own", ...(drawn ? ["pages.drawing"] : [])].filter(field => !has(field));
+    if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.drawing" ? "pages.drawing — один предмет из слов человека, который нарисуешь кодом на первом экране" : f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
+  }
+  if (args.build) {
+    const value = field => set.findLast(one => one.field === field)?.value ?? s.brief.fields?.[field]?.value, {words} = await sources(s);
+    // Said once a run: the engine may know better, and a second word of the program would only cost a turn.
+    const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null, s.brief.fieldsAll);
+    if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font" + (s.brief.pictures === undefined ? "" : ", photos, look.drawing") + "; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
+    const facts = Object.values(s.brief.fields ?? {}).filter(f => f.from === "said").map(f => JSON.stringify(f.value));
+    const usual = set.findLast(one => one.field === "pages.own")?.from === "said" || s.brief.fields?.["pages.own"]?.from === "said" ? null : commonIdea(value("pages.own"), s.brief.common ?? [], [...words, ...facts]);
+    if (usual && (s.ideaTold = (s.ideaTold ?? 0) + 1) <= 2) return {refused: "pages.own: " + usual + ". Придумай приём, который не подошёл бы соседу: возьми то, что сказал только этот человек."};
+    const alien = drawn && set.findLast(one => one.field === "pages.drawing")?.from !== "said" && s.brief.fields?.["pages.drawing"]?.from !== "said" ? commonIdea(value("pages.drawing"), [], [...words, ...facts]) : null;
+    if (alien && (s.subjectTold = (s.subjectTold ?? 0) + 1) <= 2) return {refused: "pages.drawing: " + alien + ". Нарисуй вещь, дело или место, которое он назвал сам."};
   }
   const {build, ...rest} = args, go = build === true && allowed(s);
-  const answer = await s.run.bridge("agentBrief", {...rest, set, ...(go ? {build: true} : {})});
+  const answer = await s.run.bridge("agentBrief", {...rest, set, pictures: 1, ...(go ? {build: true, ...(s.brief.pictures === undefined ? {} : {plain: !!off})} : {})});
   if (!plain(answer.brief)) return {refused: "Бриф сейчас недоступен. Продолжай без него и скажи об этом."};
   s.brief = {...s.brief, ...answer.brief};
   const b = s.brief, told = [...refused, ...(answer.told ?? [])], more = told.length ? {notTaken: told} : {};
   note(go && b.ready ? "Бриф готов, начинаю сборку" : "Записываю в бриф сайта");
   if (go && b.ready) {
     s.building = true;
-    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), look: b.look, fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
+    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), ...(b.pictures ? {pictures: b.pictures} : {}), look: lookFor(b.look), ...(b.pictures === "drawn" ? {drawing: drawingRules(b.look)} : {}), fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
       ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
   }
-  const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading и pages.own и вызови build: true." : "Бриф записан.";
-  return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.state !== "talk" && b.look ? {look: b.look} : {}), ...more, next})};
+  const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading, pages.own" + (drawn ? ", pages.drawing" : "") + " и вызови build: true." : "Бриф записан.";
+  return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.pictures ? {pictures: b.pictures} : {}), ...(b.state !== "talk" && b.look ? {look: lookFor(b.look)} : {}), ...more, next})};
 }
 
 /** A site is not made past a brief that has been begun: whole pages and the look of the site wait for build. Small edits do not. */
@@ -210,11 +278,15 @@ export async function refreshBrief(s) {
   catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.refresh", {run: s.run.id, error}); }
 }
 
+/** What the person has said himself, as one text: never taken for a factory value or an example (site-rules.mjs), whatever it looks like. */
+export const saidText = s => Object.values(s.brief?.fields ?? {}).filter(f => f.from === "said").map(f => typeof f.value === "string" ? f.value : JSON.stringify(f.value)).join("\n");
+
 /** What of the brief the check compares the site with (site-rules.mjs, judgeBrief); null — there is no site made by it yet. */
 export function expected(s) {
   const b = s.brief;
   if (!b?.look || (b.state === "talk" && !s.building)) return null;
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
   return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
-    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
+    drawing: b.look.drawing ?? null, made: b.look.manner ? [...(s.pictures?.values() ?? [])].filter(p => p.url).map(p => ({url: p.url, width: p.width, height: p.height, focus: p.focus})) : null, bare: v("look.drawing") === "none", subject: v("pages.drawing"), figures: [...numbersIn(saidText(s)).all],
+    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
 }

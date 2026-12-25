@@ -120,7 +120,7 @@ async function check() {
     const state = images.check(), c = config.images;
     out("Картинки (image_generate): " + (state.ok ? "готово — " + images.provider.title + " " + state.version + ", вход из " + images.provider.auth.dir
       : "не работает — " + state.problem + "; служба запустится, image_generate будет отказывать с этой причиной") +
-      "; по одной, срок " + c.timeoutSeconds + " с, память " + c.memoryMb + " МБ, очередь " + c.queue + (images.provider.network.allow.length ? "" : "; узлы поставщика не заданы (network.allow) — в закрытой среде генерация не дойдёт до него"));
+      "; " + (c.parallel > 1 ? "до " + c.parallel + " сразу" : "по одной") + ", срок " + c.timeoutSeconds + " с, память " + c.memoryMb + " МБ, очередь " + c.queue + (images.provider.network.allow.length ? "" : "; узлы поставщика не заданы (network.allow) — в закрытой среде генерация не дойдёт до него"));
   } else out("Картинки (image_generate): выключено — нет раздела images и движка Codex в режиме folder со входом по подписке");
   if (config.workspaces) {
     const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});

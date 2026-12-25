@@ -20,9 +20,9 @@ let line = Promise.resolve();
 /** One at a time for the machine: a large photo takes a few hundred megabytes. */
 const oneByOne = call => { const next = line.then(call); line = next.catch(() => {}); return next; };
 
-function convert(python, content, side, keep) {
+function convert(python, content, side, mode, bytes = 0) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(python, ["-P", fileURLToPath(new URL("./pictures.py", import.meta.url)), String(side), keep ? "keep" : "webp"], {windowsHide: true, stdio: ["pipe", "pipe", "ignore"]});
+    const proc = spawn(python, ["-P", fileURLToPath(new URL("./pictures.py", import.meta.url)), String(side), mode, String(bytes)], {windowsHide: true, stdio: ["pipe", "pipe", "ignore"]});
     const chunks = [];
     const timer = setTimeout(() => proc.kill(), 45000);
     proc.stdout.on("data", chunk => chunks.push(chunk));
@@ -44,7 +44,7 @@ export async function webPicture(s, name, content, {original = false} = {}) {
   const large = Math.max(info.width, info.height) > SIDE;
   if (!large && (content.length < SMALL || info.format === "webp")) return same;
   try {
-    const {head, body} = await oneByOne(() => convert(s.options.python, content, SIDE, FORMAT_KEPT.test(name)));
+    const {head, body} = await oneByOne(() => convert(s.options.python, content, SIDE, FORMAT_KEPT.test(name) ? "keep" : "webp"));
     if (head.same) {
       if (["pillow", "error", "pixels"].includes(head.same)) s.run.log.warn("picture.same", {run: s.run.id, reason: head.error ?? head.same, bytes: content.length});
       return same;
@@ -56,6 +56,21 @@ export async function webPicture(s, name, content, {original = false} = {}) {
   } catch (error) {
     s.run.log.warn("picture.failed", {run: s.run.id, error});
     return same;
+  }
+}
+/**
+ * A made picture for a place on the page: WebP not heavier than `bytes` — quality goes down first, then the size. `focus` — [left, right, top, bottom] of the part
+ * that holds most of the detail, in shares of the picture: what must not be cut off on a phone. Without Pillow the picture goes as it is, without a focus.
+ */
+export async function forSite(s, content, {side, bytes}) {
+  const info = imageInfo(content);
+  try {
+    const {head, body} = await oneByOne(() => convert(s.options.python, content, side, "site", bytes)), made = imageInfo(body);
+    if (head.same || made?.format !== "webp" || body.length !== head.size) throw new Error("no picture for the site: " + (head.error ?? head.same ?? "another one came back"));
+    return {content: body, format: "webp", width: made.width, height: made.height, focus: Array.isArray(head.focus) ? head.focus : null};
+  } catch (error) {
+    s.run.log.warn("picture.failed", {run: s.run.id, error});
+    return {content, format: EXTENSIONS[info.format], width: info.width, height: info.height, focus: null};
   }
 }
 /** The change in a sentence for the engine. */
