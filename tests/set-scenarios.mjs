@@ -11,7 +11,7 @@ import {join} from "node:path";
 import {checks, executor, ok, start, go, draft, call, over, prompt} from "./approval-bench.mjs";
 import {expected} from "../src/executor/brief.mjs";
 import {judgeDrawing} from "../src/executor/drawing.mjs";
-import {requestFor} from "../src/executor/site-pictures.mjs";
+import {forbidden, requestFor} from "../src/executor/site-pictures.mjs";
 import {judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 
 const field = (value, from = "said") => ({value, from});
@@ -35,6 +35,9 @@ try {
   ok(told.join().includes("errorcells") && told.includes("errorfacts") && !told.some(t => /way/.test(t)), "a drawing by code: its size and numbers are checked, its way is not");
   const asked = requestFor({subject: "Гравюра, свет слева: печь", empty: "left"}, brief({look: own}));
   ok(/^Гравюра, свет слева: печь\nManner: No people\.\nComposition/.test(asked) && !/Palette|undefined/.test(asked), "a picture: the manner is in the subject, what it never has is from the program");
+
+  const four = brief({look: own, fields: {...FIELDS, "content.goods": field([{title: "Ржаной хлеб"}])}}), refused = subject => forbidden("Гравюра, свет слева: " + subject, four);
+  ok(["пекарь у печи", "интерьер пекарни", "диплом на стене", "ржаной хлеб на доске"].every(refused) && !refused("мука и колосья на столе"), "people, a room, a paper, his goods are refused with a manner of its own as well");
 
   await start();
   // --- a run ---
