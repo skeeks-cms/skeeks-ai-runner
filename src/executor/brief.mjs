@@ -71,7 +71,9 @@ const MONTHS = ["янв", "февр", "март", "апрел", "ма[йя]", "�
 export function heardAs(field, value, heard) {
   const text = Array.isArray(heard) ? heard.join("\n") : heard, said = flat(text), {all, digits} = numbersIn(text);
   const figures = v => [...String(v).replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1").matchAll(/\d+/g)].map(m => String(Number(m[0])));
-  const some = v => { const list = stems(v); return !list.length || list.some(w => said.includes(w)); };
+  // Five letters are the whole of a short word with its ending: «ваза» is «вазы» too, «шапка» — «шапки».
+  const short = v => flat(v).split(" ").filter(w => /^[а-я]{3,4}[аеиоуыэюяьй]$/.test(w)).some(w => new RegExp("(^| )" + w.slice(0, -1) + "[а-я]{0,2}( |$)").test(said));
+  const some = v => { const list = stems(v); return !list.length || list.some(w => said.includes(w)) || short(v); };
   const phone = v => { const n = v.replace(/\D/g, "").slice(-10); return n.length >= 5 && digits.includes(n); };
   const time = v => hours(v).every(([h, m]) => (all.has(String(h)) || h > 12 && all.has(String(h - 12)) || h % 24 === 0 && /полноч|полуноч/.test(said) || h === 12 && /полд/.test(said)) && (m === "00" || all.has(String(Number(m))) || m === "30" && /полов|пол /.test(said)));
   switch (field) {
