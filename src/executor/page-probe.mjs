@@ -361,16 +361,24 @@ export function pictures(made) {
   return out;
 }
 
+/** Every motion by the clock held at one share of the whole of it: 0 — the first moment, 1 — all is over. Returns its length in ms, 0 — nothing moves. */
+export function hold(share) {
+  const list = document.getAnimations().filter(a => a.timeline === document.timeline && a.effect);
+  const ends = list.map(a => a.effect.getComputedTiming()).map(t => Number.isFinite(t.endTime) ? t.endTime : t.delay + t.duration), all = Math.min(10000, Math.max(0, ...ends));
+  for (const a of list) { a.pause(); a.currentTime = share >= 1 ? all : Math.max(1, all * share); }
+  return all;
+}
+
 /**
  * What part of the window the drawing touches, in percent: two pictures, with it and without, cells of 24 px from the upper left corner. By cells, not by
  * paint: a line takes 2 % of the paint and holds a third of the screen.
  */
-export async function cells({withIt, without, size}) {
+export async function cells({withIt, without, size, over = 12}) {
   const read = async data => { const b = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob()), g = new OffscreenCanvas(b.width, b.height).getContext("2d", {willReadFrequently: true}); g.drawImage(b, 0, 0); return {w: b.width, h: b.height, d: g.getImageData(0, 0, b.width, b.height).data}; };
   const a = await read(withIt), b = await read(without), across = Math.floor(a.w / size), down = Math.floor(a.h / size), touched = new Uint8Array(across * down);
   for (let y = 0; y < down * size; y++) for (let x = 0; x < across * size; x++) {
     const i = (y * a.w + x) * 4;
-    if (0.299 * Math.abs(a.d[i] - b.d[i]) + 0.587 * Math.abs(a.d[i + 1] - b.d[i + 1]) + 0.114 * Math.abs(a.d[i + 2] - b.d[i + 2]) > 12) touched[Math.floor(y / size) * across + Math.floor(x / size)] = 1;
+    if (0.299 * Math.abs(a.d[i] - b.d[i]) + 0.587 * Math.abs(a.d[i + 1] - b.d[i + 1]) + 0.114 * Math.abs(a.d[i + 2] - b.d[i + 2]) > over) touched[Math.floor(y / size) * across + Math.floor(x / size)] = 1;
   }
   return Math.round(touched.reduce((n, v) => n + v, 0) / touched.length * 1000) / 10;
 }
@@ -410,6 +418,12 @@ export function brief({families}) {
   out.callback = [...document.querySelectorAll('[data-target="#sx-callback"],[href="#sx-callback"],form[data-form_code]')].some(el => shown(el) && zoneOf(el) !== "window");
   // Made by the brief; a page of the template keeps the letters of its theme.
   out.made = [...document.querySelectorAll(".pg")].some(page);
+  // Sections that name a fact of the person (scene-rules.mjs); sizes — in shares of the window.
+  out.scenes = [...document.querySelectorAll("[data-scene]")].filter(el => shown(el) && page(el)).map(el => { const r = el.getBoundingClientRect(), text = el.innerText.replace(/\s+/g, " ").trim(); return {ids: el.dataset.scene.split(/[\s,]+/).filter(Boolean).slice(0, 9), text: text.slice(0, 3000), words: text.split(" ").length, w: r.width / W, h: r.height / H, nested: !!el.querySelector("[data-scene]") || !!el.parentElement.closest("[data-scene]")}; });
+  // Everything read on the first screen, whatever tag it is in.
+  const letters = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), first = [];
+  for (let n; (n = letters.nextNode());) { if (!n.data.trim() || !n.parentElement || !shown(n.parentElement) || !page(n.parentElement)) continue; const range = document.createRange(); range.selectNodeContents(n); const r = range.getBoundingClientRect(); if (r.height && r.top < H - 8 && r.bottom > 0) first.push(n.data); }
+  out.firstText = first.join(" ").replace(/\s+/g, " ").slice(0, 3000);
   out.own = [...document.querySelectorAll(".own")].some(el => shown(el) && page(el));
   // A label with nothing beside it: «Телефон» and no phone.
   const LABEL = /^(Телефон|E-?mail|Почта|Адрес|Время работы|Часы работы)(?![а-яё])/i;

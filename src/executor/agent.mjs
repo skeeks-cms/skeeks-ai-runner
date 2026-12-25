@@ -535,6 +535,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The studio pays for this run (cms-ai-service, SiteBuild): {mode: "build"|"talk", only} — with `only` nothing but the site or its brief comes out of it.
   s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
+  // A confirmed step of a build where every change is asked for: the build goes on in this run.
+  s.building = !!s.brief && s.brief.state === "build" && !!job.confirmed;
   s.engine = engines(chat.engine, chat.owner_id);
   s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files;

@@ -24,6 +24,7 @@ export const PICTURE_BYTES = {first: 240 * 1024, other: 180 * 1024};
 const SIDES = {first: 1760, other: 1200};
 const PLACE = /^[a-z][a-z0-9-]{1,29}$/, NAME = /picture:([a-z][a-z0-9-]{1,29})/g;
 const EMPTY = {left: "the left half", right: "the right half", top: "the upper half", bottom: "the lower half"};
+const SCALE = {detail: "Extreme close view: one telling detail fills the frame.", object: "Medium view: one whole object with air around it.", scene: "Wide view: the thing in its surroundings, depth and light."};
 const plain = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
 
 const PEOPLE = /(^| )(человек|люд(и|ей|ям|ьми)|мужчин|женщин|девушк|девочк|мальчик|парень|парн|ребен|дет(и|ей|ьми)( |$)|портрет|лиц(о|а|ом)( |$)|команд|сотрудник|персонал|невест|жених|молодожен|гост(и|ей|ями|ям)( |$)|клиент|посетител|бариста|повар|пекар(ь|я|и|ей)( |$)|мастер(а|ом|у)?( |$)|врач|тренер)/;
@@ -47,12 +48,12 @@ export function forbidden(subject, b) {
 /** The request to the generator: the subject is the engine's, all the rest — of the look, one for the whole site. */
 export function requestFor(item, b) {
   const colours = b.fields?.["look.colors"]?.value ?? b.look.palette?.say;
-  return [item.subject.trim(), "Manner: " + b.look.manner.prompt, colours ? "Palette, the same for every picture of the site: " + colours + "." : null,
+  return [item.subject.trim(), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Palette, the same for every picture of the site: " + colours + "." : null,
     EMPTY[item.empty] ? "Composition: keep " + EMPTY[item.empty] + " calm and almost empty, one even tone — text will stand there; the subject is whole on the other side, away from the edges." : "Composition: the subject is whole and away from the edges."].filter(Boolean).join("\n");
 }
 
 export const picturesSchema = {type: "object", additionalProperties: false, required: ["items"], properties: {items: {type: "array", minItems: 1, maxItems: 30, items: {type: "object", additionalProperties: false, required: ["place", "subject", "aspect", "alt"],
-  properties: {place: {type: "string", maxLength: 30}, subject: {type: "string", maxLength: 600}, aspect: {enum: Object.keys(ASPECTS)}, empty: {enum: ["left", "right", "top", "bottom", "none"]}, alt: {type: "string", maxLength: 200}}}}}};
+  properties: {place: {type: "string", maxLength: 30}, scene: {type: "string", maxLength: 20}, scale: {enum: Object.keys(SCALE)}, subject: {type: "string", maxLength: 600}, aspect: {enum: Object.keys(ASPECTS)}, empty: {enum: ["left", "right", "top", "bottom", "none"]}, alt: {type: "string", maxLength: 200}}}}}};
 
 /** The generator cannot work for this site: the look for a drawing by code, in words for the engine. */
 async function fallback(s, why) {
@@ -89,6 +90,14 @@ export async function sitePictures(s, items, {note}) {
     if (alien && (s.picturesTold = (s.picturesTold ?? 0) + 1) <= 2) { wrong.push(at + ": " + alien + ". Возьми предмет или место, о котором он говорил"); continue; }
     if (kept.size + fresh.length >= limit) { wrong.push(at + ": больше " + limit + " картинок за сборку не создаём"); continue; }
     fresh.push({...item, place: at, first: at === "hero" || (!kept.size && !fresh.length), state: "making"});
+  }
+  // The plan is of the scenes. Told once, and what is ordered again is made as it is: the number is no aim of its own.
+  const scenes = s.building && !b.off?.includes("scenes") ? b.scenes ?? [] : [], planned = [...kept.values(), ...fresh].filter(p => p.state !== "failed"), least = Math.min(4, limit), scales = new Set(planned.map(p => p.scale));
+  if (!s.planTold && fresh.length && ((scenes.length >= 3 && planned.length < least) || (planned.length >= 3 && scales.size === 1))) {
+    s.planTold = true;
+    const bare = scenes.filter(f => !planned.some(p => p.scene === f.id));
+    return {refused: (wrong.length ? "Не приняты: " + wrong.join("; ") + ". " : "") + "Ничего ещё не создано, посмотри план. " + (scenes.length >= 3 && planned.length < least ? "Сцен " + scenes.length + ", а картинок " + planned.length + ". Без картинки: " + bare.map(f => f.id + " «" + f.fact.slice(0, 70) + "»").join("; ") + ". " : "")
+      + (planned.length >= 3 && scales.size === 1 ? "Все одного плана: чередуй scale — detail, object, scene. " : "") + "Добавь те, что сделают факт видимым, и закажи всё одним вызовом. Словам хватает места и без них — повтори заказ как есть."};
   }
   const abort = s.picturesAbort ??= new AbortController(), signal = AbortSignal.any([abort.signal, s.run.stepAbort?.signal].filter(Boolean));
   for (const one of fresh) {
