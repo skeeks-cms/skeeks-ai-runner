@@ -7,6 +7,10 @@
  * Inside a drawing only what is listed is allowed, not «everything but»: a list of what is forbidden always lacks something.
  */
 export const DRAWING_LIMITS = {shapes: 40, bytes: 8192, label: 12, cell: 24};
+/** For the engine, and only when there is something to draw: a skill every build reads is no place for it. */
+export const drawingRules = look => look?.drawing ? "Рисунок кодом: один <svg class=\"drawing\"> прямо в странице, на первом экране главной; предмет — pages.drawing, способ — " + look.drawing.say + "; не меньше " + look.drawing.floor + " % экрана 1440×900, лучше вдвое больше; простые узнаваемые части, до "
+  + DRAWING_LIMITS.shapes + " фигур и " + DRAWING_LIMITS.bytes / 1024 + " КБ; цвета — из палитры через классы или currentColor. Первый экран остаётся таким, как в hero: рисунок рядом, под текстом или по нижнему краю. На телефоне заголовок и главная кнопка остаются на первом экране. Настоящее здание, место или человека не изображай похожими. Подписи — только сведения и числа из брифа, на телефоне не мельче "
+  + DRAWING_LIMITS.label + " px; не помещаются — скрой их там и дай тем же текстом рядом. Без подписей — aria-hidden=\"true\", с подписями — role=\"img\" и aria-label с тем же. Внутри svg только фигуры, text, use, pattern, градиенты, clipPath, mask и style, ссылки — только на свои части. Движение — CSS." : null;
 const TAGS = new Set("svg g defs symbol use title desc style path rect circle ellipse line polyline polygon text tspan textpath pattern clippath mask marker lineargradient radialgradient stop".split(" "));
 const NAMED = {colon: ":", tab: "\t", newline: "\n", lpar: "(", rpar: ")", bsol: "\\", sol: "/", quot: "\"", apos: "'", amp: "&", lt: "<", gt: ">", num: "#", commat: "@", period: ".", semi: ";", nbsp: " "};
 const point = n => { try { return String.fromCodePoint(n); } catch { return ""; } };
