@@ -118,7 +118,7 @@ export function knowledge(source = {}) {
     if (typeof skill?.name === "string" && typeof skill.body === "string") {
       // Files of a skill (samples): only their names come here, the text is asked for one by one (agentSkillFile).
       const files = Array.isArray(skill.files) ? skill.files.filter(file => typeof file === "string") : [];
-      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body, ...(files.length ? {files, code: skill.name} : {})});
+      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body, ...(typeof skill.label === "string" && skill.label ? {label: skill.label} : {}), ...(files.length ? {files, code: skill.name} : {})});
     }
   }
   for (const match of String(source.projectSkills ?? "").matchAll(/^## (.+)\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)) {
@@ -512,7 +512,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {brief: 2});
+  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
