@@ -4,16 +4,21 @@
  * the drawing of a site without photos — what may be in it, how much of the screen it takes, what it must not push away; then
  * whole runs: nothing before the brief is ready, one correction and an honest line, the old sections by one button without the model.
  *
- *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|drawing|runs-1|runs-2|runs-3|runs-4]
+ *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|drawing|pictures|runs-1|runs-2|runs-3|runs-4|runs-5|runs-6]
  *
  * The parts do not depend on each other and may go at the same time. Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
-import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, prompt, call, write, over, flag, revert} from "./approval-bench.mjs";
-import {commonIdea, expected, heardAs, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
+import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, pictures, imageLogin, journal, PYTHON, sleep, waitFor, prompt, call, write, over, flag, revert} from "./approval-bench.mjs";
+import {commonIdea, expected, heardAs, lookFor, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
 import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
-import {readFileSync} from "node:fs";
+import {readFileSync, rmSync} from "node:fs";
+import {spawnSync} from "node:child_process";
+import {judgePictures} from "../src/executor/picture-rules.mjs";
+import {forSite} from "../src/executor/pictures.mjs";
+import {imageInfo} from "../src/images/index.mjs";
+import {forbidden, requestFor, withPictures} from "../src/executor/site-pictures.mjs";
 import {DRAWING_LIMITS, drawingRefusal, drawnLine, judgeDrawing, svgsOf, svgTroubles} from "../src/executor/drawing.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
@@ -163,7 +168,7 @@ try {
       }
       await c.close();
       const told = []; judgeDrawing({drawing: {code: way, floor: WAYS[way], say: "…"}, facts: FACTS, figures: FIG, ...more}, seen, view, (level, key, what) => told.push(level + "|" + key + "|" + what));
-      return {seen, told, keys: told.map(t => t.split("|").slice(0, 2).join("|")).join()};
+      return {seen, told, texts: facts.texts.map(t => [t.role, t.first, t.text, t.size, Math.round(t.x), Math.round(t.y), t.contrast?.mid, t.contrast?.low].join(" ")), keys: told.map(t => t.split("|").slice(0, 2).join("|")).join()};
     };
     const T = '<div><h1>Чиню велосипеды</h1><p>Двенадцать лет</p><a class="go" href="tel:+74951112233">Написать</a></div>', page = (drawing, text = T) => '<div class="pg">' + text + drawing + "</div>";
     const wide = ".horizon .pg{display:block;position:relative;min-height:860px}.horizon .drawing{position:absolute;left:0;bottom:0;height:330px}@media(max-width:700px){.horizon .pg{min-height:800px}.horizon .drawing{height:200px}}";
@@ -215,8 +220,75 @@ try {
     const other = await Promise.all([["line", "cutout"], ["pattern", "line"], ["cutout", "line"], ["horizon", "cutout"]].map(([way, drawn]) => see("desktop", page(svg[drawn]), {way})));
     ok(other.every(r => r.keys.includes("note|way")) && good.every(([, , r]) => !r.keys.includes("way")), "drawn another way than chosen — a remark: " + other.map(r => r.keys).join());
     ok(drawnLine({building: true, siteLast: {site: {drawn: true}}}, "Сайт готов.")?.includes("можно заменить") && !drawnLine({building: true, siteLast: {site: {drawn: true}}}, "На главной рисунок, его можно заменить.") && !drawnLine({building: true, siteLast: {site: {}}}, "Сайт готов.") && !drawnLine({siteLast: {site: {drawn: true}}}, "Поправил телефон."), "the person is told that it is a drawing, once");
-    ok(wishes(["Сделай без картинок"], () => false).length === 1 && wishes(["Рисунки не нужны"], () => false).length === 1 && !wishes(["Сделай без картинок"], () => false, ["look.tone"]).length && !wishes(["Есть картинки работ"], () => false).length, "«без картинок» is a wish about the look; an older service is not told of what it does not know");
+    ok(wishes(["Сделай без картинок"], () => false).length === 1 && wishes(["Рисунки не нужны"], () => false).length === 1 && wishes(["Хочу простую графику"], () => false).length === 1 && !wishes(["Сделай без картинок"], () => false, ["look.tone"]).length && !wishes(["Фото у меня нет"], () => false).length && !wishes(["Есть картинки работ"], () => false).length, "«без картинок» is a wish about the look; an older service is not told of what it does not know");
     await b.close();
+  }
+
+  // ---------- the pictures ----------
+  const MANNER = {code: "gouache", photo: false, say: "плакатная гуашь: плотные мазки", prompt: "Gouache poster illustration. No people, no faces, no hands. No text"};
+  if (want("pictures")) {
+    const b = more => ({kind: "venue", look: {...LOOK, manner: MANNER}, fields: {"content.goods": field([{title: "Ржаной хлеб"}, {title: "Круассан"}]), "content.works": field([{title: "Дом у озера"}, {title: "Библиотека"}])}, ...more});
+    const no = (subject, more) => forbidden(subject, b(more));
+    ok(["Наша команда у печи", "портрет пекаря", "гости за столом", "невеста в саду", "диплом на стене", "отзывы клиентов", "фасад пекарни", "зал кофейни", "наша мастерская вечером"].every(x => no(x)), "people, papers and rooms are not made: they would pass for the real ones");
+    ok(["ржаной хлеб на доске", "круассан крупно", "дом у озера в соснах", "библиотека с окнами"].every(x => /Нет её фото/.test(no(x) ?? "")), "nor his goods and works by their names");
+    ok(["колосья ржи в утреннем свете", "мука на тёмном столе", "сосны у воды без людей", "медная турка", "пламя в печи"].every(x => no(x) === null) && no("фасад дома", {kind: "resume", fields: {}}) === null, "things, materials, nature and imaginary places are");
+    const asked = requestFor({subject: " колосья ржи ", empty: "left"}, b({}));
+    ok(asked.startsWith("колосья ржи\n") && asked.includes(MANNER.prompt) && asked.includes("Palette, the same for every picture of the site: ягода") && /keep the left half calm and almost empty/.test(asked) && requestFor({subject: "x"}, b({fields: {"look.colors": field("пудра и олива")}})).includes("пудра и олива"), "every request has the manner, the palette and the empty side of the program, his own colours first");
+
+    ok(!JSON.stringify(lookFor(b({}).look)).includes("Gouache") && lookFor(b({}).look).manner === MANNER.say && lookFor(LOOK) === LOOK && lookFor(null) === null, "the line of the request is not given to the engine, the name of the manner is");
+    // For the web: the weight and what must stay in the frame.
+    const png4 = spawnSync(PYTHON, ["-c", "import io,sys,random\nfrom PIL import Image,ImageDraw\nrandom.seed(3)\ni=Image.new('RGB',(1536,1024),(236,226,205))\nd=ImageDraw.Draw(i)\nfor n in range(9000):\n x=random.randint(960,1340);y=random.randint(200,900);d.rectangle((x,y,x+9,y+9),fill=tuple(random.randint(0,255) for _ in 'rgb'))\no=io.BytesIO();i.save(o,'PNG');sys.stdout.buffer.write(o.getvalue())"], {maxBuffer: 2 ** 26}).stdout;
+    const s4 = {options: {python: PYTHON}, run: {id: 1, log: {warn(...a) { console.log("warn", ...a); }}}}, web = await forSite(s4, png4, {side: 1760, bytes: 240 * 1024}), tight = await forSite(s4, png4, {side: 1200, bytes: 40 * 1024});
+    ok(web.format === "webp" && imageInfo(web.content).width === web.width && web.content.length <= 240 * 1024 && tight.content.length <= 40 * 1024 && tight.width < 1200, "WebP within its weight: quality first, then the size: " + [web.width, web.content.length, tight.width, tight.content.length]);
+    ok(Math.abs(web.focus[0] - 0.63) < 0.06 && Math.abs(web.focus[1] - 0.87) < 0.06, "where the subject is: " + web.focus);
+    ok((await forSite({...s4, run: {id: 1, log: {warn() {}}}, options: {python: "net-takogo-python"}}, png4, {side: 1200, bytes: 9e4})).format === "png", "no Python — the picture goes as it is");
+
+    // The address in the page.
+    const kept = more => ({place: "hero", alt: "Рожь \"в поле\"", state: "ready", url: "/uploads/r.webp", width: 1600, height: 1067, focus: [0.62, 0.88, 0.2, 0.9], first: true, done: Promise.resolve(), ...more});
+    const s5 = {run: {auto: true, event() {}, checkStop() {}}, pictures: new Map([["hero", kept()], ["muka", kept({place: "muka", url: "/uploads/m.webp", first: false, focus: [0, 1, 0, 1]})]])}, put = async html => (await withPictures(s5, {}, {attributes: {description_full: html}})).values?.attributes.description_full;
+    const page5 = await put('<img class="a" src="picture:hero" loading="lazy"><img src=\'picture:muka\' alt="Мука"/><div style="background:url(picture:muka)"></div>');
+    ok(page5.includes('<img class="a" src="/uploads/r.webp" alt="Рожь &quot;в поле&quot;" width="1600" height="1067" fetchpriority="high" style="object-position:75% 50%">') && page5.includes("<img src='/uploads/m.webp' alt=\"Мука\" width=\"1600\" height=\"1067\" loading=\"lazy\">") && page5.includes("url(/uploads/m.webp)") && !page5.includes("picture:"), "the word becomes an address with the size, the loading and the frame: " + page5);
+    ok(!(await put('<style>.a{object-position:left}</style><img src="picture:hero" alt="x">')).includes("object-position:75%"), "the frame the engine has thought of stays");
+    ok(/Таких картинок не заказано: net/.test((await withPictures(s5, {}, {a: "picture:net"})).refused) && (await withPictures({}, {}, {a: "<p>x</p>"})).values.a === "<p>x</p>", "a picture nobody has ordered; a page without pictures is not touched");
+
+    // What a visitor gets.
+    const {chromium} = createRequire(import.meta.url)(flag("playwright") || "playwright"), br = await chromium.launch({channel: flag("channel") || undefined}), SIZE = {desktop: {width: 1440, height: 900}, phone: {width: 390, height: 844}};
+    const data = web.content, made = [{url: "/r.webp", width: web.width, height: web.height, focus: web.focus}];
+    const see = async (view, body, {bytes = 200 * 1024, css = "", want = made} = {}) => {
+      const c = await br.newContext({viewport: SIZE[view], reducedMotion: "reduce"}), p = await c.newPage();
+      await p.route("**/*", r => r.request().resourceType() === "document" ? r.fulfill({contentType: "text/html; charset=utf-8", body: "<!doctype html><html lang=ru><meta name=viewport content=\"width=device-width,initial-scale=1\"><style>body{margin:0;font:18px/1.4 Arial;color:#123}h1{font-size:56px;margin:0}.go{display:inline-block;padding:16px;background:#123;color:#fff}.hero{position:relative;height:800px}.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.hero div{position:relative;padding:40px;width:560px;max-width:100%;box-sizing:border-box}" + css + "</style>" + body}) : /webp/.test(r.request().url()) ? r.fulfill({contentType: "image/webp", body: data}) : r.abort());
+      await p.goto("http://site.test/", {waitUntil: "load"});
+      await p.evaluate(probe.install);
+      await p.evaluate(probe.walk, 4000);
+      const facts = await p.evaluate(probe.facts, {width: SIZE[view].width, limit: 4000}), seen = await p.evaluate(probe.pictures, want);
+      await p.evaluate(probe.blank);
+      const image = await p.screenshot({type: "png", fullPage: true}), paper = await c.newPage(), ratios = await paper.evaluate(probe.contrast, {image: image.toString("base64"), texts: facts.texts.map(({x, y, w, h, color, dim}) => ({x, y, w, h, color, dim}))});
+      facts.texts.forEach((t, i) => { t.contrast = ratios[i]; });
+      for (const i of seen.images) i.bytes = bytes;
+      await c.close();
+      const told = []; judgePictures(want, seen, facts.texts, view, (level, key, what, fix) => told.push(level + "|" + key.split(" ")[0] + "|" + what + "|" + fix));
+      return {seen, told, texts: facts.texts.map(t => [t.role, t.first, t.text, t.size, Math.round(t.x), Math.round(t.y), t.contrast?.mid, t.contrast?.low].join(" ")), keys: told.map(t => t.split("|")[1]).join()};
+    };
+    const at = pos => '<div class="hero"><img src="/r.webp" alt="Рожь в поле" style="object-position:' + pos + '"><div><h1>Печём ночью</h1><p>Хлеб</p><a class="go" href="#a" id="a">Написать</a></div></div>', low = (more = "") => '<div style="height:900px"></div><img src="/r.webp" alt="Мука на столе" style="width:300px;display:block"' + more + ">";
+    let r = await see("desktop", at("50% 50%") + low(' loading="lazy"'));
+    ok(!r.told.length, "text on the calm side, one light picture, the rest waits: " + r.told);
+    r = await see("desktop", at("50% 50%"), {css: ".hero div{margin-left:860px;padding-top:260px}"});
+    ok(r.keys === "motley" && /заголовок первого экрана лежит на пёстром месте: «Печём ночью»/.test(r.told[0]), "the heading lies on the subject: " + r.told);
+    r = await see("desktop", at("50% 50%"), {css: ".hero div{margin-left:860px;padding-top:260px;background:#f7f3e8}"});
+    ok(!r.told.length, "with a plain ground under it — fine: " + r.told);
+    r = await see("desktop", at("50% 50%"), {css: "h1,.hero p{display:none}.go{background:none;color:#123;margin-left:900px;margin-top:300px}"});
+    ok(r.keys === "motley" && /кнопка/.test(r.told[0]), "a button without a ground of its own: " + r.told);
+    ok((await see("desktop", at("50% 50%"), {bytes: 251 * 1024})).keys === "heavy" && (await see("desktop", at("50% 50%"), {bytes: 250 * 1024})).keys === "" && (await see("desktop", at("50% 50%") + low(' loading="lazy"'), {bytes: 240 * 1024})).keys === "", "250 KB of the first screen, what is below does not count");
+    ok((await see("desktop", at("50% 50%") + low())).keys === "lazy", "a picture far below that loads at once");
+    ok((await see("desktop", at("50% 50%").replace(' alt="Рожь в поле"', ""))).keys === "alt" && (await see("desktop", at("50% 50%").replace("Рожь в поле", "hero.webp"))).keys === "alt" && (await see("desktop", at("50% 50%").replace("Рожь в поле", ""))).keys === "alt" && !(await see("desktop", at("50% 50%").replace('alt="Рожь в поле"', 'alt="" aria-hidden="true"'))).told.length, "no words for a picture, a file name, an empty one; an ornament says that it is one");
+    r = await see("phone", at("0% 50%"), {css: ".hero img{top:320px;height:480px}"});
+    ok(r.keys === "crop" && /на телефоне предмет картинки r\.webp обрезан: видно 0 %/.test(r.told[0]) && /object-position: 100% 50%/.test(r.told[0]), "a phone shows the empty side: the place to set is told: " + r.told);
+    const right = /object-position: (\d+% 50%)/.exec(r.told[0])[1];
+    ok(!(await see("phone", at(right), {css: ".hero img{top:320px;height:480px}"})).told.length, "set as told — the subject is in the frame");
+    r = await see("phone", '<div class="hero" style="background:url(/r.webp) 0% 50%/cover"><div><h1>Хлеб</h1></div></div>');
+    ok(r.keys === "crop" && /background-position/.test(r.told[0]), "the same for a picture of the styles");
+    ok(!(await see("phone", at("0% 50%"), {css: ".hero img{top:320px;height:900px}", want: [{...made[0], focus: [0.05, 0.95, 0, 1]}]})).told.length, "a picture that is detail from edge to edge has nothing to lose");
+    await br.close();
   }
 
   // ---------- whole runs ----------
@@ -247,7 +319,8 @@ try {
   const coded = v => typeof v === "string" ? v.replace(/[0-9@ ]/g, c => String.fromCharCode(0xe000 + c.charCodeAt(0))) : Array.isArray(v) ? v.map(coded) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, coded(x)])) : v;
   const say = (name, args) => "#mcp=" + name + ":" + JSON.stringify(coded(args)).replace(/[\ue000-\ue0ff]/g, c => "\\u" + (c.charCodeAt(0) - 0xe000).toString(16).padStart(4, "0")), edit = (id, html) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html}}});
   const later = text => "#later=" + Buffer.from(text).toString("base64");
-  if (["runs-1", "runs-2", "runs-3", "runs-4"].some(want)) await start();
+  if (want("runs-5")) pictures({parallel: 3});
+  if (["runs-1", "runs-2", "runs-3", "runs-4", "runs-5", "runs-6"].some(want)) await start();
   if (want("runs-1")) {
     install(rosa); install(mak);
     let r = await go("Телефон 84951112233, садовый переулок дом 4 " + say("site_brief", {set: [{field: "contact.phone", value: "+7 495 111-22-33", from: "said"}, {field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.hours", value: "9:00–18:00", from: "said", quote: "садовый переулок"}, {field: "look.tone", value: "dark", from: "seen"}]}) + " " + call("mcplist") + " #mcplist", {brief: brief({kind: null, fields: {}, ready: false, missing: [{fields: ["kind"], why: "x"}]}), onBrief});
@@ -341,13 +414,29 @@ try {
     const deep = await go("Сними каталог " + say("site_sections_off", {ids: [5]}), {site: "rosa", brief: brief({}), onBrief});
     ok(deep.finish.pending.args.names.join() === "Каталог,Торты", "what lies in a section goes with it, and is named on the button");
   }
+  if (want("runs-6")) {
+    install(rosa); install(mak);
+    // The studio pays: nothing but the site or its brief comes out of such a run, and the build waits for the button.
+    const asked = "Собери " + say("site_brief", {build: true}), more = " #fwrite=esse.txt:1 " + call("attach_to_answer", {path: "esse.txt"}) + " " + call("project_transfer_propose", {files: ["esse.txt"]}) + " " + call("image_generate", {prompt: "Открытка"}), page = edit(1, GOOD);
+    const [auto, plain] = await Promise.all([go(asked + " " + page + " #promptdump=p.txt", {site: "rosa", brief: brief({button: true}), onBrief}), go(asked + " " + page, {site: "mak", brief: brief({}), onBrief})]);
+    ok(!auto.briefs[0].build && /Жди кнопку/.test(auto.finish.text) && !auto.acts.length && plain.acts.length === 1, "by the button only: «Подтверждать за меня» does not build by itself where the card must tell the price; elsewhere it does");
+    const [talk, rich, build] = await Promise.all([
+      go("Сделай " + say("site_brief", {set: [{field: "about.what", value: "пекарня", from: "chosen"}]}) + " " + say("site_call", {name: "cms_tree_update", arguments: {id: 2, attributes: {description_full: "<p>x</p>"}}}) + more + " #promptdump=p.txt", {site: "rosa", brief: brief({state: "made"}), onBrief, free: {mode: "talk", only: true}}),
+      go("Сделай " + say("site_call", {name: "cms_tree_update", arguments: {id: 2, attributes: {description_full: "<div class=\"pg\"><h1>О пекарне и людях</h1></div>"}}}) + more, {site: "mak", brief: brief({state: "made"}), onBrief, free: {mode: "talk", only: false}}),
+      go(asked + " " + page + more + " #promptdump=p.txt", {site: "rosa", brief: brief({build: "auto", button: true}), onBrief, free: {mode: "build", only: true}}),
+    ]);
+    ok(talk.briefs.length === 1 && !talk.acts.length && /Сейчас идёт только разговор о будущем сайте/.test(talk.finish.text) && !talk.finish.attachments?.length && !talk.finish.transferProposal && /Идёт разговор о первом сайте/.test(prompt(talk)), "a talk of one who cannot pay: the brief and nothing else");
+    ok(rich.acts.length === 1 && rich.finish.attachments?.length === 1, "one who can is not held: it is his own work");
+    ok(build.acts.length === 1 && !build.finish.attachments?.length && !build.finish.transferProposal && /Эту сборку оплачивает студия/.test(prompt(build)), "a build: the site is made, no file and no proposal goes out with it");
+  }
   if (want("runs-4")) {
     install(rosa); install(mak);
     // No photos: the subject is asked for before the look, what may not be written is not, a poor drawing costs the one correction.
     const DRAWN = {...LOOK, hero: {code: "letters", shape: "none", say: "только буквы"}, drawing: {code: "line", floor: 8, say: "одна линия"}};
-    const drawBrief = (b, data) => { const next = onBrief(b, data); return {...next, ...(data.build ? {look: DRAWN} : {})}; };
+    const drawBrief = (b, data) => { const next = onBrief(b, data); return {...next, ...(data.build ? {look: DRAWN, pictures: "drawn"} : {})}; };
     const bike = {...FIELDS, "about.what": field("чиню велосипеды в мастерской")}, fields = [...brief({}).fieldsAll, "look.drawing", "pages.drawing", "pages.own", "photos"];
-    const start4 = more => brief({draws: true, fields: bike, fieldsAll: fields, ...more}), subject = value => ({field: "pages.drawing", value, from: "chosen"});
+    // No generator on this machine: the program tells it to the service itself.
+    const start4 = more => brief({pictures: "made", pictureLimit: 8, fields: bike, fieldsAll: fields, ...more}), subject = value => ({field: "pages.drawing", value, from: "chosen"});
     const page4 = (drawing, more = "") => '<div class="pg"><h1>Печём ночью, открываемся в семь</h1><div class="own">7:00–21:00</div><p>Садовый переулок, 4</p><a href="tel:+74951112233">+7 495 111-22-33</a>' + drawing + more + "</div>";
     const ride = svg.line.replace("<svg", '<svg style="display:block;width:100%;max-width:700px;height:auto"'), fine = edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]});
     const build = [say("site_brief", {build: true}), say("site_brief", {build: true, set: [subject("замок на холме")]}).replace(/[а-я]/g, x => "\\u0" + x.charCodeAt(0).toString(16)), say("site_brief", {build: true, set: [subject("велосипед без цепи")]})].join(" ");
@@ -355,7 +444,7 @@ try {
       go("Собери " + build + " " + edit(1, page4(ride.replace("</svg>", "<script>1</script></svg>"))) + " " + edit(1, page4(ride)) + " " + fine, {site: "rosa", brief: start4({}), onBrief: drawBrief}),
       go("Собери " + say("site_brief", {build: true, set: [subject("велосипед")]}) + " " + edit(1, page4("")) + " " + fine, {site: "mak", brief: start4({}), onBrief: drawBrief}),
     ]);
-    ok(good.briefs.filter(b => b.build).length === 1 && good.briefs.find(b => b.build).draws === 1 && /pages\.drawing — один предмет из слов человека/.test(good.finish.text) && /нет ничего из слов человека\. Нарисуй вещь/.test(good.finish.text), "nothing to draw, then something nobody has spoken of — sent back; a thing of his own is taken");
+    ok(good.briefs.filter(b => b.build).length === 1 && good.briefs.find(b => b.build).plain === true && good.briefs.find(b => b.build).pictures === 1 && /pages\.drawing — один предмет из слов человека/.test(good.finish.text) && /нет ничего из слов человека\. Нарисуй вещь/.test(good.finish.text), "nothing to draw, then something nobody has spoken of — sent back; a thing of his own is taken");
     ok(good.acts.filter(a => a.args.id === 1).length === 1 && /На сайт не записано: в рисунке.*<script>/.test(good.finish.text) && !JSON.stringify([...rosa.pages.values()]).includes("<script>"), "a drawing with a script is not written, the clean one is");
     ok(/Проверка сайта: ошибок не найдено/.test(good.finish.text) && !good.events.some(e => /Исправляю ошибки/.test(e)), "a good drawing costs no correction: " + good.finish.text.split("Проверка сайта: ").at(-1).slice(0, 200));
     const quiet = await go("Собери " + say("site_brief", {build: true, set: [subject("велосипед")]}) + " " + edit(1, page4(ride)) + " " + fine, {site: "rosa", brief: start4({}), onBrief: drawBrief});
@@ -364,13 +453,54 @@ try {
     // By the photos, by the word of the person, by an older service.
     const [own, none, older] = await Promise.all([
       go("Собери пекарню " + say("site_brief", {build: true, set: [{field: "photos", value: "own", from: "said"}]}), {site: "mak", brief: start4({}), onBrief}),
-      go("Собери пекарню без рисунка " + say("site_brief", {build: true, set: [{field: "look.drawing", value: "none", from: "said"}]}), {site: "rosa", brief: start4({}), onBrief}),
+      go("Собери пекарню без картинок " + say("site_brief", {build: true, set: [{field: "photos", value: "none", from: "said"}]}), {site: "rosa", brief: start4({}), onBrief}),
       go("Собери пекарню " + say("site_brief", {build: true}), {site: "mak", brief: brief({}), onBrief}),
     ]);
-    ok([own, none, older].every(r => r.briefs?.some(b => b.build)), "his own photos, «без рисунка», a service without drawings: nobody asks what to draw");
+    ok([own, none, older].every(r => r.briefs?.some(b => b.build)), "his own photos, «без картинок», a service without drawings: nobody asks what to draw");
     // A page with a drawing is guarded in any later chat, a page without one is edited as before.
     const later4 = await go("Поправь " + edit(1, page4(ride.replace("</svg>", '<use href="https://chuzhoi.ru/a.svg#b"/></svg>'))) + " " + edit(1, page4('<svg viewBox="0 0 9 9"><a href="/x"><path d="M0 0H9"/></a></svg>')), {site: "mak", brief: brief({state: "made", look: LOOK}), onBrief});
     ok(later4.acts.length === 1 && /На сайт не записано/.test(later4.finish.text), "a later edit of the drawing is looked at too, other pages are written as before");
+  }
+  if (want("runs-5")) {
+    install(rosa); install(mak);
+    // The generator is a test double: a real picture with a subject on the right, three at a time.
+    const PLAIN = {...LOOK, hero: {code: "letters", shape: "none", say: "только буквы"}, drawing: {code: "line", floor: 8, say: "одна линия"}}, MADE = {...LOOK, manner: MANNER};
+    const onPictures = (b, data) => { const next = onBrief(b, data); return {...next, ...(data.plain === true ? {pictures: "drawn", look: PLAIN} : data.build ? {pictures: "made", look: MADE} : {})}; };
+    const want5 = {...FIELDS, "about.what": field("пекарня, печём ржаной хлеб в старой печи")}, start5 = more => brief({pictures: "made", pictureLimit: 4, fields: want5, fieldsAll: [...brief({}).fieldsAll, "pages.drawing", "pages.own", "photos", "look.drawing"], ...more});
+    const item = (place, subject, more) => ({place, subject, aspect: "3:2", alt: "Печь и " + place, ...more}), order5 = items => say("site_pictures", {items});
+    const page5 = (img, more = "") => '<div class="pg"><h1>Печём ночью, открываемся в семь</h1>' + img + '<div class="own">7:00–21:00</div><p>Садовый переулок, 4</p><a href="tel:+74951112233">+7 495 111-22-33</a>' + more + "</div>";
+    const hero = '<img src="picture:hero" alt="Огонь в старой печи" style="width:100%;height:400px;object-fit:cover;object-position:75% 50%">', below = '<div style="height:1200px"></div><img src="picture:muka" style="width:300px;height:auto;display:block">';
+    const fine = edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]}), build = say("site_brief", {build: true});
+    const began = Date.now();
+    const good = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в старой печи FAKE:scene=3", {empty: "left"}), item("muka", "ржаная мука на столе FAKE:scene=3"), item("kolos", "ржаной колос FAKE:scene=3"), item("team", "наша команда у печи")] ) + " " + order5([item("hero", "огонь в печи ещё раз"), item("dva", "хлеб на окне FAKE:scene"), item("tri", "печь зимой FAKE:scene")]) + " " + edit(1, page5(hero, below)) + " " + fine, {site: "rosa", brief: start5({}), onBrief: onPictures});
+    const seconds = (Date.now() - began) / 1000, home = rosa.pages.get(1).description_full;
+    ok(/Создаются: hero, muka, kolos/.test(good.finish.text) && /team: людей не создаём/.test(good.finish.text) && /hero: уже заказана/.test(good.finish.text) && /tri: больше 4 картинок/.test(good.finish.text), "ordered all at once, the answer does not wait; people, a second one for the place and what is above the guard are refused");
+    const lines = journal.filter(l => l.includes('"image.')).map(l => JSON.parse(l)), at = e => lines.filter(l => l.event === e).map(l => Date.parse(l.time));
+    ok(at("image.started").slice(0, 3).every(t => t < Math.min(...at("image.generated"))), "three at a time: all of them began before the first was over");
+    ok(!home.includes("picture:") && /src="\/uploads\/all\/\d+\/site-hero-[0-9a-f]{6}\.webp"/.test(home) && /alt="Печь и muka"/.test(home) && /loading="lazy"/.test(home), "the page has the addresses, the words and the loading: " + home.slice(0, 420));
+    const files = [...rosa.files].filter(([path]) => /site-(hero|muka)/.test(path));
+    ok(files.length === 2 && files.every(([, body]) => imageInfo(body)?.format === "webp" && body.length < 245 * 1024) && !rosa.uploads.some(u => /kolos|dva/.test(u.original_name)), "only those that stand on a page are sent, as WebP within the weight: " + files.map(([, b]) => b.length));
+    ok(good.finish.usage.images === 4 && good.acts.filter(a => a.tool === "cms_storage_file_upload").length === 2, "every one made is counted: " + good.finish.usage.images);
+    ok(/Проверка сайта: ошибок не найдено/.test(good.finish.text), "the check has nothing against them: " + good.finish.text.split("Проверка сайта: ").at(-1).slice(0, 300));
+    ok(/Картинки на сайте созданы: «Печь и hero», «Печь и muka»\. Это не фото вашего дела, любую можно заменить своей\./.test(good.finish.text), "told by the program what is made and that it may be replaced");
+    ok(!/No people|Gouache/.test(good.finish.text), "the engine is not given the line of the request");
+    // The heading over the motley side: the one correction.
+    const poor = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:scene")]) + " " + edit(1, page5('<div style="position:relative;height:700px"><img src="picture:hero" alt="Огонь" style="position:absolute;width:100%;height:100%;object-fit:cover;left:0;top:0"><p style="position:absolute;left:66%;top:300px;font-size:30px">Хлеб из старой печи каждый день</p></div>')) + " " + fine, {site: "mak", brief: start5({}), onBrief: onPictures});
+    ok(poor.events.filter(e => /Исправляю ошибки/.test(e)).length === 1 && /лежит на пёстром месте/.test(poor.finish.text.split("Проверка сайта: ").at(-1)), "text on the motley side: one correction, then an honest line: " + poor.finish.text.split("Проверка сайта: ").at(-1).slice(0, 300));
+    const hole = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:scene"), item("muka", "ржаная мука FAKE:crash")]) + " " + edit(2, page5('<img src="picture:muka" alt="Мука">')) + " " + edit(1, page5(hero)) + " " + fine, {site: "rosa", brief: start5({}), onBrief: onPictures});
+    ok(/Не вышли картинки: muka\. Убери их места/.test(hole.finish.text) && rosa.pages.get(2).description_full.includes("О пекарне и людях") && journal.filter(l => l.includes('"image.started"') && l.includes('"run":' + hole.id + ",")).length === 3 && !hole.briefs.some(b => b.plain === true), "one below has failed, asked twice: its place is taken out, no page is written with a hole, the rest stays");
+    // The first screen has no picture: the site is made all the same, drawn by code.
+    install(mak);
+    const lost = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:limit"), item("muka", "ржаная мука FAKE:scene")]) + " " + edit(1, page5(hero)) + " " + edit(1, page5(svg.line.replace("<svg", '<svg style="display:block;width:100%;max-width:700px;height:auto"'))) + " " + fine, {site: "mak", brief: start5({}), onBrief: onPictures});
+    ok(lost.briefs.some(b => b.plain === true) && /Созданных картинок не будет: .*лимит/.test(lost.finish.text) && /рисунок кодом — одна линия, не меньше 8 %/.test(lost.finish.text) && mak.pages.get(1).description_full.includes("<svg"), "the limit is spent: the look for a drawing by code, the build goes on");
+    ok(!/Картинки на сайте созданы/.test(lost.finish.text) && !/исчерпан[^]*исчерпан[^]*исчерпан[^]*исчерпан/.test(lost.events.join("\n")), "nothing is said of pictures that are not there");
+    // «Спрашивать разрешение»: files, each sent by a button of its own.
+    const each = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:scene")]) + " " + say("site_publish", {path: "images/hero.webp"}), {site: "mak", auto: false, brief: start5({build: "each"}), onBrief: onPictures});
+    ok(/Готовы файлы: images\/hero\.webp 1536×1024/.test(each.finish.text) && each.finish.pending?.tool === "site_publish", "asked about every step: the file is ready and waits for its button");
+    // Not signed in on the machine.
+    rmSync(imageLogin, {recursive: true, force: true});
+    const away = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи")]) + " " + edit(1, page5(hero)), {site: "mak", brief: start5({}), onBrief: onPictures});
+    ok(away.briefs.some(b => b.plain === true) && /Созданных картинок не будет: создание картинок временно недоступно/.test(away.finish.text) && !/вход|Codex|ChatGPT/.test(away.finish.text.split("Созданных")[1]), "no sign-in on the machine: the same way out, without the kitchen of it");
   }
   console.log("OK: " + checks + " checks");
   await over();

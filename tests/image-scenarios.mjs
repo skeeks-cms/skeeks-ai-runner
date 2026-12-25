@@ -198,7 +198,7 @@ try {
     images: {codex: {bin, binArgs, auth: {dir: login}}}};
   writeFileSync(configFile, JSON.stringify(base));
   const check = spawnSync(process.execPath, [join(PACKAGE, "bin", "skeeks-ai-executor.mjs"), "check", "--config", configFile], {encoding: "utf8"});
-  ok(/Картинки \(image_generate\): готово — Codex \(подписка ChatGPT\) codex-cli 0\.0\.0-fake, вход из .*; по одной, срок 300 с, память 700 МБ, очередь 3; узлы поставщика не заданы/.test(check.stdout),
+  ok(/Картинки \(image_generate\): готово — Codex \(подписка ChatGPT\) codex-cli 0\.0\.0-fake, вход из .*; до 3 сразу, срок 300 с, память 700 МБ, очередь 3; узлы поставщика не заданы/.test(check.stdout),
     "check: the generator is ready, with its limits, and the missing provider hosts are named");
   writeFileSync(configFile, JSON.stringify({...base, images: {codex: {bin, binArgs, auth: {dir: join(dir, "nowhere")}}}}));
   const serve = spawn(process.execPath, [join(PACKAGE, "bin", "skeeks-ai-executor.mjs"), "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});

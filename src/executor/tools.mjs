@@ -18,6 +18,7 @@ import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
 import {drawingRefusal} from "./drawing.mjs";
+import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
 import {askSections} from "./brief-turn.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
@@ -131,10 +132,12 @@ function restTools(s, target, {note, refuse}) {
           return shrink(await templateExamples(s, args.parent_id, site ? target : null));
         }
         if (isWrite(tool)) {
+          if (site && s.free?.only && s.free.mode === "talk") return refuse(ONLY_TALK);
           const early = site ? tooEarly(s, tool.name, args) : null;
           if (early) return refuse(early);
           const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
           if (odd) return refuse(odd);
+          if (site) { const filled = await withPictures(s, target, args); if (filled.refused) return refuse(filled.refused); args = filled.values; }
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           let made = "";
           if (site && tool.name === "cms_storage_file_upload" && typeof args.base64 === "string") {
@@ -158,6 +161,9 @@ function restTools(s, target, {note, refuse}) {
   ];
 }
 
+/** Of a run the studio pays for nothing comes out but the site (build) or its brief (talk, when the person has nothing to pay with). */
+const ONLY_TALK = "Сейчас идёт только разговор о будущем сайте: его и создание сайта оплачивает студия. Собери бриф, а изменения сделает сборка по кнопке «Собрать сайт».";
+const CLOSED = {build: ["attach_to_answer", "project_transfer_propose", "memory_propose"], talk: ["attach_to_answer", "project_transfer_propose", "image_generate", "site_pictures", "site_publish", "site_compose"]};
 const withNote = (note, answer) => !note ? answer : typeof answer === "string" ? note + "\n" + answer : {...answer, text: note + "\n" + answer.text};
 
 /** A write never runs inside this run: it waits for the employee's confirmation (a new run claims it once), and remembers its target. */
@@ -312,6 +318,8 @@ export function runTools(s) {
       inputSchema: object({prompt: {type: "string", minLength: 3, maxLength: 4000}, references: {type: "array", items: {type: "string"}, maxItems: MAX_REFERENCES},
         aspect: {enum: Object.keys(ASPECTS)}, path: {type: "string"}}, ["prompt"]),
       async call({prompt, references = [], aspect, path}) {
+        // The pictures of a site made by its brief are ordered together, in one manner (site-pictures.mjs).
+        if (s.building && s.brief?.pictures) return refuse(s.brief.pictures === "made" ? "Картинки для сайта закажи одним вызовом site_pictures: так они выйдут в одной манере." : "Для этого сайта картинки не создаются: нарисуй предмет кодом, <svg class=\"drawing\">.");
         const images = s.options.images;
         if (!images) return refuse("Создание картинок на исполнителе не настроено. Не ставь программы для рисования и не отправляй описание на сторонние сайты: скажи сотруднику, что картинку сейчас создать нельзя, и опиши, какой она должна быть.");
         const unavailable = images.unavailable();
@@ -398,7 +406,16 @@ export function runTools(s) {
         "decide — человек написал «решай сам»; off и on — правила проверки, которые человек отменил или вернул; again — другой вид; build: true — начать сборку: программа выберет вид и вернёт всё для вёрстки. Отвечает, чего не хватает и чего не спрашивать.",
       inputSchema: briefSchema(s.brief.kinds, s.brief.fieldsAll),
       async call(args) { const {text, refused} = await siteBrief(s, args, {note}); return refused ? refuse(refused) : say(text); },
-    }] : []),
+    }, ...(s.brief.pictures !== undefined ? [{
+      name: "site_pictures",
+      description: "Создать картинки для сайта проекта, все одним вызовом и до вёрстки. items — [{place — имя места, первая hero; subject — предмет или сцена из слов человека, одной фразой, без стиля; aspect; empty — где ровное пустое поле под текст; alt}]. Манеру, палитру и запреты добавит программа. Ответ сразу: верстай, не дожидаясь, а адрес пиши словом — src=\"picture:hero\" или url(picture:hero).",
+      inputSchema: picturesSchema,
+      async call({items}) {
+        s.imageLimits ??= windows => { const account = s.options.images?.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); };
+        const {text, refused} = await sitePictures(s, items, {note});
+        return refused ? refuse(refused) : say(text);
+      },
+    }] : [])] : []),
     ...(site ? [{
       name: "site_sections_off",
       description: "Снять с сайта ненужные старые разделы (Каталог, Доставка, Новости) все вместе. ids — номера разделов из cms_tree_list. Один раз в конце работы: под ответом появится одна кнопка на все, снимет их программа. Прежнее можно вернуть.",
@@ -427,10 +444,11 @@ export function runTools(s) {
         if (s.pending) return refuse(WAITING(s.pending.tool));
         const ready = await preparePublish(s, args);
         if (typeof ready === "string") return refuse(ready);
-        const odd = ready.args.tree_id !== undefined || ready.args.parent_id !== undefined ? drawingRefusal(ready.content.toString("utf8"), {building: !!s.building, own: ownPath(s)}) : null;
+        const page = ready.args.tree_id !== undefined || ready.args.parent_id !== undefined, odd = page ? drawingRefusal(ready.content.toString("utf8"), {building: !!s.building, own: ownPath(s)}) : null;
         if (odd) return refuse(odd);
         // The employee opens and confirms the same file: it goes with the answer, beside the files the engine attached.
         const attach = () => { s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}]; };
+        if (page) { const filled = await withPictures(s, site, ready.content.toString("utf8")); if (filled.refused) return refuse(filled.refused); ready.content = Buffer.from(filled.values); }
         if (run.auto) return withNote(ready.note, await change(s, site, sending(ready.args, ready.content), {tool: "site_publish", args: ready.args, blob: ready.blob, attach}, {note, refuse}));
         attach();
         return withNote(ready.note, propose(s, {tool: "site_publish", args: ready.args, blob: ready.blob}, true, {note, refuse}));
@@ -468,7 +486,8 @@ export function runTools(s) {
     }] : []),
   ];
   // Whatever a tool answers goes to the engine without the keys of the run: a site may send back the request it got.
-  return tools.map(tool => ({...tool, description: say(tool.description), call: async args => {
+  const closed = s.free?.only ? CLOSED[s.free.mode] : [];
+  return tools.filter(tool => !closed.includes(tool.name)).map(tool => ({...tool, description: say(tool.description), call: async args => {
     try {
       const result = await tool.call(args);
       return typeof result === "string" ? run.hide(result) : {...result, text: run.hide(result.text)};

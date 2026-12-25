@@ -10,6 +10,7 @@ import {existsSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {checks, ok, start, go, draft, call, over, prompt} from "./approval-bench.mjs";
 import {expected} from "../src/executor/brief.mjs";
+import {requestFor} from "../src/executor/site-pictures.mjs";
 import {judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 
 const field = (value, from = "said") => ({value, from});
@@ -28,6 +29,9 @@ try {
     ok(/телефон/.test(rules({}, facts("7:00–21:00", "+74959998877"))) && /часы/.test(rules({}, facts("9:00–18:00"))) && judgeBriefSite(want, ["Пекарня"]).length === 2, "somebody else's phone or hours, and contacts that are nowhere, are errors");
   }
 
+  const asked = requestFor({subject: "Гравюра, свет слева: печь", empty: "left"}, brief({look: own}));
+  ok(/^Гравюра, свет слева: печь\nManner: No people\.\nComposition/.test(asked) && !/Palette|undefined/.test(asked), "a picture: the manner is in the subject, what it never has is from the program");
+
   await start();
   // --- a run ---
   const samples = {"scripts/search.py": "print('x')", "data/a.csv": "A,B\n1,2\n", "references/r.md": "Текст"};
@@ -43,6 +47,9 @@ try {
   const by = await go("Собери пекарню " + call("site_brief", {build: true}) + " " + read({name: "bare"}), {brief: brief({lookBy: undefined}), onBrief, knowledge: {skills: [{name: "bare", description: "x", body: "Голый"}]}});
   ok(/look выбран программой и обязателен/.test(by.finish.text) && by.events.includes("Применяю навык «bare»"), "with the ordinary set all is as before");
   ok(!JSON.stringify({...r.finish, text: ""}).includes(".cache"), "the files are not a part of the work: they are not counted as changes");
+  // The generator cannot work: the look has no first screen of the program to speak of, the work goes on.
+  const off = await go("Собери пекарню " + call("site_brief", {build: true}) + " " + call("site_pictures", {items: [{place: "hero", subject: "печь пекарни", aspect: "16:9", alt: "Печь"}]}), {brief: brief({pictures: "made", pictureLimit: 8}), onBrief: (b, data) => data.plain ? {...b, state: "build", pictures: "drawn", look: []} : onBrief(b, data)});
+  ok(off.status === "succeeded" && !/undefined|Cannot read/.test(off.finish.text), "no generator: the site is made without pictures, nothing breaks");
   console.log("OK: " + checks + " checks");
   await over();
 } catch (error) { await over(error); }

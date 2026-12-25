@@ -14,8 +14,8 @@ import {masked} from "./mask.mjs";
  * each engine's own means (owner decision 20.12.2026: an engine without a generator installed Blender or sent
  * prompts to public sites). The provider (src/images) makes the picture; here is what every provider shares:
  *
- * - one generation at a time on the machine (a queue with a length and a wait limit): the machine is small and
- *   every launch counts in the common memory limit of the launches;
+ * - a few generations at a time on the machine (`parallel`, 3 by default, and a queue with a length and a wait limit): every
+ *   launch counts in the common memory limit of the launches, a small machine sets 1;
  * - the launch through the launch environment (sandbox.run) in an empty temporary folder of the project
  *   (`<project>/tmp/image-*`, removed after; a leftover of a crash goes with the project's temporary files): the
  *   provider sees only that folder, the copied references and its own home with the copied sign-in;
@@ -80,6 +80,7 @@ export function normalizeImages(raw, engines, expand, problems) {
     provider, settings, engine: engine ? r.engine ?? Object.keys(engines).find(key => engines[key] === engine) : null,
     timeoutSeconds: int(r.timeoutSeconds, 300, 30, 1800, "images.timeoutSeconds", problems),
     memoryMb: int(r.memoryMb, 700, 128, 65536, "images.memoryMb", problems),
+    parallel: int(r.parallel, 3, 1, 6, "images.parallel", problems),
     queue: int(r.queue, 3, 0, 20, "images.queue", problems),
     queueWaitSeconds: int(r.queueWaitSeconds, 300, 5, 3600, "images.queueWaitSeconds", problems),
     maxMb: int(r.maxMb, 20, 1, 200, "images.maxMb", problems),
@@ -95,7 +96,8 @@ export class ImageFailure extends Error {
 export async function createImages(cfg, {sandbox, log = null}) {
   log ??= {debug() {}, info() {}, warn() {}, error() {}};
   const provider = await createImageProvider(cfg.provider, cfg.settings);
-  let busy = Promise.resolve(), waiting = 0;
+  const parallel = cfg.parallel ?? 1, line = [];
+  let active = 0;
   const images = {
     provider, config: cfg, state: null,
     /** {ok, version?, problem?}: the program answers its version and the sign-in file is there. */
@@ -111,37 +113,32 @@ export async function createImages(cfg, {sandbox, log = null}) {
       if (!images.state || (!images.state.ok && Date.now() - (images.state.at ?? 0) > 60000)) images.state = {...images.check(), at: Date.now()};
       return images.state.ok ? null : images.state.problem;
     },
-    get waiting() { return waiting; },
+    get waiting() { return active + line.length; },
     /**
      * One picture: {prompt, references: [{name, content}], aspect, tmpRoot, projectId, runId, signal, onQueue, onLimits}
      * → {content, format, width, height, bytes, seconds, waited, usage, message}; throws ImageFailure with a text
      * for the employee, or the signal's reason when the run is stopped.
      */
     async generate(job) {
-      if (waiting > cfg.queue) throw new ImageFailure("Создание картинок занято: одна картинка создаётся и ещё " + (waiting - 1) + " ждут очереди. Попробуйте позже.", "queue");
+      if (active >= parallel && line.length >= cfg.queue) throw new ImageFailure("Создание картинок занято: " + (active === 1 ? "одна картинка создаётся" : "картинок создаётся: " + active) + " и ещё " + line.length + " ждут очереди. Попробуйте позже.", "queue");
       const asked = Date.now();
-      waiting++;
-      const previous = busy;
-      let free;
-      busy = new Promise(resolve => { free = resolve; });
-      try {
-        // In line: one generation at a time on the machine; the wait is bounded and a stopped run leaves the line.
-        if (waiting > 1) job.onQueue?.(waiting - 1);
+      // In line: the wait is bounded and a stopped run leaves the line.
+      if (active < parallel) active++;
+      else {
+        job.onQueue?.(line.length + 1);
         const limit = AbortSignal.timeout(cfg.queueWaitSeconds * 1000);
         await new Promise((resolve, reject) => {
-          const stop = () => { cleanup(); reject(job.signal?.aborted ? job.signal.reason : new ImageFailure("Создание картинок занято больше " + cfg.queueWaitSeconds + " с. Попробуйте позже.", "queue")); };
+          const stop = () => { cleanup(); line.splice(line.indexOf(go), 1); reject(job.signal?.aborted ? job.signal.reason : new ImageFailure("Создание картинок занято больше " + cfg.queueWaitSeconds + " с. Попробуйте позже.", "queue")); };
           const cleanup = () => { job.signal?.removeEventListener("abort", stop); limit.removeEventListener("abort", stop); };
-          if (job.signal?.aborted) return stop();
+          const go = () => { cleanup(); resolve(); };
+          if (job.signal?.aborted) return reject(job.signal.reason);
+          line.push(go);
           job.signal?.addEventListener("abort", stop, {once: true});
           limit.addEventListener("abort", stop, {once: true});
-          previous.then(() => { cleanup(); resolve(); });
         });
-        return await launch(job, Date.now() - asked);
-      } finally {
-        waiting--;
-        // The next one in line starts after this one is over, whatever happened.
-        previous.then(free);
       }
+      // The place goes straight to the next one in line.
+      try { return await launch(job, Date.now() - asked); } finally { const next = line.shift(); if (next) next(); else active--; }
     },
   };
 
