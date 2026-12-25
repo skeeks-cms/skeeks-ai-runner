@@ -25,6 +25,13 @@ export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravit
  * The web is the executor's mediator's; pictures are image_generate's; a subagent's tokens are not in the documented output.
  */
 const DENIED_TOOLS = ["run_command", "manage_task", "search_web", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents", "swarm", "run_workflow", "schedule"];
+/**
+ * The skills the program brings of its own (1.6.4: the names of all it has inside, six of them reach the model): guides to the program itself,
+ * its workflows and swarms. They argue with the skills and the tools of the executor, as those of Codex do (codex.mjs). There is no one switch,
+ * only names; a name a newer version adds is found by tests/antigravity-scenarios.mjs --agy=<program>.
+ */
+const OWN_SKILLS = ["agy-customizations", "antigravity_guide", "automation", "conversations", "document_deliverables", "generative_ui", "mcp-app-development", "memory", "migrate-agent-settings",
+  "migrate-workflows", "permissioned-github", "plugin", "run-workflow", "swarm", "swarm_monitor", "swarm_narrator", "swarm_pane", "theme", "ui-plugin-navigation"];
 const DENY = '{"decision":"deny","reason":"This tool is switched off by the executor. Use the tools of the skeeks MCP server."}';
 /** What no rule allows is refused to the model: without this the program would ask, a headless run cannot, and the turn ends with no word. */
 const ONLY_GRANTED = '{"decision":"deny_unless_prior_grant","reason":"Not allowed in this work. Work in the current folder and with the tools of the skeeks MCP server."}';
@@ -94,6 +101,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
         files: {
           [DATA + "settings.json"]: JSON.stringify(settings, null, 2) + "\n",
           ".gemini/config/hooks.json": JSON.stringify(hooks, null, 2) + "\n",
+          ".gemini/config/skills.json": JSON.stringify({exclude: OWN_SKILLS}, null, 2) + "\n",
           // image_generate may wait in line and then generate for minutes (images.mjs).
           ".gemini/config/mcp_config.json": JSON.stringify({mcpServers: {skeeks: {serverUrl: mcp.url, headers: {Authorization: "Bearer " + mcp.token}, timeoutSeconds: 900,
             // Told to the model at once, as the other engines do: by default it would look for a tool's parameters in a file first.

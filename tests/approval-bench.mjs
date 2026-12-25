@@ -24,7 +24,7 @@ export const ROOT = join(dir, "workspaces"), BRIDGE = randomBytes(24).toString("
 /** --engine=antigravity: the same orders through the adapter of Antigravity and its test double (fake-antigravity.mjs), under the name «test». */
 const agyLogin = join(dir, "agy-login", ".gemini", "antigravity-cli");
 if (flag("engine") === "antigravity") { mkdirSync(agyLogin, {recursive: true}); writeFileSync(join(agyLogin, "antigravity-oauth-token"), "fake", {mode: 0o600}); }
-const ENGINE = flag("engine") !== "antigravity" ? {test: {enabled: true, mode: "folder", network: false}} : {antigravity: {enabled: true, mode: "folder", id: "test", network: false, ownerUserIds: [1],
+const ENGINE = flag("engine") !== "antigravity" ? {test: {enabled: true, mode: "folder", network: false}} : {antigravity: {enabled: true, mode: "folder", id: "test", network: false, ownerUserIds: [1], env: {FAKE_AGY_ORDERS: "1"},
   auth: {type: "subscription", dir: join(dir, "agy-login")}, ...(process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
     : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-antigravity.mjs")]})}};
 export let checks = 0;

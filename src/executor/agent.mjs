@@ -118,7 +118,7 @@ export function knowledge(source = {}) {
     if (typeof skill?.name === "string" && typeof skill.body === "string") {
       // Files of a skill (samples): only their names come here, the text is asked for one by one (agentSkillFile).
       const files = Array.isArray(skill.files) ? skill.files.filter(file => typeof file === "string") : [];
-      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body, ...(files.length ? {files, code: skill.name} : {})});
+      skills.set("skeeks/" + skill.name, {description: String(skill.description || skill.name), body: skill.body, ...(typeof skill.label === "string" && skill.label ? {label: skill.label} : {}), ...(files.length ? {files, code: skill.name} : {})});
     }
   }
   for (const match of String(source.projectSkills ?? "").matchAll(/^## (.+)\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)) {
@@ -512,7 +512,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {brief: 2});
+  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
@@ -535,10 +535,16 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The studio pays for this run (cms-ai-service, SiteBuild): {mode: "build"|"talk", only} — with `only` nothing but the site or its brief comes out of it.
   s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
-  s.engine = engines(chat.engine, chat.owner_id, run.service?.id);
+  // A confirmed step of a build where every change is asked for: the build goes on in this run.
+  s.building = !!s.brief && s.brief.state === "build" && !!job.confirmed;
+  // A build of a site may run on another engine than its chat (cms-ai-service, SiteBuild::strong); the choice of the chat stays.
+  const engineId = typeof job.engine === "string" && job.engine ? job.engine : chat.engine;
+  // It is made by the brief, in a session of its own: neither the talk of the chat, maybe of another model, gets into it, nor it into the chat.
+  s.ownSession = !!s.brief?.build || s.building;
+  s.engine = engines(engineId, chat.owner_id, run.service?.id);
   // An engine by one person's subscription never works for a client, whoever the client's number belongs to.
   if (s.engine?.personal && s.audience !== "employee") s.engine = null;
-  s.chatId = Number(chat.id); s.engineSession = chat.engine_sessions?.[chat.engine] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
+  s.chatId = Number(chat.id); s.engineSession = s.ownSession ? "build" : chat.engine_sessions?.[engineId] ?? null; s.catalogRevs = chat.catalog_revs ?? {};
   s.history = chat.history; s.files = chat.files;
   // The record whose card the chat was opened from; an older service gives only a company, by its number.
   s.about = recordContext(job.record); s.company = Number(chat.company_id) || null;

@@ -15,6 +15,7 @@ import {createImages} from "./images.mjs";
 import {codeRevision} from "./revision.mjs";
 import {deliveryTargets} from "./targets.mjs";
 import {createWebView} from "./web-view.mjs";
+import {createTalk} from "./talk.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -111,6 +112,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   const key = (service, id) => service.id + ":" + id;
   const runsOf = service => [...runs.values()].filter(run => run.service === service).length;
   let draining = false, drained = null;
+  // A talk with a guest of the site: its own places, never those of runs (talk.mjs).
+  const talk = config.talk ? createTalk({config: config.talk, log}) : null;
   // The code this process runs, read once at start: a checkout moved on later does not change it (ops/install.sh compares).
   const code = {...codeRevision(), startedAt: new Date().toISOString()};
 
@@ -216,6 +219,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
       images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem,
+      talk: talk ? talk.state() : undefined,
       contract: CONTRACTS,
       code: {version: code.version, commit: code.commit, short: code.short, startedAt: code.startedAt}};
   }
@@ -266,6 +270,11 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
         }
         const [status, data] = accept(delivery, token, service);
         return send(status, data);
+      }
+      if (req.method === "POST" && url.pathname === "/talk" && talk) {
+        if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
+        try { return send(200, await talk.talk(await body(req))); }
+        catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request", ...(error.usage ? {usage: error.usage} : {})}); }
       }
       const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
       if (req.method === "GET" && match) return send(200, status(Number(match[1]), service));

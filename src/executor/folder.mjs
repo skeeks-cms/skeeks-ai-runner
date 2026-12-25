@@ -38,7 +38,7 @@ import {accessOf, composePrompt} from "./prompt.mjs";
 /** A continuation after the check of the site needs at least this much of the run's term. */
 const CONTINUE_SECONDS = 180;
 const SESSION = /^[A-Za-z0-9_.:-]{1,128}$/;
-const POINTER = "skeeks-session.json";
+const POINTER = "skeeks-session.json", BUILD_POINTER = "skeeks-session-build.json";
 const size = value => JSON.stringify(value ?? "").length;
 const mcpInstructions = run => "Инструменты исполнителя SkeekS AI: " + (run.target ? "CRM и сайт с правами сотрудника, " : "") + (run.targets.site ? "сайт проекта (site_*), " : "") + "браузер, картинки (image_generate — единственный способ создать картинку), вложения ответа. " +
   "Не хватает возможности — скажи сотруднику и предложи вариант; не ставь тяжёлые программы и не отправляй данные на сторонние сайты.";
@@ -82,10 +82,11 @@ const DAILY = {user: "сотрудник", assistant: "ты"};
  */
 function missed(s, pointer, session) {
   const {run} = s, seen = Number(pointer.seen) || 0, fresh = !session, now = Number(s.messageId);
-  const messages = (s.history ?? []).filter(m => Number(m.id) < now && (run.auto ? fresh || (m.approval !== "auto" && Number(m.id) > seen) : m.approval === "auto" && Number(m.id) > seen))
+  // A build is made by its brief: what was talked over before is not its order.
+  const messages = s.ownSession ? [] : (s.history ?? []).filter(m => Number(m.id) < now && (run.auto ? fresh || (m.approval !== "auto" && Number(m.id) > seen) : m.approval === "auto" && Number(m.id) > seen))
     .slice(-30).map(m => ({[DAILY[m.role] ?? m.role]: String(m.text ?? "").slice(0, 2000)}));
   // The other mode's changes; `ask` — confirmed with the button in the ordinary mode, its own session was told of them.
-  const done = s.siteDone.filter(a => a.run !== run.id && ((run.auto && fresh) || ((a.mode === "ask") === run.auto && a.id > (Number(pointer.act) || 0)))).map(doneLine);
+  const done = s.siteDone.filter(a => a.run !== run.id && ((run.auto && fresh) || ((a.mode === "ask") === run.auto && a.id > (Number(pointer.act) || 0)) || (a.build && !s.ownSession && a.id > (Number(pointer.act) || 0)) || (s.ownSession && fresh))).map(doneLine);
   const back = s.siteReverted.filter(a => a.run > (Number(pointer.back) || 0));
   const lines = [];
   if (messages.length) lines.push("", run.auto ? "## Прежняя переписка этого чата" : "## Переписка, пока действовал режим «Подтверждать за меня»",
@@ -117,9 +118,9 @@ export function crashText(id, result) {
   return "Движок «" + id + "» прервал работу через " + duration(result.seconds ?? 0) + ": " + why + ". Хвост вывода программы сохранён в журнале исполнителя; попробуйте повторить поручение или сообщите администратору.";
 }
 
-export async function readPointer(home) {
+export async function readPointer(home, name = POINTER) {
   try {
-    const data = JSON.parse(await readFile(join(home, POINTER), "utf8"));
+    const data = JSON.parse(await readFile(join(home, name), "utf8"));
     return typeof data?.session === "string" && SESSION.test(data.session) ? data : {};
   } catch { return {}; }
 }
@@ -208,12 +209,13 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   run.event("Обдумываю поручение", "thinking");
   const home = join(ws.engineDir, engine.home);
   await mkdir(home, {recursive: true, mode: 0o700});
-  const pointer = await readPointer(home);
+  // A build has a session for its order only: the next step of it goes on, another try begins anew.
+  const slot = s.ownSession ? BUILD_POINTER : POINTER, kept = await readPointer(home, slot), pointer = s.ownSession && kept.order !== messageId ? {} : kept;
   let session = pointer.session ?? null;
   // An engine that reports the cost of its whole session: what earlier runs spent is kept next to the session.
   let sessionCost = Number(pointer.cost) || 0;
   let sessionTotals = pointer.totals && typeof pointer.totals === "object" ? pointer.totals : null;
-  const savePointer = () => writeFile(join(home, POINTER), JSON.stringify({session, engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined, ...told,
+  const savePointer = () => writeFile(join(home, slot), JSON.stringify({session, ...(s.ownSession ? {order: messageId} : {}), engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined, ...told,
     prompt: told.prompt ?? undefined}), {mode: 0o600});
   // The last message and the last change of the site this session knows of (missed()); moved on once a turn has really worked.
   let told = {seen: Number(pointer.seen) || undefined, act: Number(pointer.act) || undefined, back: Number(pointer.back) || undefined,
@@ -517,6 +519,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     }
   }
 
+  // The first site of a project is worth a second round: the one after it would only push the errors about.
+  const rounds = () => s.building && s.brief?.first ? 2 : 1;
   const say = s.say ?? (t => t), again = (text, short) => turn({prompt: session ? text : text + "\n\n" + say("Исходное поручение: ") + message, message: short}, !!session);
   let answer = await turn({prompt: message, message}, false), checked = null;
   for (turns = 1; ;) {
@@ -533,11 +537,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     await (s.acting ?? null);
     checked = s.siteChanged?.size ? await run.step(async () => finalCheck(s, {unavailable: await browserUnavailable(s.options.browser ?? {})}), 0) : null;
     if (run.notes.length && turns < 6 && !s.pending) continue;
-    if (!checked?.fresh.length || s.siteContinued || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
-    s.siteContinued = true;
+    if (!checked?.fresh.length || (s.siteContinued | 0) >= rounds() || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
+    s.siteContinued = (s.siteContinued | 0) + 1;
     turns++;
     run.event("Исправляю ошибки, которые нашла проверка сайта", "thinking");
-    const former = answer, text = run.hide(continuation(checked.engine));
+    const former = answer, text = run.hide(continuation(checked.engine, s.siteContinued >= rounds()));
     try { answer = await again(text, text); }
     catch (error) {
       // The work was done before this turn: a trouble of the engine here does not take its answer away.

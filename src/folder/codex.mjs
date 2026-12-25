@@ -34,7 +34,8 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       // Plugins and apps of the ChatGPT account are not for an engine of the executor: CRM and sites come through its
       // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
       // cache/codex_apps_tools — about 45 MB) in CODEX_HOME, that is in every chat's engine folder.
-      config.push("", "[features]", ...DISABLED_FEATURES.map(name => name + " = false"));
+      // Its own generator of pictures and its built-in skills (imagegen and others) argue with the tools and the skills of the executor: one shared generator, one way to make a site.
+      config.push("", "[features]", ...DISABLED_FEATURES.map(name => name + " = false"), "image_generation = false", "", "[skills.bundled]", "enabled = false");
       config.push("", "[mcp_servers.skeeks]", "url = " + toml(mcp.url), 'bearer_token_env_var = "SKEEKS_AI_MCP_TOKEN"', "startup_timeout_sec = 20", "tool_timeout_sec = 900",
         // The executor's tools are never held for Codex's own approval: what they may do is decided by the service
         // (a write becomes a confirmation of the employee). The turn waits for the server instead of starting without it.

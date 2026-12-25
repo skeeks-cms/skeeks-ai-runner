@@ -19,7 +19,7 @@
  * (the earlier runs too); input_tokens is what came past the cache. Every launch first checks what the executor must give it.
  */
 import {spawn, spawnSync} from "node:child_process";
-import {existsSync, readFileSync, writeFileSync} from "node:fs";
+import {existsSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import http from "node:http";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
@@ -41,6 +41,7 @@ const broken = [];
 if (value("--input-format") !== "stream-json" || value("--output-format") !== "stream-json" || value("--mode") !== "accept-edits" || !prompt) broken.push("arguments " + args.join(" "));
 if (args.some(a => ["-p", "--dangerously-skip-permissions", "--sandbox"].includes(a))) broken.push("a forbidden flag");
 if (settings.useG1Credits !== false || !["command(*)", "read_url(*)", "execute_url(*)"].every(rule => settings.permissions.deny.includes(rule))) broken.push("settings");
+if (!["agy-customizations", "run-workflow", "swarm_pane"].every(name => read(config, "skills.json").exclude.includes(name))) broken.push("skills of its own");
 if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") broken.push("updates are on");
 for (const name of ["SKEEKS_AI_EXECUTOR_CONFIG", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]) if (process.env[name]) broken.push("variable " + name);
 
@@ -86,10 +87,12 @@ const rpc = (method, params) => new Promise((resolve, reject) => {
 });
 // Only the order itself: the former talk of the chat, with its former orders, is a part of the prompt too.
 const order = prompt.split(/^## Поручение (?:сотрудника|пользователя)$/m).at(-1);
-if (/#(?:mcp|mcpfull|mcplist|fwrite|fread|prompthas|promptdump|seek|sleep|later|remember|twice|steps|hang)\b/.test(order) || existsSync(join(data, "fake-agent", "session.json"))) {
+if (process.env.FAKE_AGY_ORDERS || /#(?:mcp|mcpfull|mcplist|fwrite|fread|prompthas|promptdump|seek|sleep|later|remember|twice|steps|hang)\b/.test(order) || readdirSync(data).some(name => name.startsWith("fake-agent-"))) {
+  // Every conversation of the program is apart: a folder of the test engine for each.
+  const room = join(data, "fake-agent-" + id), former = join(room, "session.json");
   const agent = spawn(process.execPath, [fileURLToPath(new URL("../src/folder/test-agent.mjs", import.meta.url))], {stdio: ["pipe", "pipe", "inherit"],
-    env: {...process.env, SKEEKS_AI_TEST_HOME: join(data, "fake-agent"), SKEEKS_AI_PROJECT: "", SKEEKS_AI_MCP_URL: server.serverUrl, SKEEKS_AI_MCP_TOKEN: server.headers.Authorization.slice(7)}});
-  agent.stdin.end(JSON.stringify({prompt, message: order, session: value("--conversation") && existsSync(join(data, "fake-agent", "session.json")) ? JSON.parse(readFileSync(join(data, "fake-agent", "session.json"), "utf8")).id : null, resumed: false}));
+    env: {...process.env, SKEEKS_AI_TEST_HOME: room, SKEEKS_AI_PROJECT: "", SKEEKS_AI_MCP_URL: server.serverUrl, SKEEKS_AI_MCP_TOKEN: server.headers.Authorization.slice(7)}});
+  agent.stdin.end(JSON.stringify({prompt, message: order, session: value("--conversation") && existsSync(former) ? JSON.parse(readFileSync(former, "utf8")).id : null, resumed: false}));
   let answer = "";
   for await (const line of createInterface({input: agent.stdout})) {
     const event = JSON.parse(line);

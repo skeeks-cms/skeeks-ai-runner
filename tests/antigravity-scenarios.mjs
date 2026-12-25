@@ -3,6 +3,7 @@
  * service (bridge) in this process, the executor as a child process, a test double of `agy` (tests/fake-antigravity.mjs).
  *
  *   node tests/antigravity-scenarios.mjs [--mode=none|linux] [--playwright=<module> --channel=chrome]
+ *   node tests/antigravity-scenarios.mjs --agy=<the real program>   (Linux, the closed environment) — antigravity-real.mjs instead of the double
  *
  * A page's picture for the model needs a real browser (--playwright); without it that check is skipped and said so.
  *
@@ -13,7 +14,7 @@ import http from "node:http";
 import {spawn, spawnSync} from "node:child_process";
 import {existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync} from "node:fs";
 import {tmpdir, homedir} from "node:os";
-import {join} from "node:path";
+import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {randomBytes} from "node:crypto";
 import {managerEnvironment} from "../src/executor/sandbox/linux.mjs";
@@ -42,7 +43,7 @@ const bridge = async (req, res) => {
   const data = JSON.parse(text), r = runs.get(data.run);
   if (!r || r.lease !== data.lease) return send(404, {});
   switch (data.op) {
-    case "agentStart": return send(200, {message: r.message, messageId: 1, confirmed: null, state: {}, cancel: false, model: r.model ?? null, effort: null, redelivered: false,
+    case "agentStart": return send(200, {message: r.message, messageId: 1, confirmed: null, state: {}, cancel: false, model: r.model ?? null, effort: null, redelivered: false, ...(r.order ? {engine: r.order} : {}),
       audience: r.audience, knowledge: {globalRules: "", skills: [{name: "site-look", description: "Вид сайта", body: "Текст навыка site-look"}], projectRules: "", projectSkills: ""}});
     case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine, engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: null, pending: null});
     case "agentEvent": r.events.push(data.type + ": " + data.text); return send(200, {cancel: r.cancel, notes: []});
@@ -66,9 +67,11 @@ const codexLogin = join(dir, "codex-login");
 mkdirSync(codexLogin);
 writeFileSync(join(codexLogin, "auth.json"), "{}", {mode: 0o600});
 const codex = process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-codex.mjs")]} : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-codex.mjs")]};
-const program = process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
+const AGY = flag("agy") ? resolve(flag("agy")) : null;
+if (AGY && !closed) { console.log("--agy: only on Linux, in the closed environment"); process.exit(2); }
+const program = AGY ? {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "agy-with-model.mjs"), AGY]} : process.platform === "win32" ? {bin: process.execPath, binArgs: [join(PACKAGE, "tests", "fake-antigravity.mjs")]}
   : {bin: "/bin/sh", binArgs: [join(PACKAGE, "tests", "fake-node"), join(PACKAGE, "tests", "fake-antigravity.mjs")]};
-const engine = (owner, login) => ({enabled: true, mode: "folder", ...program, network: false, ownerUserIds: [owner], auth: {type: "subscription", dir: login}});
+const engine = (owner, login) => ({enabled: true, mode: "folder", ...program, network: AGY ? {allow: []} : false, ownerUserIds: [owner], auth: {type: "subscription", dir: login}});
 const config = {
   listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile},
   // Another service: its employee 1 is another person.
@@ -79,7 +82,9 @@ const config = {
     // Another engine for everybody (an empty list): the services are not told apart.
     "opencode-all": {enabled: true, mode: "folder", ...program, network: false, ownerUserIds: []}},
   browser: {enabled: true, playwright: flag("playwright") ?? fileURLToPath(new URL("./fake-playwright", import.meta.url)), ...(flag("channel") ? {channel: flag("channel")} : {})}, images: {codex: {bin: codex.bin, binArgs: codex.binArgs, auth: {dir: codexLogin}}}, workspaces: {root: join(dir, "workspaces"), quota: {diskFullPercent: 100}},
-  sandbox: {mode: MODE, limits: {memoryMb: 512, tasks: 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, "")]}}, log: {level: "debug"},
+  sandbox: {mode: MODE, limits: {memoryMb: AGY ? 1500 : 512, tasks: AGY ? 256 : 128}, linux: {readOnlyPaths: [PACKAGE.replace(/[\\/]$/, ""), ...(AGY ? [dirname(AGY)] : [])]},
+    // The real program must reach nobody: whatever it asks for is refused and written down.
+    ...(AGY ? {network: {internet: "off", packageIndexes: [], deny: ["play.googleapis.com"]}} : {})}, log: {level: "debug"},
 };
 const configFile = join(dir, "executor.json"), journal = [];
 writeFileSync(configFile, JSON.stringify(config));
@@ -94,7 +99,7 @@ async function start(run, message, extra) {
   if (res.status !== 202) throw new Error("FAILED: delivery of run " + run + " — " + res.status + " " + await res.text());
   return r;
 }
-const finished = r => waitFor(() => r.finish, 30000, "finish of run " + r.id).then(() => r);
+const finished = r => waitFor(() => r.finish, AGY ? 120000 : 30000, "finish of run " + r.id).then(() => r);
 const go = async (...a) => finished(await start(...a));
 async function stopDuringTool(run, chat) {
   const r = await start(run, "Долгая работа FAKE:longtool", {chat, engine: "antigravity"});
@@ -105,8 +110,9 @@ async function stopDuringTool(run, chat) {
 
 try {
   await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 45000, "executor listens");
+  if (AGY) await (await import("./antigravity-real.mjs")).realChecks({ok, go, start, finished, waitFor, AGY_TOKEN, file: (chat, ...path) => join(dir, "workspaces", "projects", "6", "chats", String(chat), "work", ...path)});
   // --- Antigravity by a personal subscription (src/folder/antigravity.mjs, a test double of agy) ---
-  {
+  else {
     const agy = {engine: "antigravity"}, said = u => [u?.input, u?.cached, u?.output, u?.calls].join();
     const a1 = await go(400, "Привет FAKE:search", {...agy, chat: 3400, model: "gemini-4-neon"});
     ok(a1.status === "succeeded" && /модель gemini-4-neon-high\. поиск запрещён$/.test(a1.finish.text) && a1.events.filter(e => /Правлю файл один.txt/.test(e)).length === 1,
@@ -133,6 +139,12 @@ try {
     ok(stand.status === "failed" && /^Профиль движка/.test(stand.finish.text) && !/^Профиль движка/.test(common.finish.text) && journal.some(l => l.includes('"engine.started"') && l.includes('"run":413')),
       "a user with the owner's number of another service is refused; an engine with an empty list of owners is open to every service");
     ok(unsigned.status === "failed" && /^Antigravity не вошёл в аккаунт/.test(unsigned.finish.text), "Antigravity without the sign-in file: the owner is told to sign in");
+
+    // An order may name an engine of its own (a build of a site): the same person, the same rules, whatever the chat works with.
+    const own = await go(430, "Собери", {chat: 3430, engine: "opencode-all", order: "antigravity"}), foreign = await go(431, "Собери", {chat: 3431, engine: "antigravity", order: "antigravity-other"}),
+      guest = await go(432, "Собери", {chat: 3432, engine: "opencode-all", order: "antigravity", audience: "client"});
+    ok(own.status === "succeeded" && /^Подставной Antigravity/.test(own.finish.text) && [foreign, guest].every(r => r.status === "failed" && /^Профиль движка/.test(r.finish.text)),
+      "the engine of the order, not of the chat: the owner's works, another person's and a client's order on it is refused");
 
     // The sign-in: the environment does not hide it from a command (the program needs the file), the rules of the program do.
     const steal = await go(414, "Работа FAKE:steal", {...agy, chat: 3414});
