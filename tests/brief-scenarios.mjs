@@ -8,7 +8,7 @@
  * The parts do not depend on each other and may go at the same time. Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
-import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, prompt, call, write, over, flag} from "./approval-bench.mjs";
+import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, prompt, call, write, over, flag, revert} from "./approval-bench.mjs";
 import {commonIdea, expected, heardAs, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
 import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
@@ -131,7 +131,11 @@ try {
     site.page = path => {
       if (path.startsWith("/net-takoi-")) return 404;
       if (/^\/(uploads|assets)\//.test(path)) return null;
+      // As the real site does: a section that is off still opens by its address and stays in the map, one that leads elsewhere does neither (quick site of the stand, 25.12.2026).
+      const leads = p => p.redirect_tree_id && !site.leaky;
+      if (path === "/sitemap.xml") return "<urlset>" + [...site.pages.values()].filter(p => !leads(p)).map(p => "<url><loc>https://" + site.code + ".example" + p.path + "</loc></url>").join("") + "</urlset>";
       const found = [...site.pages.values()].find(p => p.path === path);
+      if (found && leads(found)) return 301;
       return found ? "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + found.name + "</title><meta name=\"description\" content=\"Хлеб\"><link rel=\"stylesheet\" href=\"https:" + LOOK.fonts.css.replace(/&/g, "&amp;") + "\"><style>" + CSS + "</style></head><body>" + HEAD + "<main>" + found.description_full + "</main></body></html>" : null;
     };
   };
@@ -193,11 +197,22 @@ try {
     ok(one.finish.pending.args.ids.join() === "5,6" && one.acts.every(a => a.args.id !== 5) && mak.pages.get(5).published !== false, "nothing is taken off without the button");
     const off = await press(one);
     ok(off.acts.map(a => a.args.id + ":" + a.args.publish + ":" + a.state).join() === "5:false:done,6:false:done" && off.acts.every(a => a.beforeKey) && new Set(off.acts.map(a => a.ref)).size === 2, "one button, each section with its own way back");
-    ok(/Сняты с сайта: «Каталог», «Новости»\./.test(off.finish.text) && !off.finish.usage && !/Тестовый ответ/.test(off.finish.text), "done by the program, the model was not started: " + off.finish.text);
-    for (const id of [5, 6]) mak.pages.get(id).published = false;
+    ok(off.acts.every(a => a.args.attributes?.redirect_tree_id === 1 && a.args.attributes.redirect_code === 301) && [5, 6].every(id => mak.pages.get(id).active === "N" && mak.pages.get(id).redirect_tree_id === 1), "off means led away: a permanent redirect to the main page goes with it");
+    ok(/Сняты с сайта: «Каталог», «Новости»\. Старые адреса ведут на главную\./.test(off.finish.text) && !off.finish.usage && !/Тестовый ответ/.test(off.finish.text), "done by the program, the model was not started: " + off.finish.text);
     const twice = await press(one);
     ok(!twice.acts.length && /Сняты с сайта/.test(twice.finish.text), "what is off already is passed over");
-    Object.assign(mak.pages.get(5), {published: true, active: "Y"}); mak.pages.delete(6);
+    const back = await revert(one);
+    ok([5, 6].every(id => mak.pages.get(id).active === "Y" && !mak.pages.get(id).redirect_tree_id), "«Вернуть как было»: they are on the site and lead nowhere again: " + back.finish.text);
+    // Taken off the menu alone, as it was before: the button finishes the work. The site that does not lead away is told of.
+    Object.assign(mak.pages.get(5), {active: "N"});
+    const old = await press(one);
+    ok(old.acts.length === 2 && mak.pages.get(5).redirect_tree_id === 1, "a section that is only out of the menu is led away as well");
+    for (const id of [5, 6]) Object.assign(mak.pages.get(id), {active: "Y", redirect_tree_id: null});
+    mak.leaky = true;
+    const open = await press(one);
+    mak.leaky = false;
+    ok(/По прямому адресу ещё открываются: «Каталог», «Новости»/.test(open.finish.text) && /В карте сайта пока остались: «Каталог», «Новости»/.test(open.finish.text) && !/ведут на главную/.test(open.finish.text), "the address itself is asked, not the answer of the API: " + open.finish.text);
+    Object.assign(mak.pages.get(5), {active: "Y", redirect_tree_id: null}); mak.pages.delete(6);
     const half = await press(one);
     ok(half.acts.length === 1 && /Сняты с сайта: «Каталог»/.test(half.finish.text) && /Не сняты: «Новости»/.test(half.finish.text), "a break in the middle is told: " + half.finish.text);
   }
@@ -219,6 +234,10 @@ try {
     const back = again.finish.text.split("Проверка сайта: ").at(-1);
     ok(/осталась 1 ошибка|осталось \d+ ошиб/.test(back) && /телефон \+7 495 999-88-77 не тот/.test(back) && !/Снимите/.test(back), "the person has said no — they are checked again: " + back.slice(0, 220));
     ok(again.events.some(e => /Исправляю ошибки/.test(e)), "and are worth the correction");
+    // What lies in a section goes with it.
+    rosa.pages.set(7, {id: 7, pid: 5, name: "Торты", path: "/catalog/torty", active: "Y", published: true, is_index: 1, description_full: "<h1>Торты</h1>"});
+    const deep = await go("Сними каталог " + say("site_sections_off", {ids: [5]}), {site: "rosa", brief: brief({}), onBrief});
+    ok(deep.finish.pending.args.names.join() === "Каталог,Торты", "what lies in a section goes with it, and is named on the button");
   }
   console.log("OK: " + checks + " checks");
   await over();
