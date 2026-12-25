@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {judgeDrawing} from "./drawing.mjs";
+import {judgePictures} from "./picture-rules.mjs";
 
 /**
  * What of the measured page is an error, what is a remark, and how it is told (README, «Проверка сайта»). No browser and no network
@@ -188,6 +189,7 @@ export function judgeBrief(want, facts, seen, {page, view}) {
   for (const secret of want.secrets ?? []) if (secret.find.test(facts.text)) add("error", "личное из файла", secret.what, "на странице " + secret.what + " из файла человека: он не разрешал это показывать", "убери со страницы; нужно на сайте — сначала спроси человека");
   if (seen.empty.length) add("error", "пустое место", seen.empty.join(), "подпись без значения: " + seen.empty.map(quote).join(", "), "впиши значение из брифа или убери подпись; заводскую страницу замени своей");
   if (seen.running.length && view === "desktop") add("error", "движение", "running", "движение не остановлено для тех, кто его отключил: " + seen.running.map(quote).join(", "), "все анимации — только внутри @media (prefers-reduced-motion: no-preference)");
+  if (want.made && facts.pictures) judgePictures(want.made, facts.pictures, facts.texts ?? [], view, (level, key, what, fix) => add(level, "картинки", key, what, fix));
   if (main) judgeDrawing(want, facts.drawing, view, (level, key, what, fix) => add(level, "рисунок", key, what, fix));
   if (view !== "desktop") return out;
   if (want.fonts && seen.headFont && (main || seen.made)) {

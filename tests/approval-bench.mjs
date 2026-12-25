@@ -136,7 +136,16 @@ export const PORT = 21000 + Math.floor(Math.random() * 900), EXEC = "http://127.
 export const keyFile = join(dir, "bridge.key"), configFile = join(dir, "executor.json");
 writeFileSync(keyFile, BRIDGE);
 try { chmodSync(keyFile, 0o600); } catch {}
-writeFileSync(configFile, JSON.stringify({
+/** The generator of pictures is a test double of Codex; without this it is not set up at all. `pictures()` — before start(). */
+export const imageLogin = join(dir, "image-login");
+let generator = null;
+export function pictures(more = {}) {
+  const fake = join(PACKAGE, "tests", "fake-codex.mjs"), win = process.platform === "win32";
+  mkdirSync(imageLogin, {recursive: true});
+  writeFileSync(join(imageLogin, "auth.json"), "{}", {mode: 0o600});
+  generator = {images: {codex: {bin: win ? process.execPath : "/bin/sh", binArgs: win ? [fake] : [join(PACKAGE, "tests", "fake-node"), fake], auth: {dir: imageLogin}}, ...more}};
+}
+const settings = () => writeFileSync(configFile, JSON.stringify({...generator,
   listen: {host: "127.0.0.1", port: PORT}, service: {url: SERVICE, bridgeKeyFile: keyFile, sites: {hosts: ["*.sites.localhost"], stand: true}},
   runs: {maxConcurrent: 16, heartbeatSeconds: 1, contactTimeoutSeconds: 10, stepTimeoutSeconds: 20, drainSeconds: 1, finishRetrySeconds: [0.2], settleSeconds: 3},
   engines: {test: {enabled: true, mode: "folder", network: false}, "test-steps": {enabled: true}}, browser: flag("playwright") ? {enabled: true, playwright: flag("playwright"), channel: flag("channel") ?? "", check: JSON.parse(flag("check") ?? "{}")} : {enabled: false}, attachments: {python: PYTHON},
@@ -145,6 +154,7 @@ writeFileSync(configFile, JSON.stringify({
 export const journal = [];
 export let executor;
 export async function start() {
+  settings();
   executor = spawn(process.execPath, [BIN, "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
   for (const stream of [executor.stdout, executor.stderr]) stream.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
   await waitFor(() => fetch(EXEC + "/health/live").then(r => r.ok, () => false), 60000, "the executor listens");

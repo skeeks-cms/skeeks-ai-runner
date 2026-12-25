@@ -1,6 +1,6 @@
 """A picture for a web page: not larger than the asked side, WebP when that is smaller (pictures.mjs).
 
-argv: the longest side, "keep" (the format stays) or "webp". The picture comes on stdin; stdout is one line of JSON and,
+argv: the longest side, "keep" (the format stays), "webp" or "site" (always WebP, not heavier than the third argument, with the focus of the picture). The picture comes on stdin; stdout is one line of JSON and,
 when there is a new picture, its bytes. Whatever is not surely safe to change is left alone: {"same": reason}.
 """
 import io
@@ -13,6 +13,44 @@ def answer(head, body=b""):
     sys.exit(0)
 
 
+def focus(image):
+    """The narrowest band across and down that holds 70 % of the detail: [left, right, top, bottom] in shares."""
+    from PIL import Image, ImageFilter
+    small = image.convert("L").resize((96, 96), Image.BILINEAR).filter(ImageFilter.FIND_EDGES).crop((2, 2, 94, 94))
+    cells = list(small.getdata())
+    n, edges = small.width, []
+    for lines in ([sum(cells[y * n + x] for y in range(n)) for x in range(n)], [sum(cells[y * n + x] for x in range(n)) for y in range(n)]):
+        # The even noise of the paper is no subject.
+        base = sorted(lines)[n // 5]
+        lines = [max(0, v - base) for v in lines]
+        total, best = sum(lines), (0, n)
+        if total:
+            left, held = 0, 0
+            for right in range(n):
+                held += lines[right]
+                while held - lines[left] >= total * 0.7:
+                    held -= lines[left]
+                    left += 1
+                if held >= total * 0.7 and right + 1 - left < best[1] - best[0]:
+                    best = (left, right + 1)
+        edges += [round(best[0] / n, 3), round(best[1] / n, 3)]
+    return edges
+
+
+def site(image, side, limit):
+    from PIL import Image, ImageOps
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    image.thumbnail((side, side), Image.LANCZOS)
+    where = focus(image)
+    while True:
+        for quality in (84, 76, 68, 60, 52):
+            out = io.BytesIO()
+            image.save(out, "WEBP", quality=quality, method=4)
+            if out.tell() <= limit or (quality == 52 and max(image.size) < 700):
+                answer({"format": "webp", "width": image.width, "height": image.height, "size": out.tell(), "focus": where}, out.getvalue())
+        image = image.resize((max(1, image.width * 4 // 5), max(1, image.height * 4 // 5)), Image.LANCZOS)
+
+
 def main():
     from PIL import Image, ImageOps
     side, keep = int(sys.argv[1]), sys.argv[2] == "keep"
@@ -20,6 +58,8 @@ def main():
     Image.MAX_IMAGE_PIXELS = None
     image = Image.open(io.BytesIO(data))
     kind = image.format
+    if sys.argv[2] == "site" and image.width * image.height <= 40_000_000:
+        site(image, side, int(sys.argv[3]))
     if kind not in ("PNG", "JPEG", "WEBP"):
         answer({"same": "format"})
     if getattr(image, "n_frames", 1) > 1 or getattr(image, "is_animated", False):

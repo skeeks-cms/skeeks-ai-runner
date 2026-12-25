@@ -9,6 +9,7 @@
  *   FAKE:limit         a spent usage limit, exit 1     FAKE:login     not signed in, exit 1
  *   FAKE:refused       answers «REFUSED: …»            FAKE:sleep=N   waits N seconds first
  *   FAKE:memory        takes memory until stopped      FAKE:crash     exit 3 without output
+ *   FAKE:scene=N       waits N seconds, then a real picture 1536 by 1024: the left half is one tone, the subject is on the right
  *
  * FAKE:propose={…} — in the folder mode: call memory_propose with this JSON (fake-propose.mjs).
  * FAKE:rate=<form> — the session journal keeps `rate_limits` in a form of a real Codex (see rateOf); in the folder mode
@@ -39,6 +40,19 @@ function png(width, height) {
   const raw = Buffer.alloc((width * 3 + 1) * height, 0x80);
   for (let y = 0; y < height; y++) raw[y * (width * 3 + 1)] = 0;
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/** A picture with a subject: all the detail between 62 and 88 % across; heavy as a photo is. */
+function scene(width, height) {
+  const head = Buffer.alloc(13), raw = Buffer.alloc((width * 3 + 1) * height);
+  head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head[8] = 8; head[9] = 2;
+  let seed = 7;
+  for (let y = 0, i = 0; y < height; y++) { i++; for (let x = 0; x < width; x++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    const thing = x > width * 0.62 && x < width * 0.88 && y > height * 0.2 && y < height * 0.9, dark = thing && ((x >> 5) + (y >> 5)) % 2, n = thing ? (seed >> 16) % 60 : 0;
+    raw[i++] = (dark ? 20 : thing ? 150 : 236) + n; raw[i++] = (dark ? 40 : thing ? 120 : 226) + n * (thing ? 1 : 0); raw[i++] = (dark ? 50 : thing ? 60 : 205) + n;
+  } }
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw, {level: 1})), chunk("IEND", Buffer.alloc(0))]);
 }
 
 /** `token_count.rate_limits` as the journals of 0.145–0.180 hold them; the account's texts and plan are left out. */
@@ -90,6 +104,7 @@ if (forms(prompt).length) {
 }
 const size = [refs.length + 1, /16:9/.test(prompt) ? 9 : 16];
 switch (mode[1]) {
+  case "scene": await sleep(Number(mode[2]) || 0); break;
   case "sleep": await sleep(Number(mode[2]) || 1); break;
   case "limit":
     out({type: "turn.failed", error: {message: "You've hit your usage limit. Upgrade to Plus or try again later."}});
@@ -103,7 +118,7 @@ if (mode[1] === "refused") out({type: "item.completed", item: {type: "agent_mess
 else if (mode[1] === "nofile") out({type: "item.completed", item: {type: "agent_message", text: "Готово."}});
 else if (mode[1] === "notimage") writeFileSync(join(dir, "result.png"), "not a picture");
 else if (mode[1] === "home") { mkdirSync(join(home, "generated_images", "s1"), {recursive: true}); writeFileSync(join(home, "generated_images", "s1", "ig_1.png"), png(...size)); }
-else writeFileSync(join(dir, "result.png"), png(...size));
+else writeFileSync(join(dir, "result.png"), mode[1] === "scene" ? scene(1536, 1024) : png(...size));
 if (!["refused", "nofile"].includes(mode[1])) out({type: "item.completed", item: {type: "agent_message", text: "result.png " + size.join("x")}});
 out({type: "turn.completed", usage});
 
