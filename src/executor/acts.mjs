@@ -223,7 +223,7 @@ const merge = (args, patch = {}) => ({...args, ...patch, ...(plain(patch.attribu
 
 /**
  * One change: {tool, args, file?, send?} — `file` describes an upload to the service, `send` is what goes to the site only (its
- * bytes); `confirm` — the number of the action the employee has confirmed. Returns
+ * bytes); `expect` — {field: fingerprint} of the record it was worked out from; `confirm` — the number of the action the employee has confirmed. Returns
  * {state: "done", title, data, record, notice, broken?} | {state: "undone", reason} | {state: "ask", title, reason, args} | {state: "no"|"refused"|"unknown", reason, repeat?}.
  */
 export function act(s, target, change) {
@@ -238,7 +238,7 @@ export async function actsOver(s) {
   await s.acting;
 }
 
-async function perform(s, target, {tool, args, file, send = {}, confirm, part, timeoutMs = 60000}) {
+async function perform(s, target, {tool, args, file, send = {}, confirm, part, expect, timeoutMs = 60000}) {
   const run = s.run;
   if (s.actsClosed) return {state: "no", reason: "Поручение заканчивается, изменений больше не будет."};
   if (s.pending && !confirm) return {state: "no", reason: "Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Закончи работу."};
@@ -254,6 +254,8 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, part, t
     if (error instanceof Stop) throw error;
     return {state: "no", reason: "Прежнее состояние прочитать не удалось, ничего не изменено. " + error.message};
   }
+  // Worked out from a text the person has seen: another one now, somebody has changed it since, and it is not written over.
+  if (expect && Object.entries(expect).some(([field, was]) => print(fieldOf(former.record, field)) !== was)) return {state: "no", changed: true, reason: "запись с тех пор изменили"};
   const wanted = prints(values, field => values[field]), ref = confirm ? "confirm-" + confirm + (part === undefined ? "" : "-" + part) : randomBytes(24).toString("base64url");
   let key;
   try { ({key} = await s.blobs.put(run.project.id, Buffer.from(run.hide(JSON.stringify(former))))); }

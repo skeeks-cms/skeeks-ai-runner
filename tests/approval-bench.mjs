@@ -50,7 +50,7 @@ export function decide(r, data) {
   if (!r.auto && !data.confirm) return {decision: "no", reason: "Обычному поручению так нельзя."};
   if (data.confirm) { if (data.confirm !== r.confirmed?.id) return {decision: "no", reason: "Подтверждение не относится к этому действию."}; }
   else if (/never/.test(text)) return {decision: "no", reason: "Так не делают."};
-  else if (/risky/.test(text)) return {decision: "ask", reason: "Меняется адрес страницы.", title, patch, notice};
+  else if (/risky/.test(text) || r.asks?.includes(data.tool)) return {decision: "ask", reason: "Меняется адрес страницы.", title, patch, notice};
   rows.push({...data, id: ++actNumber, state: "doing", at: Date.now(), title});
   return {decision: "do", title, ...(r.auto ? {patch, notice} : {})};
 }
