@@ -13,10 +13,11 @@ import {brief} from "../folder/index.mjs";
 import {keepLimits} from "../folder/limits.mjs";
 import {preparePublish, previewSite, sending} from "./site.mjs";
 import {act} from "./acts.mjs";
-import {pathGiven, siteCheck} from "./site-check.mjs";
+import {ownPath, pathGiven, siteCheck} from "./site-check.mjs";
 import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
+import {drawingRefusal} from "./drawing.mjs";
 import {askSections} from "./brief-turn.mjs";
 import {pictureNote, webPicture} from "./pictures.mjs";
 import {catalogGroups, groupTitle, knowledge, previewTree, random, siteChange, stepLabel, styleTool, templateExamples, templatesTool} from "./agent.mjs";
@@ -132,6 +133,8 @@ function restTools(s, target, {note, refuse}) {
         if (isWrite(tool)) {
           const early = site ? tooEarly(s, tool.name, args) : null;
           if (early) return refuse(early);
+          const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
+          if (odd) return refuse(odd);
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           let made = "";
           if (site && tool.name === "cms_storage_file_upload" && typeof args.base64 === "string") {
@@ -423,6 +426,8 @@ export function runTools(s) {
         if (s.pending) return refuse(WAITING(s.pending.tool));
         const ready = await preparePublish(s, args);
         if (typeof ready === "string") return refuse(ready);
+        const odd = ready.args.tree_id !== undefined || ready.args.parent_id !== undefined ? drawingRefusal(ready.content.toString("utf8"), {building: !!s.building, own: ownPath(s)}) : null;
+        if (odd) return refuse(odd);
         // The employee opens and confirms the same file: it goes with the answer, beside the files the engine attached.
         const attach = () => { s.attachments = [...s.attachments.filter(item => item.path !== ready.attachment.path), {...ready.attachment, forSite: true}]; };
         if (run.auto) return withNote(ready.note, await change(s, site, sending(ready.args, ready.content), {tool: "site_publish", args: ready.args, blob: ready.blob, attach}, {note, refuse}));

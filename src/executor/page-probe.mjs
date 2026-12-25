@@ -268,6 +268,77 @@ let field = 0, color = "";
 }
 
 /**
+ * The drawing of the main page (drawing.mjs): svg.drawing or an svg in a .drawing. `first` — some of it is on the first screen, `covers` — what it lies over,
+ * `pushed` — what would be on the first screen without it, `words` — everything written in it, `texts` — what is seen of that and how large,
+ * `lost` — what is hidden here and is not said beside it. Leaves the page as it was.
+ */
+export function drawing() {
+  scrollTo(0, 0);
+  const {shown, zoneOf} = window.__skai, H = innerHeight, W = innerWidth, squeeze = text => text.replace(/\s+/g, " ").trim();
+  const all = [...document.querySelectorAll("svg.drawing,.drawing svg")].filter(el => zoneOf(el) === "page" && !el.parentElement.closest("svg"));
+  const seen = all.filter(shown), first = seen.filter(el => { const r = el.getBoundingClientRect(); return r.top < H && r.bottom > 0; });
+  const out = {count: seen.length, first: first.length > 0, html: all.map(el => el.outerHTML.slice(0, 60000)), covers: [], pushed: [], lost: [], texts: [], words: [], cells: null};
+  const inside = selector => all.flatMap(el => [...el.querySelectorAll(selector)]);
+  const shapes = inside("path,rect,circle,ellipse,line,polyline,polygon,text,use");
+  out.shapes = shapes.length;
+  out.bytes = Math.max(0, ...all.map(el => new TextEncoder().encode(el.outerHTML).length));
+  out.uses = inside("use").length;
+  out.pattern = inside("pattern").length > 0;
+  const drawn = shapes.filter(el => !/^(text|use)$/.test(el.localName) && !el.closest("clipPath,mask")), paint = el => getComputedStyle(el);
+  out.filled = drawn.filter(el => paint(el).fill !== "none").length;
+  out.stroked = drawn.filter(el => paint(el).stroke !== "none").length;
+  out.wide = Math.round(Math.max(0, ...first.map(el => { const r = el.getBoundingClientRect(); return Math.min(W, r.right) - Math.max(0, r.left); })) / W * 100);
+  const body = squeeze(document.body.innerText).toLowerCase().replace(/ё/g, "е");
+  for (const el of inside("text,tspan,textPath")) {
+    const text = squeeze([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join(" "));
+    if (!text) continue;
+    out.words.push(text);
+    const m = el.getScreenCTM();
+    if (shown(el) && m) out.texts.push({text, px: Math.round(parseFloat(getComputedStyle(el).fontSize) * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) * 10) / 10});
+    else if (!body.includes(text.toLowerCase().replace(/ё/g, "е"))) out.lost.push(text);
+  }
+  const root = first[0] ?? seen[0] ?? all[0];
+  if (!root) return out;
+  const named = root.closest("[aria-label],[aria-labelledby]"), title = [...root.children].find(el => el.localName === "title");
+  out.hidden = !!root.closest("[aria-hidden=true],[role=presentation],[role=none]");
+  out.label = squeeze(root.getAttribute("aria-label") || (named && named !== root && named.querySelectorAll("a,button,h1,p").length === 0 ? named.getAttribute("aria-label") : "") || (root.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => id && document.getElementById(id)?.textContent || "").join(" ") || title?.textContent || "") || null;
+  const h1 = [...document.querySelectorAll("h1")].find(shown);
+  if (!h1) return out;
+  // The button of the first screen: a link or a button after the heading, whichever it is.
+  const acts = () => [...document.querySelectorAll("a[href],button")].filter(el => shown(el) && zoneOf(el) === "page" && h1.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const whole = el => { const r = el.getBoundingClientRect(); return r.top >= -1 && r.bottom <= H + 1; };
+  const style = document.createElement("style");
+  document.documentElement.append(style);
+  // Hit by the shapes themselves, though the page lets the pointer through.
+  style.textContent = "svg.drawing,.drawing svg,svg.drawing *,.drawing svg *{pointer-events:visiblePainted!important}";
+  const range = document.createRange(); range.selectNodeContents(h1);
+  const over = rects => { const points = rects.filter(r => r.width > 4 && r.height > 4).flatMap(r => [0.1, 0.3, 0.5, 0.7, 0.9].map(x => [r.left + r.width * x, r.top + r.height / 2])).filter(([x, y]) => x > 0 && x < W && y > 0 && y < H); return points.length > 0 && points.filter(([x, y]) => all.some(el => el.contains(document.elementFromPoint(x, y)))).length > points.length * 0.15; };
+  if (over([...range.getClientRects()])) out.covers.push("заголовок");
+  if (acts().filter(whole).some(el => over([el.getBoundingClientRect()]))) out.covers.push("кнопку");
+  const now = [whole(h1), acts().some(whole)];
+  style.textContent = "svg.drawing,.drawing:not(:has(h1,h2,p,a,button)),.drawing svg{display:none!important}";
+  const without = [whole(h1), acts().some(whole)];
+  style.remove();
+  if (without[0] && !now[0]) out.pushed.push("заголовок");
+  if (without[1] && !now[1]) out.pushed.push("главную кнопку");
+  return out;
+}
+
+/**
+ * What part of the window the drawing touches, in percent: two pictures, with it and without, cells of 24 px from the upper left corner. By cells, not by
+ * paint: a line takes 2 % of the paint and holds a third of the screen.
+ */
+export async function cells({withIt, without, size}) {
+  const read = async data => { const b = await createImageBitmap(await (await fetch("data:image/png;base64," + data)).blob()), g = new OffscreenCanvas(b.width, b.height).getContext("2d", {willReadFrequently: true}); g.drawImage(b, 0, 0); return {w: b.width, h: b.height, d: g.getImageData(0, 0, b.width, b.height).data}; };
+  const a = await read(withIt), b = await read(without), across = Math.floor(a.w / size), down = Math.floor(a.h / size), touched = new Uint8Array(across * down);
+  for (let y = 0; y < down * size; y++) for (let x = 0; x < across * size; x++) {
+    const i = (y * a.w + x) * 4;
+    if (0.299 * Math.abs(a.d[i] - b.d[i]) + 0.587 * Math.abs(a.d[i + 1] - b.d[i + 1]) + 0.114 * Math.abs(a.d[i + 2] - b.d[i + 2]) > 12) touched[Math.floor(y / size) * across + Math.floor(x / size)] = 1;
+  }
+  return Math.round(touched.reduce((n, v) => n + v, 0) / touched.length * 1000) / 10;
+}
+
+/**
  * What of the page is compared with the brief of the site (site-rules.mjs, judgeBrief). `families` — [of headings, of the text]. This visitor
  * has motion switched off, so whatever still runs by the clock was not stopped. `shape` — where the main picture of the first screen is
  * about the heading; null — it cannot be told for sure.

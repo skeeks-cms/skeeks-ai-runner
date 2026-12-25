@@ -1,9 +1,10 @@
 /**
  * The brief of a site on the side of the executor (brief.mjs, brief-turn.mjs, judgeBrief): what counts as said by the person, by sense and not by letters;
  * every first screen is told from the others; a site beside its brief — fonts, motion, the heading, contacts of all pages, factory blocks; then
+ * the drawing of a site without photos — what may be in it, how much of the screen it takes, what it must not push away; then
  * whole runs: nothing before the brief is ready, one correction and an honest line, the old sections by one button without the model.
  *
- *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|runs-1|runs-2|runs-3]
+ *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|drawing|runs-1|runs-2|runs-3|runs-4]
  *
  * The parts do not depend on each other and may go at the same time. Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -12,13 +13,15 @@ import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, p
 import {commonIdea, expected, heardAs, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
 import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
+import {readFileSync} from "node:fs";
+import {DRAWING_LIMITS, drawingRefusal, drawnLine, judgeDrawing, svgsOf, svgTroubles} from "../src/executor/drawing.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
 const LOOK = {hero: {code: "band", shape: "below", say: "заголовок во всю ширину, под ним полоса фото"}, fonts: {heading: "Prata", text: "Manrope", css: "//fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;700&display=swap"},
   palette: {say: "ягода", dark: false}, order: "поля", footer: "строка", motion: "шторка"};
 const field = (value, from = "said") => ({value, from});
 const FIELDS = {"about.what": field("пекарня"), "about.name": field("Зерно"), "contact.phone": field("+7 495 111-22-33"), "contact.address": field("Садовый переулок, 4"), "contact.hours": field("7:00–21:00"), "pages.own": field("окно пекарни, в котором к утру разгорается печь", "chosen"), "pages.heading": field("Печём ночью", "chosen")};
-const brief = more => ({kind: "venue", words: "", fields: FIELDS, missing: [], absent: [], mayAsk: [], doNotAsk: [], ready: true, off: [], state: "talk", action: "прийти", blocks: "", tone: "", personal: false, look: null, build: null, kinds: ["venue", "resume", "other"], fieldsAll: [...Object.keys(FIELDS), "contact.email", "content.goods", "look.tone"], ...more});
+const brief = more => ({kind: "venue", words: "", fields: FIELDS, missing: [], absent: [], mayAsk: [], doNotAsk: [], ready: true, off: [], state: "talk", action: "прийти", blocks: "", tone: "", personal: false, look: null, build: null, kinds: ["venue", "resume", "other"], fieldsAll: [...Object.keys(FIELDS), "contact.email", "content.goods", "look.tone", "look.mood", "look.avoid"], ...more});
 
 try {
   if (want("said")) {
@@ -122,6 +125,100 @@ try {
     await b.close();
   }
 
+  // ---------- the drawing ----------
+  const WAYS = {line: 8, scheme: 8, pattern: 12, cutout: 12, horizon: 12}, svg = Object.fromEntries(Object.keys(WAYS).map(way => [way, readFileSync(new URL("fixtures/drawings/" + way + ".svg", import.meta.url), "utf8").trim()]));
+  if (want("drawing")) {
+    // What may be inside. Good ones pass as they are; every bad one is told by its own name.
+    ok(Object.values(svg).every(one => svgsOf(one).length === 1 && !svgTroubles(svgsOf(one)[0]).length && drawingRefusal({attributes: {description_full: "<div class=\"pg\"><style>.pg{background:url(/uploads/a.webp)}</style>" + one + "</div>"}}) === null), "five honest drawings are written as they are");
+    const inner = body => '<div class="pg"><svg class="drawing" viewBox="0 0 9 9" aria-hidden="true">' + body + "</svg></div>", said = html => drawingRefusal({html}) ?? "";
+    const BAD = {
+      "<script>": "<script>1</script>", "<foreignobject>": "<foreignObject><p>x</p></foreignObject>", "<image>": '<image href="#a"/>', "<animate>": '<animate attributeName="x"/>', "<a>": '<a href="#a"><path d="M0 0"/></a>', "<p>": "<p>x</p>", "<svg:script>": "<svg:script>1</svg:script>",
+      onload: '<path d="M0 0" onload=alert(1) />', onclick: "<path d='M0 0' ONCLICK='x()'/>", 'href="https': '<use href="https://chuzhoi.ru/a.svg#b"/>', 'xlink:href="data': '<use xlink:href="data:image/svg+xml,x"/>', 'href="javascript': '<use href="java&#115;cript:alert(1)"/>', 'href="/uploads': '<use href="/uploads/a.svg#b"/>',
+      "url(https://chuzhoi.ru/a)": '<path d="M0 0" fill="url(https://chuzhoi.ru/a)"/>', "url(//chuzhoi.ru/b)": "<style>.x{fill:url(//chuzhoi.ru/b)}</style>", "url(https://chuzhoi.ru/c)": "<style>.x{fill:u\\72l('https://chuzhoi.ru/c')}</style>", "url(https://chuzhoi.ru/d)": '<path style="fill:/**/url(&quot;https://chuzhoi.ru/d&quot;)"/>',
+      "url(https://chuzhoi.ru/e)": '<style>.x{background:image-set("https://chuzhoi.ru/e" 1x)}</style>', "@import": '<style>@import "https://chuzhoi.ru/f.css";</style>', "разметка не разбирается": '<path d="M0 0" <b',
+    };
+    const missed = Object.entries(BAD).filter(([word, body]) => !said(inner(body)).includes(word)).map(([word, body]) => word + " → " + said(inner(body)).slice(0, 160));
+    ok(!missed.length, Object.keys(BAD).length + " things that may not be in a drawing are told before the write: " + (missed.join("; ") || "all"));
+    ok(said(inner('<defs><linearGradient id="g"/></defs><!-- небо --><path fill="url(#g)" d="M0 0"/><use href="#g"/><style>.x{fill:url("#g");clip-path:url(#g)}</style>')) === "", "links to its own parts and a comment are fine");
+    ok(/не разбирается/.test(said('<svg class="drawing"><path d="M0 0">')) && /не разбирается/.test(said('<svg class="drawing"><path ' + "a ".repeat(20000) + '"<')), "a drawing that is not closed is not written, and a broken one does not hang the check");
+    ok(/chuzhoi/.test(said("<style>.drawing path{fill:url(https://chuzhoi.ru/x)}</style>" + svg.line)) && /chuzhoi/.test(drawingRefusal({config: {css_code: ".drawing{background:url(https://chuzhoi.ru/x)}"}}) ?? "") && /chuzhoi/.test(said('<div style="background:url(//chuzhoi.ru/x)">' + svg.line + "</div>")), "somebody else's address in the styles beside it is told too, in the css of the theme as well");
+    const own = url => /^https:\/\/moi\.ru\//.test(url) ? "/" : null;
+    ok(drawingRefusal({html: "<style>.a{background:url(https://moi.ru/a.webp)}.b{background:url(data:image/png;base64,AA)}@import url(//fonts.googleapis.com/css2?family=Prata)</style>" + svg.line}, {own}) === null, "a picture of the site itself and the fonts are fine");
+    const former = '<div class="pg"><svg viewBox="0 0 9 9"><image href="https://chuzhoi.ru/logo.png"/></svg></div>';
+    ok(drawingRefusal({html: former}) === null && drawingRefusal({html: former}, {building: true}) !== null, "a page made before is edited as before; a site being made is not");
+
+    const {chromium} = createRequire(import.meta.url)(flag("playwright") || "playwright"), b = await chromium.launch({channel: flag("channel") || undefined}), SIZE = {desktop: {width: 1440, height: 900}, phone: {width: 390, height: 844}};
+    const FACTS = "Аня и Боря 20 июня 15:30 Сбор гостей 16:00 Обряд 17:00 Ужин 20:00 Танцы", FIG = ["20", "15", "30", "16", "17", "0"];
+    /** Measured as onePage does it: {seen, told: ["error|key"]}. */
+    const see = async (view, body, {way = "line", css = "", ...more} = {}) => {
+      const c = await b.newContext({viewport: SIZE[view], reducedMotion: "reduce"}), p = await c.newPage();
+      await p.setContent("<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><style>body{margin:0;font:18px/1.4 Arial}.pg{--a:#d9481c;--b:#16324f;--c:#f0b429;--d:#fff;--g:#eee;background:#eee;color:#123;padding:20px;display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:center;min-height:800px;box-sizing:border-box}h1{font-size:44px;margin:0 0 20px}.go{display:inline-block;padding:16px}.drawing{display:block;width:100%;height:auto}@media(max-width:700px){.pg{grid-template-columns:minmax(0,1fr);align-content:start}}" + css + "</style>" + body);
+      await p.evaluate(probe.install);
+      const seen = await p.evaluate(probe.drawing);
+      if (seen.first && view === "desktop") {
+        const shot = async () => (await p.screenshot({type: "png"})).toString("base64"), withIt = await shot();
+        await p.addStyleTag({content: "svg.drawing,.drawing svg{opacity:0!important}"});
+        const without = await shot(), paper = await c.newPage();
+        seen.cells = await paper.evaluate(probe.cells, {withIt, without, size: DRAWING_LIMITS.cell});
+      }
+      await c.close();
+      const told = []; judgeDrawing({drawing: {code: way, floor: WAYS[way], say: "…"}, facts: FACTS, figures: FIG, ...more}, seen, view, (level, key, what) => told.push(level + "|" + key + "|" + what));
+      return {seen, told, keys: told.map(t => t.split("|").slice(0, 2).join("|")).join()};
+    };
+    const T = '<div><h1>Чиню велосипеды</h1><p>Двенадцать лет</p><a class="go" href="tel:+74951112233">Написать</a></div>', page = (drawing, text = T) => '<div class="pg">' + text + drawing + "</div>";
+    const wide = ".horizon .pg{display:block;position:relative;min-height:860px}.horizon .drawing{position:absolute;left:0;bottom:0;height:330px}@media(max-width:700px){.horizon .pg{min-height:800px}.horizon .drawing{height:200px}}";
+    const body = way => way === "horizon" ? '<div class="horizon">' + page(svg.horizon) + "</div>" : page(svg[way]);
+    const good = await Promise.all(Object.keys(WAYS).flatMap(way => ["desktop", "phone"].map(async view => [way, view, await see(view, body(way), {way, css: wide})])));
+    ok(good.every(([, , r]) => !r.told.length), "all five ways pass on both screens: " + good.map(([way, view, r]) => view === "desktop" ? way + " " + r.seen.cells + " %" + (r.told.length ? " " + r.told : "") : r.told.length ? way + " телефон " + r.told : "").filter(Boolean).join(", "));
+    const small = await Promise.all(Object.keys(WAYS).map(async way => [way, await see("desktop", page(svg[way]), {way, css: ".drawing{width:200px;height:120px}"})]));
+    ok(small.every(([, r]) => r.keys.includes("error|cells")), "each of them drawn small does not: " + small.map(([way, r]) => way + " " + r.seen.cells + " %").join(", "));
+    // Between the two thresholds: enough for a line, not for a pattern.
+    const box = n => '<svg class="drawing" aria-hidden="true" style="position:absolute;left:0;bottom:0;width:480px;height:' + n + 'px"><rect width="100%" height="100%" fill="#d9481c"/></svg>';
+    const mid = await see("desktop", page(box(270)), {way: "line"}), mid2 = await see("desktop", page(box(270)), {way: "pattern"});
+    ok(!mid.keys.includes("cells") && mid2.keys.includes("error|cells") && Math.abs(mid.seen.cells - 10) < 1.5, "10 % is enough for a line and not for a pattern: " + mid.seen.cells);
+    const tile = at => page('<svg class="drawing" aria-hidden="true" style="position:absolute;left:' + at + 'px;top:' + (480 + at) + 'px;width:480px;height:240px"><rect width="100%" height="100%" fill="#d9481c"/></svg>');
+    const [exact, moved] = await Promise.all([see("desktop", tile(0)), see("desktop", tile(12))]);
+    ok(exact.seen.cells === 9 && moved.seen.cells === 10.4, "cells of 24 px from the upper left corner: 20 by 10 of 60 by 37, moved by half a cell — 21 by 11: " + exact.seen.cells + ", " + moved.seen.cells);
+    let r = await see("desktop", page(""));
+    ok(r.keys === "error|none", "no drawing at all: " + r.told);
+    r = await see("desktop", page("") + '<div style="height:900px"></div>' + svg.line);
+    ok(r.keys === "error|none" && /не на первом экране/.test(r.told[0]), "a drawing below the first screen");
+    ok(!(await see("desktop", page(""), {drawing: null})).told.length && (await see("desktop", page(svg.line), {drawing: null, bare: true})).keys === "error|bare" && !(await see("desktop", page(""), {drawing: null, bare: true})).told.length, "nobody asks for it — not judged; «без рисунка» — it is not there and is not asked for");
+    // A phone.
+    r = await see("phone", page(T, svg.line.replace("<svg", '<svg style="height:700px"')));
+    ok(r.keys === "error|pushed" && /заголовок и главную кнопку/.test(r.told[0]), "a phone: the drawing has pushed the heading and the button away: " + r.told);
+    r = await see("phone", page('<a class="go" href="tel:+7">Написать</a>', "<div><h1>Чиню велосипеды</h1></div>" + svg.line.replace("<svg", '<svg style="height:760px"')));
+    ok(r.keys === "error|pushed" && !/заголовок/.test(r.told[0]), "or the button alone");
+    r = await see("phone", page("", '<div style="height:900px"></div>' + T + svg.line));
+    ok(!r.keys.includes("pushed"), "what is not on the first screen without it either is no fault of the drawing");
+    r = await see("phone", page(svg.scheme), {way: "scheme", css: ".drawing text{font-size:20px}"});
+    ok(r.keys === "error|small" && /мельче 12 px \(телефон\)/.test(r.told[0]), "labels that cannot be read on a phone: " + r.told[0].slice(0, 160));
+    const hide = "@media(max-width:700px){.drawing text{display:none}}";
+    ok((await see("phone", page(svg.scheme), {way: "scheme", css: hide})).keys === "error|lost" && !(await see("phone", page(svg.scheme, T + "<p>15:30 Сбор гостей, 16:00 Обряд, 17:00 Ужин, 20:00 Танцы</p>"), {way: "scheme", css: hide})).told.length, "hidden on a phone — then the same words stand beside it");
+    // What it lies over.
+    r = await see("desktop", '<div class="pg" style="position:relative">' + T + '<svg class="drawing" aria-hidden="true" style="position:absolute;inset:0;height:100%;pointer-events:none"><rect width="100%" height="100%" fill="#d9481c"/></svg></div>');
+    ok(r.keys.startsWith("error|covers") && /заголовок и кнопку/.test(r.told[0]) && !(await see("desktop", '<div class="pg" style="position:relative"><svg class="drawing" aria-hidden="true" style="position:absolute;inset:0;height:100%"><rect width="100%" height="100%" fill="#d9481c"/></svg><div style="position:relative">' + T + "</div></div>")).keys.includes("covers"), "it lies over the heading — told; under it — fine: " + r.told);
+    // Limits and words.
+    const many = n => svg.line.replace("</g></svg>", '<path d="M0 0H9"/>'.repeat(n - svgsOf(svg.line)[0].tags.filter(t => /^(path|circle)$/.test(t.name)).length) + "</g></svg>");
+    ok(!(await see("desktop", page(many(40)))).told.length && (await see("desktop", page(many(41)))).keys === "error|shapes", "40 figures and 41");
+    const heavy = kb => svg.line.replace("</g></svg>", '<path d="M0 0' + "L1 1".repeat(kb * 256) + '"/></g></svg>');
+    ok(!(await see("desktop", page(heavy(7)))).told.length && (await see("desktop", page(heavy(8)))).keys === "error|bytes", "under 8 KB and over");
+    ok((await see("desktop", page(svg.line.replace("</g></svg>", '<image href="/a.png"/></g></svg>')))).keys === "error|inside", "written past the assistant, it is told on the page");
+    r = await see("desktop", page(svg.scheme.replaceAll("17:00", "18:45")), {way: "scheme"});
+    ok(r.keys === "error|facts" && /«18:45»/.test(r.told[0]), "a time nobody has said: " + r.told);
+    ok((await see("desktop", page(svg.scheme.replace("20:00 — танцы", "23:10 — танцы")), {way: "scheme"})).keys === "error|facts", "nor in the words for the screen reader");
+    ok(!(await see("desktop", page(svg.scheme.replaceAll("15:30", "1").replaceAll("16:00", "2")), {way: "scheme"})).told.length, "a single figure is the number of a step");
+    r = await see("desktop", page(svg.scheme.replaceAll("Танцы", "Фейерверк")), {way: "scheme"});
+    ok(r.keys === "note|words", "a word that is not in the brief is a remark: " + r.told);
+    const silent = one => one.replace(/ aria-hidden="true"| role="img"| aria-label="[^"]*"/g, "");
+    ok((await see("desktop", page(silent(svg.line)))).keys === "error|voice" && (await see("desktop", page(silent(svg.scheme)), {way: "scheme"})).keys === "error|voice" && (await see("desktop", page(silent(svg.scheme).replace("<svg", '<svg aria-hidden="true"')), {way: "scheme"})).keys === "error|voice" && !(await see("desktop", page(silent(svg.line).replace("aria", "x").replace(/(<svg[^>]*>)/, "$1<title>Велосипед</title>")))).told.length, "an ornament is hidden from the screen reader or named, a drawing with words is read");
+    const other = await Promise.all([["line", "cutout"], ["pattern", "line"], ["cutout", "line"], ["horizon", "cutout"]].map(([way, drawn]) => see("desktop", page(svg[drawn]), {way})));
+    ok(other.every(r => r.keys.includes("note|way")) && good.every(([, , r]) => !r.keys.includes("way")), "drawn another way than chosen — a remark: " + other.map(r => r.keys).join());
+    ok(drawnLine({building: true, siteLast: {site: {drawn: true}}}, "Сайт готов.")?.includes("можно заменить") && !drawnLine({building: true, siteLast: {site: {drawn: true}}}, "На главной рисунок, его можно заменить.") && !drawnLine({building: true, siteLast: {site: {}}}, "Сайт готов.") && !drawnLine({siteLast: {site: {drawn: true}}}, "Поправил телефон."), "the person is told that it is a drawing, once");
+    ok(wishes(["Сделай без картинок"], () => false).length === 1 && wishes(["Рисунки не нужны"], () => false).length === 1 && !wishes(["Сделай без картинок"], () => false, ["look.tone"]).length && !wishes(["Есть картинки работ"], () => false).length, "«без картинок» is a wish about the look; an older service is not told of what it does not know");
+    await b.close();
+  }
+
   // ---------- whole runs ----------
   const HEAD = '<header><nav><a href="/">Зерно</a><a href="/about">О нас</a><a href="/contacts">Контакты</a></nav></header>';
   const CSS = "body{margin:0;font:18px/1.5 Manrope,sans-serif;color:#222}header{background:#234;padding:12px}header a{color:#fff;display:inline-block;padding:14px}h1,h2{font-family:Prata,serif}.pg{padding:16px}.pg a{display:inline-block;padding:12px 0}@media(prefers-reduced-motion:no-preference){h1{animation:a 1s}}@keyframes a{from{opacity:0}}";
@@ -150,14 +247,14 @@ try {
   const coded = v => typeof v === "string" ? v.replace(/[0-9@ ]/g, c => String.fromCharCode(0xe000 + c.charCodeAt(0))) : Array.isArray(v) ? v.map(coded) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, coded(x)])) : v;
   const say = (name, args) => "#mcp=" + name + ":" + JSON.stringify(coded(args)).replace(/[\ue000-\ue0ff]/g, c => "\\u" + (c.charCodeAt(0) - 0xe000).toString(16).padStart(4, "0")), edit = (id, html) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html}}});
   const later = text => "#later=" + Buffer.from(text).toString("base64");
-  if (want("runs-1") || want("runs-2") || want("runs-3")) await start();
+  if (["runs-1", "runs-2", "runs-3", "runs-4"].some(want)) await start();
   if (want("runs-1")) {
     install(rosa); install(mak);
     let r = await go("Телефон 84951112233, садовый переулок дом 4 " + say("site_brief", {set: [{field: "contact.phone", value: "+7 495 111-22-33", from: "said"}, {field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.hours", value: "9:00–18:00", from: "said", quote: "садовый переулок"}, {field: "look.tone", value: "dark", from: "seen"}]}) + " " + call("mcplist") + " #mcplist", {brief: brief({kind: null, fields: {}, ready: false, missing: [{fields: ["kind"], why: "x"}]}), onBrief});
     const sent = r.briefs[0].set;
     ok(sent.length === 3 && sent.map(x => x.field).join() === "contact.phone,contact.hours,look.tone" && sent[1].note.startsWith("понято со слов") && !JSON.stringify(sent).includes("quote"), "what the person has not said is not sent; his own passage lets it in with a note; a sample needs no words");
     ok(/contact\.email: такой почты в словах человека/.test(r.finish.text) && /site_brief/.test(r.finish.text) && /site_sections_off/.test(r.finish.text), "the engine is told why, and has both tools");
-    ok(r.bodies[0].includes('"brief":1'), "the executor says that it knows of the brief");
+    ok(r.bodies[0].includes('"brief":2'), "the executor says that it knows of the brief");
     // The wishes of the person come before the choice of the look, an idea everybody has is sent back; twice at most.
     const wed = {...brief({kind: "event", common: ["расписан"], fields: {...FIELDS, "pages.own": undefined}})};
     r = await go("Свадьба_усадьба_Липки. Хочется тепло и без пафоса. " + say("site_brief", {build: true, set: [{field: "pages.own", value: "расписание по часам", from: "chosen"}]}) + " " + say("site_brief", {build: true, set: [{field: "look.mood", value: ["warm"], from: "said"}, {field: "pages.own", value: "расписание по часам", from: "chosen"}]}) + " " + say("site_brief", {build: true, set: [{field: "look.mood", value: ["warm"], from: "said"}, {field: "pages.own", value: "липовая аллея усадьбы вместо меню", from: "chosen"}]}), {brief: wed, onBrief});
@@ -243,6 +340,37 @@ try {
     rosa.pages.set(7, {id: 7, pid: 5, name: "Торты", path: "/catalog/torty", active: "Y", published: true, is_index: 1, description_full: "<h1>Торты</h1>"});
     const deep = await go("Сними каталог " + say("site_sections_off", {ids: [5]}), {site: "rosa", brief: brief({}), onBrief});
     ok(deep.finish.pending.args.names.join() === "Каталог,Торты", "what lies in a section goes with it, and is named on the button");
+  }
+  if (want("runs-4")) {
+    install(rosa); install(mak);
+    // No photos: the subject is asked for before the look, what may not be written is not, a poor drawing costs the one correction.
+    const DRAWN = {...LOOK, hero: {code: "letters", shape: "none", say: "только буквы"}, drawing: {code: "line", floor: 8, say: "одна линия"}};
+    const drawBrief = (b, data) => { const next = onBrief(b, data); return {...next, ...(data.build ? {look: DRAWN} : {})}; };
+    const bike = {...FIELDS, "about.what": field("чиню велосипеды в мастерской")}, fields = [...brief({}).fieldsAll, "look.drawing", "pages.drawing", "pages.own", "photos"];
+    const start4 = more => brief({draws: true, fields: bike, fieldsAll: fields, ...more}), subject = value => ({field: "pages.drawing", value, from: "chosen"});
+    const page4 = (drawing, more = "") => '<div class="pg"><h1>Печём ночью, открываемся в семь</h1><div class="own">7:00–21:00</div><p>Садовый переулок, 4</p><a href="tel:+74951112233">+7 495 111-22-33</a>' + drawing + more + "</div>";
+    const ride = svg.line.replace("<svg", '<svg style="display:block;width:100%;max-width:700px;height:auto"'), fine = edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]});
+    const build = [say("site_brief", {build: true}), say("site_brief", {build: true, set: [subject("замок на холме")]}).replace(/[а-я]/g, x => "\\u0" + x.charCodeAt(0).toString(16)), say("site_brief", {build: true, set: [subject("велосипед без цепи")]})].join(" ");
+    const [good, poor] = await Promise.all([
+      go("Собери " + build + " " + edit(1, page4(ride.replace("</svg>", "<script>1</script></svg>"))) + " " + edit(1, page4(ride)) + " " + fine, {site: "rosa", brief: start4({}), onBrief: drawBrief}),
+      go("Собери " + say("site_brief", {build: true, set: [subject("велосипед")]}) + " " + edit(1, page4("")) + " " + fine, {site: "mak", brief: start4({}), onBrief: drawBrief}),
+    ]);
+    ok(good.briefs.filter(b => b.build).length === 1 && good.briefs.find(b => b.build).draws === 1 && /pages\.drawing — один предмет из слов человека/.test(good.finish.text) && /нет ничего из слов человека\. Нарисуй вещь/.test(good.finish.text), "nothing to draw, then something nobody has spoken of — sent back; a thing of his own is taken");
+    ok(good.acts.filter(a => a.args.id === 1).length === 1 && /На сайт не записано: в рисунке.*<script>/.test(good.finish.text) && !JSON.stringify([...rosa.pages.values()]).includes("<script>"), "a drawing with a script is not written, the clean one is");
+    ok(/Проверка сайта: ошибок не найдено/.test(good.finish.text) && !good.events.some(e => /Исправляю ошибки/.test(e)), "a good drawing costs no correction: " + good.finish.text.split("Проверка сайта: ").at(-1).slice(0, 200));
+    const quiet = await go("Собери " + say("site_brief", {build: true, set: [subject("велосипед")]}) + " " + edit(1, page4(ride)) + " " + fine, {site: "rosa", brief: start4({}), onBrief: drawBrief});
+    ok(/На главной — рисунок, а не фотография/.test(quiet.finish.text) && !/а не фотография/.test(poor.finish.text), "that it is a drawing is told, when there is one");
+    ok(/на первом экране нет рисунка/.test(poor.finish.text.split("Проверка сайта: ").at(-1)) && poor.events.filter(e => /Исправляю ошибки/.test(e)).length === 1, "without it: one correction, not two, and an honest line");
+    // By the photos, by the word of the person, by an older service.
+    const [own, none, older] = await Promise.all([
+      go("Собери пекарню " + say("site_brief", {build: true, set: [{field: "photos", value: "own", from: "said"}]}), {site: "mak", brief: start4({}), onBrief}),
+      go("Собери пекарню без рисунка " + say("site_brief", {build: true, set: [{field: "look.drawing", value: "none", from: "said"}]}), {site: "rosa", brief: start4({}), onBrief}),
+      go("Собери пекарню " + say("site_brief", {build: true}), {site: "mak", brief: brief({}), onBrief}),
+    ]);
+    ok([own, none, older].every(r => r.briefs?.some(b => b.build)), "his own photos, «без рисунка», a service without drawings: nobody asks what to draw");
+    // A page with a drawing is guarded in any later chat, a page without one is edited as before.
+    const later4 = await go("Поправь " + edit(1, page4(ride.replace("</svg>", '<use href="https://chuzhoi.ru/a.svg#b"/></svg>'))) + " " + edit(1, page4('<svg viewBox="0 0 9 9"><a href="/x"><path d="M0 0H9"/></a></svg>')), {site: "mak", brief: brief({state: "made", look: LOOK}), onBrief});
+    ok(later4.acts.length === 1 && /На сайт не записано/.test(later4.finish.text), "a later edit of the drawing is looked at too, other pages are written as before");
   }
   console.log("OK: " + checks + " checks");
   await over();

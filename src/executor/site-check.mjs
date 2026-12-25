@@ -4,6 +4,7 @@ import {Stop} from "./run.mjs";
 import {siteFetch} from "./targets.mjs";
 import {VIEWS, browserLine, contextOf, launchGuarded, phoneAgent} from "./browser-guard.mjs";
 import * as probe from "./page-probe.mjs";
+import {DRAWING_LIMITS} from "./drawing.mjs";
 import {foreignOn, judge, judgeBrief, judgeBriefSite, judgeSite, leavingLine, merge, pageError, report, verdict} from "./site-rules.mjs";
 import {expected, refreshBrief, saidText} from "./brief.mjs";
 
@@ -126,7 +127,8 @@ async function look(s, jobs, {site, signal, until, local = null}) {
       }
       try {
         if (!guard?.browser.isConnected()) { peak = Math.max(peak, guard?.peak() ?? 0); await guard?.close(); guard = await launchGuarded(chromium, {channel: options.browser.channel, memoryMb: check.memoryMb, measure: options.browser.measure}); if (signal?.aborted) close(); }
-        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until, families: site.brief ? [...new Set([site.brief.fonts?.heading, site.brief.fonts?.text].filter(Boolean))] : null});
+        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until, families: site.brief ? [...new Set([site.brief.fonts?.heading, site.brief.fonts?.text].filter(Boolean))] : null, drawn: !!site.brief && job.path === "/" && !job.leaving});
+        if (facts.drawing?.first) site.drawn = true;
         if (facts.title || facts.h1[0]) names.set(job.path, facts.h1[0] || facts.title);
         if (job.leaving) { if (facts.brief && foreignOn(site.brief, facts, facts.brief, {page: job.path, view: job.view})) site.foreign.add(job.path); continue; }
         facts.gone = job.gone ?? [];
@@ -152,7 +154,7 @@ const POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src
 /** Files a page may load: of the site itself only, by GET, of the kinds a page is made of; scripts — the published ones of the site. */
 const allowed = (type, path) => type === "script" ? /^\/assets\/[a-zA-Z0-9_./-]+\.js(\?|$)/.test(path) : ["stylesheet", "font", "image"].includes(type) && /\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)(\?|$)/i.test(path);
 
-async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null}) {
+async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null, drawn = false}) {
   const context = await browser.newContext(contextOf(view, browser.version()));
   const time = () => Math.max(1000, Math.min(25000, until - Date.now()));
   context.setDefaultTimeout(time());
@@ -180,6 +182,16 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
     const facts = await page.evaluate(probe.facts, {width: VIEWS[view].width, limit});
     facts.habits = await page.evaluate(probe.habits);
     facts.brief = families ? await page.evaluate(probe.brief, {families}) : null;
+    facts.drawing = drawn ? await page.evaluate(probe.drawing) : null;
+    if (facts.drawing?.first && view === "desktop") {
+      // The part of the first screen it takes: a picture with it and one without.
+      const shot = async () => (await page.screenshot({type: "png", timeout: time()})).toString("base64"), withIt = await shot();
+      const style = await page.addStyleTag({content: "svg.drawing,.drawing svg{opacity:0!important;transition:none!important}"});
+      const without = await shot(), paper = await context.newPage();
+      await style.evaluate(el => el.remove());
+      facts.drawing.cells = await paper.evaluate(probe.cells, {withIt, without, size: DRAWING_LIMITS.cell});
+      await paper.close();
+    }
     facts.changed = view === "desktop" && refs?.length ? await page.evaluate(probe.compare, refs) : [];
     if (facts.texts.length) {
       await page.evaluate(probe.blank);

@@ -6,6 +6,7 @@ import {Stop} from "./run.mjs";
 import {createMcpServer} from "./mcp.mjs";
 import {browserUnavailable, runTools} from "./tools.mjs";
 import {withoutFiles} from "./brief.mjs";
+import {drawnLine} from "./drawing.mjs";
 import {briefLines, sectionsAsked} from "./brief-turn.mjs";
 import {checkState, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
@@ -544,6 +545,6 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   await sectionsAsked(s);
   if (s.building) answer = withoutFiles(answer);
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
-  const lines = [checked?.line, s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  const lines = [drawnLine(s, answer), checked?.line, s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   return lines.length ? [answer.slice(0, 6000 - 1000 * lines.length), ...lines].join("\n\n") : answer.slice(0, 6000);
 }

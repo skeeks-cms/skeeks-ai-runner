@@ -156,13 +156,14 @@ const LOOKS = [
   {fields: ["look.mood", "look.avoid"], find: /тепл|уют|душев|пафос|спокой|тих[оаи]|ярк|смел|дерзк|громк|строг|сдержан|делов|солидн|лаконич|минимал|прост[оы]|воздуш|нежн|весел|игрив|легк|классич|старин|винтаж|современ|технич|модн|стильн|премиал|дорого(?![а-я])|роскош|скучн|шаблон/i},
   {fields: ["look.tone", "look.colors", "look.hue"], find: /светл|темн|цвет[аео]|бел(ый|ое|ая)|черн(ый|ое|ая)|зелен|син(ий|ее|яя)|голуб|красн|желт|оранж|фиолет|розов|бежев|серы?й|пастел/i},
   {fields: ["look.font"], find: /шрифт|букв|с засечк/i},
+  {fields: ["look.drawing"], find: /без (всяких |лишних )?(рисунк|картин|иллюстрац|график)|(рисунк|картин|иллюстрац)\S* не (надо|нужн|хо)|не (надо|нужн\S*) (рисунк|картин|иллюстрац)|(только|одним|просто) текст/i},
 ];
 /** What makes a wish of a sentence that has such a word: «хочется тепло» is about the site, «тёплый пол» is about the trade. */
-const WISH = /хоч|хотел|пусть|чтобы|давай|нравит|люблю|желат|лучше|без |не надо|не нужно|в стиле|в духе|как у|дизайн|вид|сайт|страни|оформ|цвет|шрифт/i;
+const WISH = /хоч|хотел|пусть|чтобы|давай|нравит|люблю|желат|лучше|без |не надо|не нужн|в стиле|в духе|как у|дизайн|вид|сайт|страни|оформ|цвет|шрифт/i;
 
 /** Sentences of the person about the look that the brief says nothing of. */
-export function wishes(words, has) {
-  const open = LOOKS.filter(l => !l.fields.some(has)), out = [];
+export function wishes(words, has, known = null) {
+  const open = LOOKS.filter(l => !l.fields.some(has) && (!known || l.fields.some(f => known.includes(f)))), out = [];
   for (const sentence of words.join("\n").split(/[.!?;\n]+/)) {
     const text = sentence.replace(/ё/g, "е").trim();
     if (text.length > 3 && WISH.test(text) && open.some(l => l.find.test(text))) out.push(sentence.trim().slice(0, 200));
@@ -213,22 +214,27 @@ export async function siteBrief(s, args, {note}) {
       else refused.push(one.field + ": " + (ABOUT[one.field] ?? "такого") + " в словах человека и его файлах нет. Он сказал это иначе — дай quote, его дословный отрывок; написано на картинке из вложения — file, её имя; не говорил — спроси.");
     }
   } else set.push(...given.filter(plain).map(({quote, file, ...one}) => one));
+  // Drawn for: the service says so, but what this very call says of photos is not known to it before the look is chosen.
+  const latest = field => { const one = set.findLast(x => x.field === field); return one ? one.value : args.clear?.includes(field) ? null : s.brief.fields?.[field]?.value ?? null; };
+  const wish = latest("look.drawing"), draws = s.brief.draws === undefined || wish === "none" ? false : wish === "yes" ? true : s.brief.look && !args.again ? s.brief.draws : !["own", "make"].includes(latest("photos"));
   if (args.build) {
     const has = field => set.some(one => one.field === field && one.value) || s.brief.fields?.[field]?.value;
-    const need = ["pages.heading", "pages.own"].filter(field => !has(field));
-    if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
+    const need = ["pages.heading", "pages.own", ...(draws ? ["pages.drawing"] : [])].filter(field => !has(field));
+    if (need.length) return {refused: "До сборки запиши (from: \"chosen\"): " + need.map(f => f === "pages.drawing" ? "pages.drawing — один предмет из слов человека, который нарисуешь на первом экране вместо фото" : f === "pages.own" ? "pages.own — один свой приём из самого предмета сайта" : "pages.heading — мысль заголовка, а не название").join("; ") + "."};
   }
   if (args.build) {
     const value = field => set.findLast(one => one.field === field)?.value ?? s.brief.fields?.[field]?.value, {words} = await sources(s);
     // Said once a run: the engine may know better, and a second word of the program would only cost a turn.
-    const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null);
-    if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
+    const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null, s.brief.fieldsAll);
+    if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font" + (s.brief.draws === undefined ? "" : ", look.drawing") + "; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
     const facts = Object.values(s.brief.fields ?? {}).filter(f => f.from === "said").map(f => JSON.stringify(f.value));
     const usual = set.findLast(one => one.field === "pages.own")?.from === "said" || s.brief.fields?.["pages.own"]?.from === "said" ? null : commonIdea(value("pages.own"), s.brief.common ?? [], [...words, ...facts]);
     if (usual && (s.ideaTold = (s.ideaTold ?? 0) + 1) <= 2) return {refused: "pages.own: " + usual + ". Придумай приём, который не подошёл бы соседу: возьми то, что сказал только этот человек."};
+    const alien = draws && set.findLast(one => one.field === "pages.drawing")?.from !== "said" && s.brief.fields?.["pages.drawing"]?.from !== "said" ? commonIdea(value("pages.drawing"), [], [...words, ...facts]) : null;
+    if (alien && (s.subjectTold = (s.subjectTold ?? 0) + 1) <= 2) return {refused: "pages.drawing: " + alien + ". Нарисуй вещь, дело или место, которое он назвал сам."};
   }
   const {build, ...rest} = args, go = build === true && allowed(s);
-  const answer = await s.run.bridge("agentBrief", {...rest, set, ...(go ? {build: true} : {})});
+  const answer = await s.run.bridge("agentBrief", {...rest, set, draws: 1, ...(go ? {build: true} : {})});
   if (!plain(answer.brief)) return {refused: "Бриф сейчас недоступен. Продолжай без него и скажи об этом."};
   s.brief = {...s.brief, ...answer.brief};
   const b = s.brief, told = [...refused, ...(answer.told ?? [])], more = told.length ? {notTaken: told} : {};
@@ -238,8 +244,8 @@ export async function siteBrief(s, args, {note}) {
     return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), look: b.look, fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
       ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
   }
-  const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading и pages.own и вызови build: true." : "Бриф записан.";
-  return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.state !== "talk" && b.look ? {look: b.look} : {}), ...more, next})};
+  const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading, pages.own" + (b.draws ? ", pages.drawing" : "") + " и вызови build: true." : "Бриф записан.";
+  return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.draws ? {draws: true} : {}), ...(b.state !== "talk" && b.look ? {look: b.look} : {}), ...more, next})};
 }
 
 /** A site is not made past a brief that has been begun: whole pages and the look of the site wait for build. Small edits do not. */
@@ -266,5 +272,6 @@ export function expected(s) {
   if (!b?.look || (b.state === "talk" && !s.building)) return null;
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
   return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
+    drawing: b.look.drawing ?? null, bare: v("look.drawing") === "none", subject: v("pages.drawing"), figures: [...numbersIn(saidText(s)).all],
     name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
 }
