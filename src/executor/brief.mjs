@@ -94,6 +94,27 @@ export function heardAs(field, value, heard) {
   return null;
 }
 
+const PERSONAL = ["contact.phone", "contact.email", "contact.messenger", "contact.address"];
+/**
+ * What a file tells of the person and he has not: the date of birth and numbers of documents. [{what, find: RegExp}] — looked for in the
+ * brief and on the pages. His own words in the chat let it out.
+ */
+export function privateOf(files, words) {
+  const out = [], said = numbersIn(words.join("\n"));
+  for (const text of files) {
+    for (const m of text.matchAll(/рожд[а-яё]*[^\d\n]{0,25}(\d{1,2})[.\s/-]+(\d{1,2}|[а-яё]{3,})[.\s/-]+(\d{4})/gi)) {
+      const month = /^\d/.test(m[2]) ? Number(m[2]) : MONTHS.findIndex(x => new RegExp("^" + x, "i").test(m[2])) + 1, day = Number(m[1]);
+      if (!month || month > 12 || (said.all.has(m[3]) && said.all.has(String(day)))) continue;
+      out.push({what: "дата рождения", find: new RegExp("(?<!\\d)0?" + day + "[.\\s/-]+(?:0?" + month + "(?!\\d)|" + MONTHS[month - 1] + "[а-яё]*)[.\\s/-]+" + m[3], "i")});
+    }
+    for (const m of text.matchAll(/(паспорт|снилс|инн|полис|водительск)[^\d\n]{0,40}(\d[\d\s№-]{7,22}\d)/gi)) {
+      const digits = m[2].replace(/\D/g, "");
+      if (digits.length >= 9 && !said.digits.includes(digits)) out.push({what: "номер документа", find: new RegExp("(?<!\\d)" + [...digits].join("[\\s№-]*") + "(?!\\d)")});
+    }
+  }
+  return out;
+}
+
 const ABOUT = {"contact.phone": "такого телефона", "contact.email": "такой почты", "contact.messenger": "такого имени в мессенджере", "contact.address": "такого адреса", "contact.hours": "таких часов", "content.date": "такой даты", "content.reviews": "такого отзыва",
   "content.goods": "таких товаров или цен", "content.services": "таких услуг или цен", "content.experience": "таких мест или лет работы", "content.education": "такого образования", "content.works": "таких работ или лет", "content.program": "такой программы"};
 
@@ -101,7 +122,7 @@ const ABOUT = {"contact.phone": "такого телефона", "contact.email"
 async function sources(s) {
   const words = [...(s.history ?? []).filter(m => m.role === "user").map(m => m.text), s.asked ?? "", s.knowledge?.projectRules ?? "", ...(s.heard ?? [])];
   if (!s.fileWords) {
-    const texts = [];
+    const texts = [], site = [];
     const pictures = new Map();
     for (const file of (s.files ?? []).slice(0, 12)) {
       try {
@@ -111,12 +132,12 @@ async function sources(s) {
     }
     for (const tool of ["cms_site_phone_list", "cms_site_email_list", "cms_site_address_list"]) {
       if (!s.run.targets.site) break;
-      try { for (const item of (await s.run.call(s.run.targets.site, "/tools/" + tool, {limit: 50})).data?.items ?? []) texts.push([item.value, item.name, item.work_time].filter(v => typeof v === "string").join(" ")); }
+      try { for (const item of (await s.run.call(s.run.targets.site, "/tools/" + tool, {limit: 50})).data?.items ?? []) site.push([item.value, item.name, item.work_time].filter(v => typeof v === "string").join(" ")); }
       catch (error) { if (error instanceof Stop) throw error; }
     }
-    s.fileWords = {texts, pictures};
+    s.fileWords = {texts, site, pictures};
   }
-  return {heard: [...words, ...s.fileWords.texts].map(String), pictures: s.fileWords.pictures};
+  return {words: words.map(String), heard: [...words, ...s.fileWords.texts, ...s.fileWords.site].map(String), files: s.fileWords.texts, pictures: s.fileWords.pictures};
 }
 
 const text = max => ({type: "string", maxLength: max});
@@ -134,8 +155,19 @@ export async function siteBrief(s, args, {note}) {
   const given = args.set ?? [], set = [], refused = [];
   if (!Array.isArray(given)) return {refused: "set — список {field, value, from}."};
   if (given.some(one => plain(one) && one.from === "said" && one.value !== null)) {
-    const {heard, pictures} = await sources(s), all = flat(heard.join("\n"));
+    const {words, heard, files, pictures} = await sources(s), all = flat(heard.join("\n")), spoken = flat(words.join("\n")), hidden = [];
+    // A site that tells of a person: what only his file says of him is not his word that everybody may read it.
+    const personal = (s.brief.personalKinds ?? []).includes(args.kind ?? s.brief.kind);
+    if (personal) hidden.push(...privateOf(files, words));
     for (const {quote, file, ...one} of given.filter(plain)) {
+      const secret = hidden.find(h => h.find.test(JSON.stringify(one.value ?? "")));
+      if (secret) { refused.push(one.field + ": " + secret.what + " есть только в файле. На открытый сайт это не идёт: убери."); continue; }
+      if (one.from === "said" && one.value !== null && personal && PERSONAL.includes(one.field) && heardAs(one.field, one.value, words) === false && (heardAs(one.field, one.value, heard) !== false || file)) {
+        const leave = flat(quote);
+        if (leave.length >= 3 && spoken.includes(leave)) set.push({...one, note: "из файла, разрешено словами «" + String(quote).trim().slice(0, 120) + "»"});
+        else refused.push(one.field + ": это есть только в файле, а сайт открыт всем. Спроси, можно ли это показать; разрешил — дай quote, его слова в чате. Не спрашивай, если для связи хватает другого.");
+        continue;
+      }
       if (one.from !== "said" || one.value === null || heardAs(one.field, one.value, heard) !== false) { set.push(one); continue; }
       const own = flat(quote);
       if (own.length >= 3 && all.includes(own)) set.push({...one, note: "понято со слов «" + String(quote).trim().slice(0, 120) + "»"});
@@ -173,6 +205,7 @@ export function tooEarly(s, tool, args) {
 /** The brief as it is now: the person may have corrected a line of the card during the work. Never in the way of the check. */
 export async function refreshBrief(s) {
   if (!s.brief?.look) return;
+  if (s.brief.personal) { const {words, files} = await sources(s); s.privateFacts = privateOf(files, words); }
   try { const {brief} = await s.run.bridge("agentBrief", {}); if (plain(brief)) s.brief = {...s.brief, ...brief}; }
   catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.refresh", {run: s.run.id, error}); }
 }
@@ -183,5 +216,5 @@ export function expected(s) {
   if (!b?.look || (b.state === "talk" && !s.building)) return null;
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
   return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
-    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), building: !!s.building};
+    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
 }

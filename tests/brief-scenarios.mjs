@@ -9,7 +9,7 @@
  */
 import {createRequire} from "node:module";
 import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, prompt, call, write, over, flag} from "./approval-bench.mjs";
-import {expected, heardAs} from "../src/executor/brief.mjs";
+import {expected, heardAs, privateOf} from "../src/executor/brief.mjs";
 import {judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
 
@@ -31,6 +31,10 @@ try {
     ok(yes("contact.email", "marina@example.org", "марина собака example точка org") && yes("contact.messenger", "https://t.me/marina_arch", "телега @marina_arch") && yes("contact.messenger", "WhatsApp +7 926 123-45-67", "вотсап 89261234567") && no("contact.messenger", "@petya", "@marina_arch"), "mail and messengers");
     ok(yes("content.reviews", [{title: "Ольга", text: "Лучший хлеб в районе, беру каждый день"}], "Ольга написала: лучший хлеб в районе, беру каждый день!") && no("content.reviews", [{title: "Ольга", text: "Потрясающее качество и сервис"}], "Ольга написала: лучший хлеб"), "a review word by word");
     ok(yes("content.experience", [{title: "Архитектор", place: "Бюро «Линия»", year: "2018–2024"}], "с 2018 по 2024 — архитектор, бюро линия") && no("content.experience", [{title: "Архитектор", place: "Бюро «Линия»", year: "2010–2024"}], "с 2018 по 2024 — архитектор, бюро линия"), "years and places of work");
+    const CV = "Марина Орлова\nДата рождения: 12.05.1990\nПаспорт серия 4509 № 123456\nТел. +7 926 123-45-67\nСНИЛС 112-233-445 95", secret = privateOf([CV], ["сделай резюме"]);
+    const hit = page => secret.filter(x => x.find.test(page)).map(x => x.what).join();
+    ok(secret.length === 3 && hit("родилась 12 мая 1990 года") === "дата рождения" && hit("12.5.1990") === "дата рождения" && hit("паспорт 45 09 123456") === "номер документа" && hit("Опыт с 12.2015 по 05.1990, проект 1990 года") === "", "a date of birth and numbers of documents of a file are known in any writing, other dates are left alone");
+    ok(privateOf([CV], ["можно указать, что я родилась 12 мая 1990"]).length === 2 && !privateOf(["Свадьба 12.05.2027, дом 4"], [""]).length, "what she has said herself is not a secret");
     ok(heardAs("about.what", "пекарня", [""]) === null && heardAs("goal.words", "x", [""]) === null, "the engine's own words about it are not looked for");
   }
 
@@ -52,6 +56,7 @@ try {
     ok(rules({}, facts("Хлеб 240 ₽, 7-9 штук, дом 7-21, 2018–2024 годы, артикул 12-44")) === "", "figures that are not hours are left alone");
     const resume = {...base, kind: "resume", name: null, phone: null, address: null, hours: null, facts: "[\"Марина\"]"};
     ok(rules({heading: "Марина"}, facts("Пишите @marina"), resume) === "" && !judgeBriefSite(resume, ["Пишите @marina"]).length, "a resume: the name may be the heading, no address, hours or phone is no error");
+    ok(rules({}, facts("Родилась 12 мая 1990"), {...resume, secrets: privateOf(["Дата рождения 12.05.1990"], [])}) === "личное из файла", "a date of birth from a file on the page is an error");
     ok(rules({}, facts("+7 495 111-22-33"), resume) === "телефон", "but a phone nobody has let out is");
     const lacks = texts => judgeBriefSite(base, texts).map(f => f.rule.replace("бриф: ", "")).join();
     ok(lacks(["Садовый пер., дом 4, 8 495 111 22 33", "с 7 до 21"]) === "" && lacks(["Хлеб"]) === "телефон,адрес,часы" && lacks([]) === "", "the site as a whole: what the brief has must be found somewhere");
@@ -126,6 +131,16 @@ try {
     ok(r.bodies[0].includes('"brief":1'), "the executor says that it knows of the brief");
     r = await go("Вот фото " + say("site_brief", {set: [{field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.address", value: "Липовая, 9", from: "said", file: "vizitka.jpg"}, {field: "contact.phone", value: "+7 495 777-88-99", from: "said", file: "net.jpg"}]}), {brief: brief({}), onBrief, files: ["hleb.jpg", "vizitka.jpg"].map((name, i) => ({id: 5 + i, name, base64: PNG.toString("base64")}))});
     ok(r.briefs[0].set.map(x => x.field + "|" + x.note).join() === "contact.address|прочитано с картинки «vizitka.jpg»", "photos in the chat vouch for nothing: only a named picture does, with a note: " + JSON.stringify(r.briefs[0].set));
+    // What only the file of the person says of him.
+    const cv = [{id: 9, name: "rezume.txt", base64: Buffer.from("Марина Орлова. Дата рождения: 12.05.1990. Тел. +7 926 123-45-67. Адрес: Липовая улица, 7. 2018-2024 архитектор, бюро Линия").toString("base64")}];
+    const about = {brief: brief({kind: "resume", personal: true, personalKinds: ["resume", "other"], fields: {}}), onBrief, files: cv};
+    const want7 = (quote = {}) => [{field: "contact.phone", value: "+7 926 123-45-67", from: "said", ...quote}, {field: "contact.address", value: "Липовая улица, 7", from: "said"}, {field: "about.different", value: "Родилась 12 мая 1990", from: "chosen"}, {field: "content.education", value: ["x"], from: "chosen"}];
+    r = await go("Сделай мне резюме " + say("site_brief", {set: want7()}), about);
+    ok(r.briefs[0].set.map(x => x.field).join() === "content.education" && /есть только в файле, а сайт открыт всем/.test(r.finish.text), "a phone, a home address and a date of birth that only the file has are not taken for the person's word");
+    r = await go("Телефон_из_файла_можно_показать " + say("site_brief", {set: want7({quote: "Телефон из файла можно показать"})}), {...about, brief: brief({kind: "resume", personal: true, personalKinds: ["resume"], fields: {}})});
+    ok(r.briefs[0].set[0].field === "contact.phone" && r.briefs[0].set[0].note.startsWith("из файла, разрешено словами") && r.briefs[0].set.length === 2, "let out by his words in the chat, with a note on the card; the address still is not");
+    r = await go("Сайт бюро " + say("site_brief", {kind: "company", set: want7().slice(0, 2)}), {...about, brief: brief({kind: null, personalKinds: ["resume"], fields: {}})});
+    ok(r.briefs[0].set.length === 2, "a company's file is its own word: its phone and address are taken");
     r = await go("Собери #promptdump=p.txt " + edit(1, GOOD) + " " + say("site_brief", {build: true}), {brief: brief({fields: {...FIELDS, "pages.own": undefined}}), onBrief});
     ok(!r.acts.length && /ещё не готов к сборке/.test(r.finish.text) && /pages\.own/.test(r.finish.text), "whole pages wait for the build; without an own idea there is no build");
     ok(/## Бриф сайта/.test(prompt(r)) && /Садовый переулок/.test(prompt(r)), "the brief of the project is told at the start");
