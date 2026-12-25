@@ -6,6 +6,7 @@ import {ImageFailure} from "./images.mjs";
 import {act} from "./acts.mjs";
 import {uploading} from "./site.mjs";
 import {forSite} from "./pictures.mjs";
+import {drawingRules} from "./drawing.mjs";
 import {commonIdea, personWords} from "./brief.mjs";
 import {brief as short} from "../folder/index.mjs";
 import {human} from "./workspace/storage.mjs";
@@ -61,7 +62,7 @@ async function fallback(s, why) {
   const b = s.brief;
   s.run.event("Картинки сейчас создать нельзя, делаю сайт без них", "thinking");
   return "Созданных картинок не будет: " + why.replace(/\.$/, "") + ". Сборка продолжается без них. " + (b.pictures === "drawn" && b.look?.drawing
-    ? "Вид изменён: первый экран — " + b.look.hero.say + "; движение — " + b.look.motion + "; рисунок кодом — " + b.look.drawing.say + ", не меньше " + b.look.drawing.floor + " % первого экрана. Запиши pages.drawing (один предмет из слов человека) и нарисуй его: <svg class=\"drawing\">."
+    ? (b.look.hero ? "Вид изменён: первый экран — " + b.look.hero.say + "; движение — " + b.look.motion + ". " : "") + "Запиши pages.drawing (один предмет из слов человека). " + drawingRules(b.look)
     : "Первый экран — " + (b.look?.hero?.say ?? "на буквах и цвете") + ". Обойдись фото человека, буквами и цветом.");
 }
 export const picturesUnavailable = s => !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;

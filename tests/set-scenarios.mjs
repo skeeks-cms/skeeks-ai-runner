@@ -10,6 +10,7 @@ import {existsSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {checks, ok, start, go, draft, call, over, prompt} from "./approval-bench.mjs";
 import {expected} from "../src/executor/brief.mjs";
+import {judgeDrawing} from "../src/executor/drawing.mjs";
 import {requestFor} from "../src/executor/site-pictures.mjs";
 import {judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 
@@ -29,6 +30,9 @@ try {
     ok(/телефон/.test(rules({}, facts("7:00–21:00", "+74959998877"))) && /часы/.test(rules({}, facts("9:00–18:00"))) && judgeBriefSite(want, ["Пекарня"]).length === 2, "somebody else's phone or hours, and contacts that are nowhere, are errors");
   }
 
+  const drawn = expected({brief: brief({state: "build", look: {drawing: {code: null, floor: 8, say: "любой"}}, pictures: "drawn"}), building: true}), told = [];
+  judgeDrawing(drawn, {count: 1, first: true, covers: [], pushed: [], lost: [], texts: [], cells: 5, shapes: 3, bytes: 900, html: [], words: ["1890 год"], label: "1890 год", filled: 1, stroked: 1, uses: 0, wide: 10}, "desktop", (level, key) => told.push(level + key));
+  ok(told.join().includes("errorcells") && told.includes("errorfacts") && !told.some(t => /way/.test(t)), "a drawing by code: its size and numbers are checked, its way is not");
   const asked = requestFor({subject: "Гравюра, свет слева: печь", empty: "left"}, brief({look: own}));
   ok(/^Гравюра, свет слева: печь\nManner: No people\.\nComposition/.test(asked) && !/Palette|undefined/.test(asked), "a picture: the manner is in the subject, what it never has is from the program");
 
@@ -48,8 +52,8 @@ try {
   ok(/look выбран программой и обязателен/.test(by.finish.text) && by.events.includes("Применяю навык «bare»"), "with the ordinary set all is as before");
   ok(!JSON.stringify({...r.finish, text: ""}).includes(".cache"), "the files are not a part of the work: they are not counted as changes");
   // The generator cannot work: the look has no first screen of the program to speak of, the work goes on.
-  const off = await go("Собери пекарню " + call("site_brief", {build: true}) + " " + call("site_pictures", {items: [{place: "hero", subject: "печь пекарни", aspect: "16:9", alt: "Печь"}]}), {brief: brief({pictures: "made", pictureLimit: 8}), onBrief: (b, data) => data.plain ? {...b, state: "build", pictures: "drawn", look: []} : onBrief(b, data)});
-  ok(off.status === "succeeded" && !/undefined|Cannot read/.test(off.finish.text), "no generator: the site is made without pictures, nothing breaks");
+  const off = await go("Собери пекарню " + call("site_brief", {build: true}) + " " + call("site_pictures", {items: [{place: "hero", subject: "печь_пекарни", aspect: "16:9", alt: "Печь"}]}), {brief: brief({pictures: "made", pictureLimit: 8, fields: {...FIELDS, "pages.drawing": field("печь")}}), onBrief: (b, data) => data.plain && !data.build ? {...b, state: "build", pictures: "drawn", look: {drawing: {code: null, floor: 8, say: "любой"}}} : onBrief(b, data)});
+  ok(off.status === "succeeded" && !/undefined|Cannot read|null/.test(off.finish.text.split("site_pictures=")[1]) && /Запиши pages\.drawing.*Рисунок кодом: один <svg/.test(off.finish.text) && !/Вид изменён/.test(off.finish.text), "no generator: the rules of a drawing by code, no look of the program");
   console.log("OK: " + checks + " checks");
   await over();
 } catch (error) { await over(error); }

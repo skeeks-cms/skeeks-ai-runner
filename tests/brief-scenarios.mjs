@@ -19,7 +19,7 @@ import {judgePictures} from "../src/executor/picture-rules.mjs";
 import {forSite} from "../src/executor/pictures.mjs";
 import {imageInfo} from "../src/images/index.mjs";
 import {forbidden, requestFor, withPictures} from "../src/executor/site-pictures.mjs";
-import {DRAWING_LIMITS, drawingRefusal, drawnLine, judgeDrawing, svgsOf, svgTroubles} from "../src/executor/drawing.mjs";
+import {DRAWING_LIMITS, drawingRules, drawingRefusal, drawnLine, judgeDrawing, svgsOf, svgTroubles} from "../src/executor/drawing.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
 const LOOK = {hero: {code: "band", shape: "below", say: "заголовок во всю ширину, под ним полоса фото"}, fonts: {heading: "Prata", text: "Manrope", css: "//fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;700&display=swap"},
@@ -168,7 +168,7 @@ try {
       }
       await c.close();
       const told = []; judgeDrawing({drawing: {code: way, floor: WAYS[way], say: "…"}, facts: FACTS, figures: FIG, ...more}, seen, view, (level, key, what) => told.push(level + "|" + key + "|" + what));
-      return {seen, told, texts: facts.texts.map(t => [t.role, t.first, t.text, t.size, Math.round(t.x), Math.round(t.y), t.contrast?.mid, t.contrast?.low].join(" ")), keys: told.map(t => t.split("|").slice(0, 2).join("|")).join()};
+      return {seen, told, keys: told.map(t => t.split("|").slice(0, 2).join("|")).join()};
     };
     const T = '<div><h1>Чиню велосипеды</h1><p>Двенадцать лет</p><a class="go" href="tel:+74951112233">Написать</a></div>', page = (drawing, text = T) => '<div class="pg">' + text + drawing + "</div>";
     const wide = ".horizon .pg{display:block;position:relative;min-height:860px}.horizon .drawing{position:absolute;left:0;bottom:0;height:330px}@media(max-width:700px){.horizon .pg{min-height:800px}.horizon .drawing{height:200px}}";
@@ -220,6 +220,7 @@ try {
     const other = await Promise.all([["line", "cutout"], ["pattern", "line"], ["cutout", "line"], ["horizon", "cutout"]].map(([way, drawn]) => see("desktop", page(svg[drawn]), {way})));
     ok(other.every(r => r.keys.includes("note|way")) && good.every(([, , r]) => !r.keys.includes("way")), "drawn another way than chosen — a remark: " + other.map(r => r.keys).join());
     ok(drawnLine({building: true, siteLast: {site: {drawn: true}}}, "Сайт готов.")?.includes("можно заменить") && !drawnLine({building: true, siteLast: {site: {drawn: true}}}, "На главной рисунок, его можно заменить.") && !drawnLine({building: true, siteLast: {site: {}}}, "Сайт готов.") && !drawnLine({siteLast: {site: {drawn: true}}}, "Поправил телефон."), "the person is told that it is a drawing, once");
+    ok(/не меньше 8 %.*до 40 фигур и 8 КБ.*не мельче 12 px/.test(drawingRules({drawing: {say: "одна линия", floor: 8}})) && drawingRules({}) === null && drawingRules(null) === null, "how to draw is told by the program, with its own limits, and only when there is something to draw");
     ok(wishes(["Сделай без картинок"], () => false).length === 1 && wishes(["Рисунки не нужны"], () => false).length === 1 && wishes(["Хочу простую графику"], () => false).length === 1 && !wishes(["Сделай без картинок"], () => false, ["look.tone"]).length && !wishes(["Фото у меня нет"], () => false).length && !wishes(["Есть картинки работ"], () => false).length, "«без картинок» is a wish about the look; an older service is not told of what it does not know");
     await b.close();
   }
@@ -267,7 +268,7 @@ try {
       for (const i of seen.images) i.bytes = bytes;
       await c.close();
       const told = []; judgePictures(want, seen, facts.texts, view, (level, key, what, fix) => told.push(level + "|" + key.split(" ")[0] + "|" + what + "|" + fix));
-      return {seen, told, texts: facts.texts.map(t => [t.role, t.first, t.text, t.size, Math.round(t.x), Math.round(t.y), t.contrast?.mid, t.contrast?.low].join(" ")), keys: told.map(t => t.split("|")[1]).join()};
+      return {seen, told, keys: told.map(t => t.split("|")[1]).join()};
     };
     const at = pos => '<div class="hero"><img src="/r.webp" alt="Рожь в поле" style="object-position:' + pos + '"><div><h1>Печём ночью</h1><p>Хлеб</p><a class="go" href="#a" id="a">Написать</a></div></div>', low = (more = "") => '<div style="height:900px"></div><img src="/r.webp" alt="Мука на столе" style="width:300px;display:block"' + more + ">";
     let r = await see("desktop", at("50% 50%") + low(' loading="lazy"'));
@@ -492,7 +493,7 @@ try {
     // The first screen has no picture: the site is made all the same, drawn by code.
     install(mak);
     const lost = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:limit"), item("muka", "ржаная мука FAKE:scene")]) + " " + edit(1, page5(hero)) + " " + edit(1, page5(svg.line.replace("<svg", '<svg style="display:block;width:100%;max-width:700px;height:auto"'))) + " " + fine, {site: "mak", brief: start5({}), onBrief: onPictures});
-    ok(lost.briefs.some(b => b.plain === true) && /Созданных картинок не будет: .*лимит/.test(lost.finish.text) && /рисунок кодом — одна линия, не меньше 8 %/.test(lost.finish.text) && mak.pages.get(1).description_full.includes("<svg"), "the limit is spent: the look for a drawing by code, the build goes on");
+    ok(lost.briefs.some(b => b.plain === true) && /Созданных картинок не будет: .*лимит/.test(lost.finish.text) && /Рисунок кодом: один <svg class="drawing">/.test(lost.finish.text) && mak.pages.get(1).description_full.includes("<svg"), "the limit is spent: the look for a drawing by code, the build goes on");
     ok(!/Картинки на сайте созданы/.test(lost.finish.text) && !/исчерпан[^]*исчерпан[^]*исчерпан[^]*исчерпан/.test(lost.events.join("\n")), "nothing is said of pictures that are not there");
     // «Спрашивать разрешение»: files, each sent by a button of its own.
     const each = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в печи FAKE:scene")]) + " " + say("site_publish", {path: "images/hero.webp"}), {site: "mak", auto: false, brief: start5({build: "each"}), onBrief: onPictures});
