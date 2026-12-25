@@ -22,19 +22,26 @@ export function untold(words, fields) {
 }
 
 const short = text => "«" + String(text).replace(/\s+/g, " ").trim().slice(0, 90) + "»";
-/** `found` — [{ids, text, words, w, h, nested}] of all pages in the window of a computer (page-probe.mjs, brief). `add(level, key, what, fix)`. */
-export function judgeScenes(scenes, found, add) {
-  const none = [], small = [], strange = [];
-  for (const {id, fact} of scenes) {
-    const mine = found.filter(f => f.ids.includes(id));
-    if (!mine.length) { none.push(fact); continue; }
-    const best = mine.sort((a, b) => b.w * b.h - a.w * a.h)[0];
-    if (best.ids.length > 1 || best.nested) { add("error", "together " + id, "факт " + short(fact) + " сложен в один раздел с другим", "дай каждому свой раздел с data-scene"); continue; }
+/**
+ * `scenes` — [{id, fact, scene: "main"|"side"|null}], `found` — [{ids, text, words, w, h, nested, look}] in the order of the pages in the window of a computer (page-probe.mjs, brief), `text` — of the
+ * whole site. An error is one thing only: the person has told it and the site has not. How it is shown — a remark: the rounds of correction are for what is wrong.
+ */
+export function judgeScenes(scenes, found, text, add) {
+  const lost = scenes.filter(f => shareOf(f.fact, text) < SCENE_LIMITS.words), own = scenes.filter(f => f.scene && !lost.includes(f)), none = [], small = [];
+  if (lost.length) add("error", "lost", "на сайте нет того, что рассказал человек: " + lost.slice(0, 5).map(f => short(f.fact)).join(", "), "скажи это его словами: " + (lost.some(f => f.scene) ? "сцене из scenes — свой раздел с data-scene, остальному — место рядом с делом" : "места рядом с делом хватит"));
+  const seen = [];
+  for (const {id, fact} of own) {
+    const best = found.filter(f => f.ids.includes(id)).sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    if (!best) { none.push(fact); continue; }
+    seen.push(best);
+    if (best.nested) add("note", "together " + id, "сцена " + short(fact) + " вложена в другую", "дай ей своё место");
     if (best.h < SCENE_LIMITS.height || best.w < SCENE_LIMITS.width) small.push(fact);
-    if (shareOf(fact, best.text) < SCENE_LIMITS.words) strange.push(fact);
-    else if (best.words > 60 + 6 * fact.split(/\s+/).length) add("note", "water " + id, "в разделе о " + short(fact) + " слов намного больше, чем сказал человек: " + best.words, "оставь его слова, лишнее убери");
+    if (shareOf(fact, best.text) >= SCENE_LIMITS.words && best.words > 60 + 6 * fact.split(/\s+/).length) add("note", "water " + id, "в разделе о " + short(fact) + " слов намного больше, чем сказал человек: " + best.words, "оставь его слова, лишнее убери");
   }
-  if (none.length) add("error", "none", "нет раздела для того, что рассказал человек: " + none.slice(0, 5).map(short).join(", "), "каждому факту — своя сцена: раздел с data-scene из scenes, заголовком и своим строением");
-  if (small.length) add("error", "small", "сказано мимоходом, раздел меньше четверти экрана: " + small.slice(0, 5).map(short).join(", "), "дай этому место: крупный текст, картинка, своё строение");
-  if (strange.length) add("error", "words", "в разделе нет самих слов факта: " + strange.slice(0, 5).map(short).join(", "), "скажи это его словами");
+  if (none.length) add("note", "none", "сказано мимоходом, без своей сцены: " + none.map(short).join(", "), "дай этому раздел с data-scene");
+  if (small.length) add("note", "small", "сцена меньше четверти экрана: " + small.map(short).join(", "), "дай больше места: крупный текст, картинка");
+  const order = found.filter(f => seen.includes(f)), same = order.filter((f, i) => i && f.look && f.look === order[i - 1].look);
+  if (same.length) add("note", "alike", "соседние сцены построены одинаково (" + same.length + ")", "меняй строение: картинка с другой стороны, за текстом или без неё, другая ширина и выравнивание");
+  const size = f => f.w * f.h, big = order.map(size).sort((a, b) => b - a);
+  if (big.length >= 3 && big[0] < big[Math.floor(big.length / 2)] * 1.25) add("note", "even", "все сцены одного размера, главной не видно", "главную (main) сделай заметно крупнее остальных");
 }

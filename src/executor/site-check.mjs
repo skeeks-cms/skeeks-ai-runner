@@ -77,12 +77,12 @@ export function pageChanged(s, {tool, path, former = []}) {
 }
 
 /** For the checkpoint: a run that goes on after a restart knows what it has changed, though not how it looked. */
-export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, pictures: picturesState(s), changed: [...(s.siteChanged ?? [])].slice(0, 60), checks: s.siteChecks ?? 0, continued: !!s.siteContinued} : undefined;
+export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, pictures: picturesState(s), changed: [...(s.siteChanged ?? [])].slice(0, 60), checks: s.siteChecks ?? 0, continued: s.siteContinued | 0} : undefined;
 export function resumeCheck(s, state) {
   if (!state || typeof state !== "object") return;
   s.siteChanged = new Map((Array.isArray(state.changed) ? state.changed : []).filter(item => Array.isArray(item) && pathGiven(item[0])).map(([path, info]) => [path, {created: info?.created === true, was: pathGiven(info?.was) ? info.was : path}]));
   s.siteChecks = Number(state.checks) | 0;
-  s.siteContinued = state.continued === true;
+  s.siteContinued = Number(state.continued) | 0;
   s.building = state.building === true && !!s.brief;
   resumePictures(s, state.pictures);
   if (Array.isArray(state.off?.ids) && state.off.ids.every(id => Number.isSafeInteger(id) && id > 0)) s.sectionsOff = {ids: state.off.ids.slice(0, 20), names: (state.off.names ?? []).map(String).slice(0, 20), paths: (state.off.paths ?? []).filter(pathGiven)};
@@ -165,7 +165,8 @@ export async function motionOf(page, context, time) {
   await page.emulateMedia({reducedMotion: "no-preference"});
   try {
     const shots = [];
-    for (const share of [0.15, 1]) { if (!await page.evaluate(probe.hold, share)) return 0; shots.push((await page.screenshot({type: "png", timeout: time()})).toString("base64")); }
+    // The first two seconds, no more: what begins later nobody waits for.
+    for (const share of [0.15, 1]) { if (!await page.evaluate(probe.hold, {share, within: 2000})) return 0; shots.push((await page.screenshot({type: "png", timeout: time()})).toString("base64")); }
     const paper = await context.newPage(), part = await paper.evaluate(probe.cells, {withIt: shots[0], without: shots[1], size: DRAWING_LIMITS.cell, over: 24});
     await paper.close();
     return part;
@@ -378,6 +379,6 @@ export async function finalCheck(s, {unavailable = null} = {}) {
 }
 
 /** The order of the one more turn. */
-export const continuation = found => "## Проверка сайта после твоей работы\nПрограмма проверила страницы, которые ты изменил, и нашла ошибки, которых до этого поручения не было:\n" +
+export const continuation = (found, last = true) => "## Проверка сайта после твоей работы\nПрограмма проверила страницы, которые ты изменил, и нашла ошибки, которых до этого поручения не было:\n" +
   found.slice(0, 12).map(f => "- " + f.where + ": " + f.what + ". Как исправить: " + f.fix + ".").join("\n") +
-  "\nИсправь только эти ошибки, остальное не меняй. Это последний заход: после него программа проверит страницы ещё раз и сама напишет человеку, что осталось. Не исправить — скажи почему. Закончи итогом по всему поручению; о самой проверке не пиши.";
+  "\nИсправь только эти ошибки, остальное не меняй. " + (last ? "Это последний заход: после него программа проверит страницы ещё раз и сама напишет человеку, что осталось." : "После этого программа проверит страницы ещё раз.") + " Не исправить — скажи почему. Закончи итогом по всему поручению; о самой проверке не пиши.";

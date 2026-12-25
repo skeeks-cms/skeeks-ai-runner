@@ -361,10 +361,10 @@ export function pictures(made) {
   return out;
 }
 
-/** Every motion by the clock held at one share of the whole of it: 0 — the first moment, 1 — all is over. Returns its length in ms, 0 — nothing moves. */
-export function hold(share) {
+/** Every motion by the clock held at one share of its time, `within` ms at most: 0 — the first moment, 1 — all of it. Returns the length, 0 — nothing moves. */
+export function hold({share, within = 10000}) {
   const list = document.getAnimations().filter(a => a.timeline === document.timeline && a.effect);
-  const ends = list.map(a => a.effect.getComputedTiming()).map(t => Number.isFinite(t.endTime) ? t.endTime : t.delay + t.duration), all = Math.min(10000, Math.max(0, ...ends));
+  const ends = list.map(a => a.effect.getComputedTiming()).map(t => Number.isFinite(t.endTime) ? t.endTime : t.delay + t.duration), all = Math.min(within, Math.max(0, ...ends));
   for (const a of list) { a.pause(); a.currentTime = share >= 1 ? all : Math.max(1, all * share); }
   return all;
 }
@@ -414,12 +414,21 @@ export function brief({families}) {
   const top = [...document.querySelectorAll("h1")].find(shown), drawn = el => el.ownerSVGElement ?? (el.localName === "svg" ? el : null);
   const large = el => !el.closest("a,button,summary") && (!!top && (top.contains(el) || el.contains(top)) || share(drawn(el) ?? el) >= 0.04);
   out.moves = inFirst.some(large);
+  // Once and calmly: what goes round and round on the first screen tires.
+  out.endless = inFirst.filter(large).filter(el => /infinite/.test(getComputedStyle(el).animationIterationCount)).length > 0 || moving.some(rule => /infinite/.test(rule.style.animationIterationCount || rule.style.animation || "") && inFirst.some(el => large(el) && el.matches(rule.selectorText.replace(/::(before|after)/g, ""))));
   out.trifle = !out.moves && inFirst.length > 0;
   out.callback = [...document.querySelectorAll('[data-target="#sx-callback"],[href="#sx-callback"],form[data-form_code]')].some(el => shown(el) && zoneOf(el) !== "window");
   // Made by the brief; a page of the template keeps the letters of its theme.
   out.made = [...document.querySelectorAll(".pg")].some(page);
+  // How a section is built, in a word: where its picture is about its heading, how the text stands, in how many columns.
+  const build = (el, r) => {
+    const head = el.querySelector("h1,h2,h3,h4")?.getBoundingClientRect(), pic = [...el.querySelectorAll("img,svg,video,picture")].filter(shown).map(x => x.getBoundingClientRect()).filter(x => x.width * x.height > r.width * r.height * 0.08).sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    const at = !head ? "" : !pic ? "none" : pic.left <= head.left + 4 && pic.right >= head.right - 4 && pic.top <= head.top && pic.bottom >= head.bottom ? "behind" : pic.left >= head.right - 8 ? "right" : pic.right <= head.left + 8 ? "left" : pic.top >= head.bottom - 8 ? "below" : "above";
+    const side = !head ? "" : getComputedStyle(el.querySelector("h1,h2,h3,h4")).textAlign === "center" ? "centre" : head.left > r.left + r.width * 0.4 ? "far" : "near";
+    return at + " " + side + " " + new Set([...el.querySelectorAll("p,li,dl,figure,img")].filter(shown).map(x => Math.round(x.getBoundingClientRect().left / W * 6))).size;
+  };
   // Sections that name a fact of the person (scene-rules.mjs); sizes — in shares of the window.
-  out.scenes = [...document.querySelectorAll("[data-scene]")].filter(el => shown(el) && page(el)).map(el => { const r = el.getBoundingClientRect(), text = el.innerText.replace(/\s+/g, " ").trim(); return {ids: el.dataset.scene.split(/[\s,]+/).filter(Boolean).slice(0, 9), text: text.slice(0, 3000), words: text.split(" ").length, w: r.width / W, h: r.height / H, nested: !!el.querySelector("[data-scene]") || !!el.parentElement.closest("[data-scene]")}; });
+  out.scenes = [...document.querySelectorAll("[data-scene]")].filter(el => shown(el) && page(el)).map(el => { const r = el.getBoundingClientRect(), text = el.innerText.replace(/\s+/g, " ").trim(); return {ids: el.dataset.scene.split(/[\s,]+/).filter(Boolean).slice(0, 9), text: text.slice(0, 3000), words: text.split(" ").length, w: r.width / W, h: r.height / H, nested: !!el.querySelector("[data-scene]") || !!el.parentElement.closest("[data-scene]"), look: build(el, r)}; });
   // Everything read on the first screen, whatever tag it is in.
   const letters = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), first = [];
   for (let n; (n = letters.nextNode());) { if (!n.data.trim() || !n.parentElement || !shown(n.parentElement) || !page(n.parentElement)) continue; const range = document.createRange(); range.selectNodeContents(n); const r = range.getBoundingClientRect(); if (r.height && r.top < H - 8 && r.bottom > 0) first.push(n.data); }

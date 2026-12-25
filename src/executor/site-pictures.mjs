@@ -92,7 +92,7 @@ export async function sitePictures(s, items, {note}) {
     fresh.push({...item, place: at, first: at === "hero" || (!kept.size && !fresh.length), state: "making"});
   }
   // The plan is of the scenes. Told once, and what is ordered again is made as it is: the number is no aim of its own.
-  const scenes = s.building && !b.off?.includes("scenes") ? b.scenes ?? [] : [], planned = [...kept.values(), ...fresh].filter(p => p.state !== "failed"), least = Math.min(4, limit), scales = new Set(planned.map(p => p.scale));
+  const scenes = s.building && !b.off?.includes("scenes") ? (b.scenes ?? []).filter(f => f.scene !== null) : [], planned = [...kept.values(), ...fresh].filter(p => p.state !== "failed"), least = Math.min(4, limit), scales = new Set(planned.map(p => p.scale));
   if (!s.planTold && fresh.length && ((scenes.length >= 3 && planned.length < least) || (planned.length >= 3 && scales.size === 1))) {
     s.planTold = true;
     const bare = scenes.filter(f => !planned.some(p => p.scene === f.id));

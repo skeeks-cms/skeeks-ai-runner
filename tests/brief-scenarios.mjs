@@ -304,21 +304,31 @@ try {
     ok(!untold(["Нам три года. Спасибо, решай сам"], "").length, "nothing to tell — nothing is asked");
     ok(heardAs("content.facts", [{title: "Обжариваем зерно по вторникам"}], [told]) === true && heardAs("content.facts", [{title: "Печём круассаны по бабушкиному рецепту"}], [told]) === false, "a fact is his word, not an invention");
     ok(heardAs("content.goods", [{title: "Круассан миндальный"}], ["эспрессо 150"]) === false && heardAs("content.goods", [{title: "Эспрессо", price: "150"}], ["эспрессо 150"]) === true, "goods without a place are looked at as well");
-    // The sections of the page.
-    const F = [{id: "fa", fact: "Окошко кассира сохранили, выдаём через него кофе"}, {id: "fb", fact: "Обжариваем зерно по вторникам небольшими партиями"}], judge7 = (found, scenes = F) => { const out = []; judgeScenes(scenes, found, (level, key, what) => out.push(level + "|" + key.split(" ")[0] + "|" + what)); return out; };
-    const sec = (ids, text, more) => ({ids: [ids].flat(), text, words: text.split(" ").length, w: 1, h: 0.5, nested: false, ...more}), A = "Окошко кассира на месте: через него выдаём кофе", B = "Обжариваем по вторникам, зерно небольшими партиями";
-    ok(!judge7([sec("fa", A), sec("fb", B)]).length && !judge7([], []).length, "each fact has a section — fine; no facts — nothing is asked");
-    let t = judge7([sec("fa", A)]);
-    ok(t.length === 1 && t[0].startsWith("error|none") && /вторникам/.test(t[0]) && !/кассира/.test(t[0]), "a lost one is named by its words: " + t);
-    ok(judge7([sec("fa", A, {h: 0.2}), sec("fb", B, {w: 0.3})])[0].startsWith("error|small") && !judge7([sec("fa", A, {h: 0.2}), sec("fa", A, {h: 0.4}), sec("fb", B)]).length, "a line in passing is no scene; the largest of its sections counts");
-    ok(judge7([sec("fa", "У нас уютно и вкусно"), sec("fb", B)])[0].startsWith("error|words"), "a section with other words");
-    ok(judge7([sec(["fa", "fb"], A + " " + B)]).filter(x => x.startsWith("error|together")).length === 2 && judge7([sec("fa", A, {nested: true}), sec("fb", B)])[0].startsWith("error|together"), "two facts in one section, or one inside another");
-    ok(judge7([sec("fa", A + " слово".repeat(140)), sec("fb", B)])[0].startsWith("note|water"), "a lot of words around a short fact — a remark");
+    // The sections of the page: an error is one thing only — it is not on the site; how it is shown is a remark.
+    const F = [{id: "fa", fact: "Окошко кассира сохранили, выдаём через него кофе", scene: "main"}, {id: "fb", fact: "Обжариваем зерно по вторникам небольшими партиями", scene: "side"}, {id: "fc", fact: "На пачке пробиваем дату компостером", scene: null}];
+    const A = "Окошко кассира на месте: через него выдаём кофе", B = "Обжариваем по вторникам, зерно небольшими партиями", C = "Дату на пачке пробиваем билетным компостером", all7 = [A, B, C].join(" ");
+    const judge7 = (found, text = all7, scenes = F) => { const out = []; judgeScenes(scenes, found, text, (level, key, what) => out.push(level + "|" + key.split(" ")[0] + "|" + what)); return out; };
+    const sec = (ids, text, more) => ({ids: [ids].flat(), text, words: text.split(" ").length, w: 1, h: 0.5, nested: false, look: "right near 2", ...more}), good7 = [sec("fa", A, {h: 0.9}), sec("fb", B, {look: "none centre 1"})];
+    ok(!judge7(good7).length && !judge7([], "", []).length, "two scenes and a small fact beside the thing — fine; no facts — nothing is asked");
+    let t = judge7(good7, A + " " + B);
+    ok(t.length === 1 && t[0].startsWith("error|lost") && /компостером/.test(t[0]) && !/кассира/.test(t[0]), "what is nowhere on the site is an error, named by its words: " + t);
+    t = judge7([good7[0]]);
+    ok(t.length === 1 && t[0].startsWith("note|none") && /вторникам/.test(t[0]), "told, but in passing — a remark: " + t);
+    ok(judge7([good7[0], sec("fb", B, {h: 0.1, look: "x"})]).join().startsWith("note|small") && !judge7([sec(["fa", "fb"], A + " " + B, {h: 0.9})]).length, "a small one — a remark; two facts of one sentence may stand together");
+    ok(judge7([good7[0], sec("fb", B)]).join().startsWith("note|alike"), "neighbours built alike — a remark");
+    const three7 = [...F.slice(0, 2), {...F[2], scene: "side"}];
+    ok(judge7([sec("fa", A), sec("fb", B, {look: "a"}), sec("fc", C, {look: "b"})], all7, three7).join().startsWith("note|even") && !judge7([...good7, sec("fc", C, {look: "b"})], all7, three7).length, "all of one size: the main one is not seen");
+    ok(judge7([sec("fa", A + " слово".repeat(140), {h: 0.9}), good7[1]])[0].startsWith("note|water"), "a lot of words around a short fact — a remark");
+    ok([good7.slice(0, 1), [sec("fa", A), sec("fb", B, {h: 0.1, nested: true})]].every(x => judge7(x).every(y => y.startsWith("note"))), "nothing of how it looks costs a round of correction");
     const {chromium} = createRequire(import.meta.url)(flag("playwright") || "playwright"), br = await chromium.launch({channel: flag("channel") || undefined});
     const open = async body => { const c = await br.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "reduce"}), p = await c.newPage(); await p.setContent("<!doctype html><html lang=ru><meta charset=utf-8><style>body{margin:0;font:18px/1.4 Arial}</style>" + body); await p.evaluate(probe.install); return {c, p}; };
     const look7 = async body => { const {c, p} = await open(body), seen = await p.evaluate(probe.brief, {families: []}); await c.close(); return seen; };
     let seen = await look7('<div class="pg"><section data-scene="fa" style="height:450px"><h2>Окошко</h2><p>' + A + '</p></section><section data-scene="fb fc" style="display:none">x</section><div data-scene="fd" style="width:720px"><i data-scene="fe" style="display:block">' + B + "</i></div></div>");
     ok(seen.scenes.map(x => x.ids + ":" + x.h.toFixed(1) + ":" + x.w + ":" + x.nested).join(" ") === "fa:0.5:1:false fd:0.0:0.5:true fe:0.0:0.5:true", "sections with their size, hidden ones are not there: " + JSON.stringify(seen.scenes.map(x => x.ids)));
+    const S7 = (id, img, more = "") => '<section data-scene="' + id + '" style="display:flex;' + more + '">' + img + '<div style="flex:1"><h2>Окошко</h2><p>Кофе</p></div></section>', I7 = '<svg width="600" height="400"><rect width="600" height="400"/></svg>';
+    seen = await look7('<div class="pg">' + S7("a", I7) + S7("b", I7) + S7("c", I7, "flex-direction:row-reverse") + S7("d", "") + S7("e", "", "text-align:center") + "</div>");
+    const looks7 = seen.scenes.map(x => x.look);
+    ok(looks7[0] === looks7[1] && new Set(looks7).size === 4 && looks7[0].startsWith("left") && looks7[2].startsWith("right"), "how a section is built: " + looks7.join(" | "));
     // The thought of the heading beside a name.
     const want7 = (body, more) => look7(body).then(seen => judgeBrief({facts: "", thought: "У каждой вещи своя тетрадь", ...more}, {text: "", links: []}, {...seen, running: []}, {page: "/", view: "desktop"}).map(f => f.rule + "|" + f.what).join());
     const name7 = "<h1 style=\"font-size:90px\">Вера Примерова</h1>";
@@ -328,6 +338,10 @@ try {
     const moves = async (css, body = '<section style="height:900px;background:#211f1c"><h1 style="color:#fff;font-size:120px">Печём ночью, открываемся в семь</h1></section>') => { const {c, p} = await open("<style>@media(prefers-reduced-motion:no-preference){" + css + "}</style>" + body), n = await motionOf(p, c, () => 20000), after = await p.evaluate(() => matchMedia("(prefers-reduced-motion:reduce)").matches); await c.close(); if (!after) throw new Error("the page was left moving"); return n; };
     const dull = await moves("section{animation:a 1.65s ease-out both}@keyframes a{from{background-color:#073b3e}}"), bright = await moves("section{animation:a 1.65s ease-out both}@keyframes a{from{background-color:#efd740}}"), slide = await moves("h1{animation:a 1.2s ease-out both}@keyframes a{from{transform:translateX(-600px)}}"), line = await moves("path{stroke-dasharray:1;animation:a 2s linear both}@keyframes a{from{stroke-dashoffset:1}}", '<svg width="1440" height="900"><path pathLength="1" d="M0 100L1400 800M0 800L1400 100M0 450H1400" stroke="#000" stroke-width="6" fill="none"/></svg>'), none = await moves("");
     ok(dull < 1 && bright > 90 && slide > 4 && line > 4 && none === 0, "from a dark tone to another nobody sees it; a bright colour, a line across the screen — yes: " + [dull, bright, slide, line, none]);
+    const late = await moves("section{animation:a 1s ease-out 5s both}@keyframes a{from{background-color:#efd740}}");
+    ok(late === 0, "what begins after the first two seconds nobody waits for: " + late);
+    const round7 = await look7("<style>@media(prefers-reduced-motion:no-preference){h1{animation:a 1s infinite}.go{animation:a 1s infinite}}@keyframes a{to{opacity:.5}}</style><h1>Печём</h1>"), once7 = await look7('<style>@media(prefers-reduced-motion:no-preference){h1{animation:a 1s}.go{animation:a 1s infinite}}@keyframes a{to{opacity:.5}}</style><h1>Печём</h1><a class="go" href="#">x</a>');
+    ok(round7.endless && !once7.endless && judgeBrief({facts: "", motion: "x"}, {text: "", links: []}, {...round7, running: [], motion: 30}, {page: "/", view: "desktop"}).some(f => f.level === "note" && /без конца/.test(f.what)), "round and round on the first screen — a remark, a button may");
     const faint = n => judgeBrief({facts: "", motion: "фон"}, {text: "", links: []}, {empty: [], running: [], moves: true, motion: n, shape: "none", own: true}, {page: "/", view: "desktop"}).map(f => f.what).join();
     ok(/почти незаметно: меняется 0.3 % экрана/.test(faint(0.3)) && faint(25) === "" && faint(undefined) === "", "told with the number");
     await br.close();
@@ -473,7 +487,7 @@ try {
   }
   if (want("runs-7")) {
     install(rosa); install(mak);
-    const FACT = [{id: "fa1", fact: "Окошко кассира, через него выдаём хлеб"}, {id: "fb2", fact: "Печём ночью в старой печи"}, {id: "fc3", fact: "По вторникам ржаной на закваске"}];
+    const FACT = [{id: "fa1", fact: "Окошко кассира, через него выдаём хлеб", scene: "main"}, {id: "fb2", fact: "Печём ночью в старой печи", scene: "side"}, {id: "fc3", fact: "По вторникам ржаной на закваске", scene: "side"}];
     const onScenes = (b, data) => { const next = onBrief(b, data); return {...next, scenes: next.fields["content.facts"] ? FACT : []}; }, words = "Окошко кассира сохранили, выдаём через него хлеб. Печём по ночам в старой печи. По вторникам бывает ржаной на закваске. ";
     const facts = {field: "content.facts", value: FACT.map(f => ({title: f.fact})), from: "said"}, start7 = more => brief({scenes: [], fieldsAll: [...brief({}).fieldsAll, "content.facts"], ...more});
     const sect = (id, h = 400) => '<section data-scene="' + id + '" style="min-height:' + h + 'px"><h2>' + FACT.find(f => f.id === id).fact.split(",")[0] + "</h2><p>" + FACT.find(f => f.id === id).fact + "</p></section>", page7 = more => GOOD.replace(/<\/div>$/, more + "</div>");
@@ -486,13 +500,22 @@ try {
     ok(good.briefs.filter(b => b.build).length === 1 && /Человек это рассказал, а в брифе этого нет: «Окошко кассира сохранили/.test(good.finish.text), "his words that are not in the brief are told before the look is chosen, once");
     ok(/ошибок не найдено/.test(good.finish.text.split("Проверка сайта: ").at(-1)), "every fact has its scene, on whatever page: " + good.finish.text.split("Проверка сайта: ").at(-1).slice(0, 260));
     const line = poor.finish.text.split("Проверка сайта: ").at(-1);
-    ok(/нет раздела для того, что рассказал человек: «По вторникам/.test(line) && /сказано мимоходом[^;]*«Окошко/.test(line) && poor.events.filter(e => /Исправляю ошибки/.test(e)).length === 1, "a lost one and one in passing: one correction, then an honest line: " + line.slice(0, 330));
+    ok(/на сайте нет того, что рассказал человек: «По вторникам/.test(line) && !/Окошко/.test(line) && poor.events.filter(e => /Исправляю ошибки/.test(e)).length === 1, "a lost one: one correction, then an honest line; one in passing is no error: " + line.slice(0, 330));
     ok(brief7.briefs.some(b => b.build), "a service that knows no scenes: nothing is asked");
+    // The first site of a project: a second round, never a third.
+    const rounds = r => r.events.filter(e => /Исправляю ошибки/.test(e)).length, two = await go(words + "Собери " + say("site_brief", {build: true, set: [facts]}) + " " + edit(1, GOOD) + " " + fine, {site: "mak", brief: start7({first: true, build: "auto"}), onBrief: onScenes});
+    ok(rounds(two) === 2 && rounds(poor) === 1 && /осталась 1 ошибка|осталось \d+ ошиб/.test(two.finish.text), "two rounds for the first site, one for the others: " + rounds(two) + ", " + rounds(poor));
+    // A build has a session of its own: the talk does not get into it, nor it into the talk.
+    const talk = await go("Расскажу про пекарню, секрет-разговора", {site: "rosa", brief: brief({}), onBrief}), made7 = await go("Собери " + say("site_brief", {build: true}) + " " + edit(1, GOOD) + " " + edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]}) + " #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({build: "auto"}), onBrief}), seen7 = prompt(made7);
+    const after = await go("Поправь телефон #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({state: "made", look: LOOK}), onBrief}), next7 = await go("Собери ещё раз " + say("site_brief", {build: true}) + " #promptdump=p.txt", {site: "rosa", chat: talk.chat, brief: brief({build: "auto"}), onBrief});
+    ok(/сессия новая/.test(talk.finish.text) && /сессия новая/.test(made7.finish.text) && !seen7.includes("секрет-разговора") && /Садовый переулок/.test(seen7), "a build begins a session of its own, by the brief and without the talk");
+    ok(/сессия продолжена/.test(after.finish.text) && /сессия новая/.test(next7.finish.text), "the chat goes on with its own session, another build begins anew");
     // Every step asked for, then «и дальше не спрашивать»: the build goes on in the confirmed run and is told as made.
     install(rosa);
     const step = await go("Собери " + say("site_brief", {build: true}) + " " + edit(1, GOOD), {site: "rosa", auto: false, brief: brief({build: "each"}), onBrief});
     ok(step.finish.pending?.tool === "cms_tree_update" && !/Проверка сайта/.test(step.finish.text) && !step.briefs.some(b => b.made), "a step waits for its button, the site is not judged by halves");
     const second = await press(step, {message: "Дальше " + edit(2, '<div class="pg"><h1>О пекарне и людях</h1></div>'), brief: brief({state: "build", look: LOOK}), onBrief});
+    ok(/сессия продолжена/.test(second.finish.text), "a confirmed step goes on in the session of its build");
     ok(second.acts.some(a => a.state === "done") && second.finish.pending?.tool === "cms_tree_update" && !/Проверка сайта/.test(second.finish.text) && !second.briefs?.some(b => b.made), "a step is done and the next one waits: neither judged nor told as made");
     const rest = await press(second, {auto: true, message: "Дальше " + edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>') + " " + say("site_sections_off", {ids: [5, 6]}) + " #promptdump=p.txt", brief: brief({state: "build", look: LOOK}), onBrief});
     ok(rest.acts.filter(a => a.state === "done").length === 2 && rest.briefs.some(b => b.made) && /Проверка сайта: ошибок не найдено/.test(rest.finish.text) && /Сборка сайта уже идёт/.test(prompt(rest)), "the rest is done without questions, the whole site is checked at the end: " + rest.finish.text.slice(-260));
@@ -553,7 +576,7 @@ try {
     ok(/Картинки на сайте созданы: «Печь и hero», «Печь и muka»\. Это не фото вашего дела, любую можно заменить своей\./.test(good.finish.text), "told by the program what is made and that it may be replaced");
     ok(!/No people|Gouache/.test(good.finish.text), "the engine is not given the line of the request");
     // The plan is of the scenes: told once, then it is made as it is ordered.
-    const three = [["fa1", "Печь разожгли в 1912 году"], ["fb2", "Ржаной хлеб по вторникам"], ["fc3", "Мука со своей мельницы"]].map(([id, fact]) => ({id, fact})), onPlan = (b, data) => ({...onPictures(b, data), scenes: three});
+    const three = [["fa1", "Печь разожгли в 1912 году"], ["fb2", "Ржаной хлеб по вторникам"], ["fc3", "Мука со своей мельницы"]].map(([id, fact], i) => ({id, fact, scene: i ? "side" : "main"})), onPlan = (b, data) => ({...onPictures(b, data), scenes: three});
     install(mak);
     const plan = await go("Собери пекарню " + build + " " + order5([item("hero", "огонь в старой печи FAKE:scene", {scene: "fa1", scale: "scene"})]) + " " + order5([item("hero", "огонь в старой печи FAKE:scene", {scene: "fa1", scale: "scene"}), item("muka", "ржаная мука FAKE:scene", {scene: "fc3", scale: "detail"})]), {site: "mak", brief: start5({scenes: three}), onBrief: onPlan});
     ok(/Ничего ещё не создано, посмотри план\. Сцен 3, а картинок 1\. Без картинки: fb2 «Ржаной хлеб по вторникам»; fc3/.test(plan.finish.text) && /Создаются: hero, muka/.test(plan.finish.text), "too few for the scenes: told once with their names, then two are enough if the engine says so: " + plan.finish.text.split("посмотри план")[1]?.slice(0, 200));
