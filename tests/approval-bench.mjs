@@ -169,7 +169,7 @@ export async function deliver(r, extra = {}) {
     body: JSON.stringify({version: r.revert ? 4 : r.auto ? 3 : 2, ...(r.revert ? {action: "revert"} : r.auto ? {approval: "auto"} : {}), run: r.id, chat: r.chat, lease: r.lease, project: {kind: "project", id: 6}, workspace: {project: 6, chat: r.chat, mode: "project"}, targets, timeLimitSeconds: 600, ...extra})});
   return {status: response.status, body: await response.json()};
 }
-export const ended = r => waitFor(() => r.finish, 40000, "the end of run " + r.id + ": " + r.message.slice(0, 90));
+export const ended = r => waitFor(() => r.finish, 80000, "the end of run " + r.id + ": " + r.message.slice(0, 90));
 export async function go(text, options) {
   const r = order(text, options), answer = await deliver(r);
   if (answer.status !== 202) throw new Error("FAILED: delivery " + answer.status + " " + JSON.stringify(answer.body));

@@ -203,6 +203,13 @@ export function judgeBrief(want, facts, seen, {page, view}) {
   return out;
 }
 
+/**
+ * A section about to be taken off (site-check.mjs, leavingOf) has no troubles worth a turn of the engine or a line for the person: they go with it.
+ * Only one thing is told of it — that somebody else's phone or hours are there for a visitor while it stays.
+ */
+export const foreignOn = (want, facts, seen, at) => judgeBrief(want, facts, seen, at).some(f => ["бриф: телефон", "бриф: часы"].includes(f.rule));
+export const leavingLine = names => names.length ? "Снимите " + (names.length === 1 ? "раздел " : "разделы ") + names.slice(0, 5).map(quote).join(", ") + ": на " + (names.length === 1 ? "нём" : "них") + " чужие сведения." : null;
+
 /** What must be found somewhere on the site: the way to reach the person. `texts` — of all pages looked at. */
 export function judgeBriefSite(want, texts) {
   const all = texts.join("\n"), out = [], add = (rule, what) => out.push({id: idOf("бриф", "нет", rule), level: "error", rule: "бриф: " + rule, page: "", view: null, common: true, brief: true, what, fix: "добавь из брифа там, где посетитель это ищет"});

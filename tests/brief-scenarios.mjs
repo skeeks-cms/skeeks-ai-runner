@@ -3,7 +3,7 @@
  * every first screen is told from the others; a site beside its brief — fonts, motion, the heading, contacts of all pages, factory blocks; then
  * whole runs: nothing before the brief is ready, one correction and an honest line, the old sections by one button without the model.
  *
- *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|runs-1|runs-2]
+ *   node tests/brief-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=said|page|runs-1|runs-2|runs-3]
  *
  * The parts do not depend on each other and may go at the same time. Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -115,13 +115,13 @@ try {
       return found ? "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + found.name + "</title><meta name=\"description\" content=\"Хлеб\"><link rel=\"stylesheet\" href=\"https:" + LOOK.fonts.css.replace(/&/g, "&amp;") + "\"><style>" + CSS + "</style></head><body>" + HEAD + "<main>" + found.description_full + "</main></body></html>" : null;
     };
   };
-  const onBrief = (b, data) => { const fields = {...b.fields}; for (const one of data.set ?? []) fields[one.field] = field(one.value, one.from); return {...b, fields, ...(data.kind ? {kind: data.kind} : {}), ...(data.build ? {state: "build", look: LOOK} : {}), ...(data.made ? {state: "made"} : {})}; };
+  const onBrief = (b, data) => { const fields = {...b.fields}; for (const name of data.clear ?? []) delete fields[name]; for (const one of data.set ?? []) fields[one.field] = field(one.value, one.from); return {...b, fields, ...(data.kind ? {kind: data.kind} : {}), ...(data.build ? {state: "build", look: LOOK} : {}), ...(data.made ? {state: "made"} : {})}; };
   /** A call in the words of the test engine: it takes no spaces. */
   // The order holds the calls themselves: figures and mail in them are written by codes, or everything would be «said by the person».
   const coded = v => typeof v === "string" ? v.replace(/[0-9@ ]/g, c => String.fromCharCode(0xe000 + c.charCodeAt(0))) : Array.isArray(v) ? v.map(coded) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, coded(x)])) : v;
   const say = (name, args) => "#mcp=" + name + ":" + JSON.stringify(coded(args)).replace(/[\ue000-\ue0ff]/g, c => "\\u" + (c.charCodeAt(0) - 0xe000).toString(16).padStart(4, "0")), edit = (id, html) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html}}});
   const later = text => "#later=" + Buffer.from(text).toString("base64");
-  if (want("runs-1") || want("runs-2")) await start();
+  if (want("runs-1") || want("runs-2") || want("runs-3")) await start();
   if (want("runs-1")) {
     install(rosa); install(mak);
     let r = await go("Телефон 84951112233, садовый переулок дом 4 " + say("site_brief", {set: [{field: "contact.phone", value: "+7 495 111-22-33", from: "said"}, {field: "contact.email", value: "a@b.ru", from: "said"}, {field: "contact.hours", value: "9:00–18:00", from: "said", quote: "садовый переулок"}, {field: "look.tone", value: "dark", from: "seen"}]}) + " " + call("mcplist") + " #mcplist", {brief: brief({kind: null, fields: {}, ready: false, missing: [{fields: ["kind"], why: "x"}]}), onBrief});
@@ -163,7 +163,7 @@ try {
     ok(/заводские часы работы 09:00 - 18:00 не из брифа.*«Контакты»/.test(line) && !bad.acts.some(a => a.args.id === 4), "the factory «Контакты» nobody has touched are looked at too");
     ok(bad.finish.pending?.tool === "site_sections_off" && bad.finish.pending.args.names.join() === "Каталог,Новости", "the button of the old sections has not taken the correction away");
     ok(one.finish.text.includes("Проверка сайта: ошибок не найдено") && one.briefs.some(b => b.made), "a site as its brief says has no errors, the service is told that it is made: " + one.finish.text.split("Проверка сайта: ")[1].slice(0, 200));
-    ok(!/Каталог|Новости/.test(one.finish.text.split("Проверка сайта: ")[1]) && !one.events.some(e => /Исправляю ошибки/.test(e)), "sections that are leaving cost no correction");
+    ok(one.finish.text.endsWith("Снимите раздел «Каталог»: на нём чужие сведения.") && !/Новости/.test(one.finish.text.split("Проверка сайта: ")[1]) && !one.events.some(e => /Исправляю ошибки/.test(e)), "sections that are leaving cost no correction and no errors, somebody else's phone there is told in one line");
     ok(one.finish.pending.args.ids.join() === "5,6" && one.acts.every(a => a.args.id !== 5) && mak.pages.get(5).published !== false, "nothing is taken off without the button");
     const off = await press(one);
     ok(off.acts.map(a => a.args.id + ":" + a.args.publish + ":" + a.state).join() === "5:false:done,6:false:done" && off.acts.every(a => a.beforeKey) && new Set(off.acts.map(a => a.ref)).size === 2, "one button, each section with its own way back");
@@ -174,6 +174,25 @@ try {
     Object.assign(mak.pages.get(5), {published: true, active: "Y"}); mak.pages.delete(6);
     const half = await press(one);
     ok(half.acts.length === 1 && /Сняты с сайта: «Каталог»/.test(half.finish.text) && /Не сняты: «Новости»/.test(half.finish.text), "a break in the middle is told: " + half.finish.text);
+  }
+  if (want("runs-3")) {
+    install(rosa); install(mak);
+    const fine = edit(1, GOOD) + " " + edit(4, '<div class="pg"><h1>Как нас найти</h1><p>Садовый переулок, 4</p></div>'), theme = say("site_call", {name: "cms_theme_update", arguments: {id: rosa.theme.id, config: {css_code: ".x{color:red}"}}});
+    const drop = {...FIELDS, "pages.drop": field(["Каталог", "новости"], "chosen")};
+    // Named in the brief, the button is not proposed; the look of the whole site is changed, so «Каталог» is a changed page as well.
+    const [named, kept] = await Promise.all([
+      go("Собери " + say("site_brief", {build: true}) + " " + fine + " " + theme + " " + call("site_check", {}), {site: "rosa", brief: brief({fields: drop}), onBrief}),
+      go("Собери " + say("site_brief", {build: true}) + " " + fine + " " + say("site_sections_off", {ids: [5, 6]}), {site: "mak", brief: brief({fields: drop}), onBrief}),
+    ]);
+    const line = named.finish.text.split("Проверка сайта: ").at(-1);
+    ok(line === "ошибок не найдено (3 страницы, телефон и компьютер). Снимите раздел «Каталог»: на нём чужие сведения.", "named in pages.drop is enough, a change of the whole look does not bring them back: " + line);
+    ok(named.events.every(e => !/Исправляю ошибки/.test(e)) && /mcp:site_check=\{"result":"ошибок нет"/.test(named.finish.text), "the engine is not sent to correct them, its own check has no errors either");
+    ok(!named.briefs.some(b => b.clear) && kept.briefs.some(b => b.clear?.join() === "pages.drop" && b.made), "the button proposed, the brief lets the sections go");
+    // The person has said no: they are pages like all the others.
+    const chat = kept.chat, again = await go("Собери ещё раз " + say("site_brief", {build: true}) + " " + edit(1, GOOD), {site: "mak", chat, brief: kept.brief, onBrief});
+    const back = again.finish.text.split("Проверка сайта: ").at(-1);
+    ok(/осталась 1 ошибка|осталось \d+ ошиб/.test(back) && /телефон \+7 495 999-88-77 не тот/.test(back) && !/Снимите/.test(back), "the person has said no — they are checked again: " + back.slice(0, 220));
+    ok(again.events.some(e => /Исправляю ошибки/.test(e)), "and are worth the correction");
   }
   console.log("OK: " + checks + " checks");
   await over();

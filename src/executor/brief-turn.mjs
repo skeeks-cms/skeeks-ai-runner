@@ -28,10 +28,12 @@ export async function askSections(s, target, ids, {note}) {
 
 /** The end of the engine's work: the site was made by its brief — the service is told; the sections become the action that waits for the button. */
 export async function sectionsAsked(s) {
-  if (s.building && s.siteChanged?.size) {
-    try { await s.run.bridge("agentBrief", {made: true}); } catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.made", {run: s.run.id, error}); }
+  const asked = !!s.sectionsOff && !s.pending && !!s.run.targets.site, made = !!s.building && !!s.siteChanged?.size;
+  if (made || (asked && s.brief?.fields?.["pages.drop"])) {
+    // The sections go from the brief to the button: the person says no — they are pages like all the others again.
+    try { await s.run.bridge("agentBrief", {...(made ? {made: true} : {}), ...(asked ? {clear: ["pages.drop"]} : {})}); } catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.made", {run: s.run.id, error}); }
   }
-  if (s.sectionsOff && !s.pending && s.run.targets.site) s.pending = {id: randomBytes(32).toString("base64url"), tool: "site_sections_off", args: {ids: s.sectionsOff.ids, names: s.sectionsOff.names}, messageId: s.messageId, target: "site", site: s.run.targets.site.origin};
+  if (asked) s.pending = {id: randomBytes(32).toString("base64url"), tool: "site_sections_off", args: {ids: s.sectionsOff.ids, names: s.sectionsOff.names}, messageId: s.messageId, target: "site", site: s.run.targets.site.origin};
 }
 
 /**
