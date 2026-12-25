@@ -242,7 +242,7 @@ try {
     const ctx = {isolated: true, workDir: "/work", engineDir: "/engine"};
     const codex = (await createFolderEngine("codex", {})).launch({ctx, home: "/engine/codex", prompt: "", mcp: {url: "http://127.0.0.1:3130/mcp", token: "t"}});
     const toml = codex.files["config.toml"];
-    ok(/\n\[features\]\nplugins = false\nremote_plugin = false\napps = false\n/.test(toml) && toml.indexOf("[features]") > toml.indexOf("approval_policy") && toml.indexOf("[features]") < toml.indexOf("[mcp_servers.skeeks]"),
+    ok(/\n\[features\]\nplugins = false\nremote_plugin = false\napps = false\nimage_generation = false\n\n\[skills\.bundled\]\nenabled = false\n/.test(toml) && toml.indexOf("[features]") > toml.indexOf("approval_policy") && toml.indexOf("[features]") < toml.indexOf("[mcp_servers.skeeks]"),
       "Codex: plugins and apps of the account are switched off in config.toml (no plugin cache in every chat's engine folder)");
     // Tools for documents (sandbox/tools.mjs): the engine is told only of what the environment has.
     {

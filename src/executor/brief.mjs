@@ -3,6 +3,7 @@ import {extractFile} from "./attachment.mjs";
 import {attachmentFile} from "./agent.mjs";
 import {picturesUnavailable} from "./site-pictures.mjs";
 import {drawingRules} from "./drawing.mjs";
+import {untold} from "./scene-rules.mjs";
 
 /**
  * The brief of the project's site (README, «Бриф сайта»; cms-ai-service, SiteBrief). The service keeps it, knows the rules of every kind of
@@ -90,8 +91,9 @@ export function heardAs(field, value, heard) {
       return days.every(n => all.has(n)) && (month < 0 || new RegExp("(^| )" + MONTHS[month]).test(said) || all.has(String(month + 1)));
     }
     case "content.reviews": return (Array.isArray(value) ? value : []).every(r => { const list = stems(typeof r === "string" ? r : r.text ?? r.title); return !list.length || list.filter(w => said.includes(w)).length >= list.length * 0.7; });
+    case "content.facts": return (Array.isArray(value) ? value : []).every(r => { const list = stems(typeof r === "string" ? r : r.title); return !list.length || list.filter(w => said.includes(w)).length >= list.length * 0.5; });
     case "content.goods": case "content.services": case "content.experience": case "content.education": case "content.works": case "content.program":
-      return (Array.isArray(value) ? value : []).every(r => typeof r === "string" ? some(r) : figures([r.price, r.year].filter(Boolean).join(" ")).every(n => all.has(n)) && (!r.time || time(r.time)) && (some(r.title ?? "") || some(r.place ?? "")));
+      return (Array.isArray(value) ? value : []).every(r => typeof r === "string" ? some(r) : figures([r.price, r.year].filter(Boolean).join(" ")).every(n => all.has(n)) && (!r.time || time(r.time)) && ((r.title ? some(r.title) : false) || (r.place ? some(r.place) : false)));
   }
   return null;
 }
@@ -118,7 +120,7 @@ export function privateOf(files, words) {
 }
 
 const ABOUT = {"contact.phone": "такого телефона", "contact.email": "такой почты", "contact.messenger": "такого имени в мессенджере", "contact.address": "такого адреса", "contact.hours": "таких часов", "content.date": "такой даты", "content.reviews": "такого отзыва",
-  "content.goods": "таких товаров или цен", "content.services": "таких услуг или цен", "content.experience": "таких мест или лет работы", "content.education": "такого образования", "content.works": "таких работ или лет", "content.program": "такой программы"};
+  "content.goods": "таких товаров или цен", "content.services": "таких услуг или цен", "content.experience": "таких мест или лет работы", "content.education": "такого образования", "content.works": "таких работ или лет", "content.program": "такой программы", "content.facts": "такого факта"};
 
 /** Everything the person has said here and what is written in his files; `pictures` — names and numbers of the files only the engine can read. */
 async function sources(s) {
@@ -149,10 +151,11 @@ export async function personWords(s) {
 }
 
 const text = max => ({type: "string", maxLength: max});
+const RULES = ["fonts", "motion", "hero", "heading", "own", "scenes"];
 export const briefSchema = (kinds, fields) => ({type: "object", additionalProperties: false, properties: {
   kind: {enum: kinds}, words: text(100), needs: {type: "array", maxItems: 3, items: {enum: fields}}, skips: {type: "array", maxItems: 20, items: {enum: fields}},
   set: {type: "array", maxItems: 40, items: {type: "object", additionalProperties: false, required: ["field", "value", "from"], properties: {field: {enum: fields}, value: {}, from: {enum: ["said", "seen", "chosen"]}, quote: text(600), file: text(300)}}},
-  clear: {type: "array", maxItems: 40, items: {enum: fields}}, ask: {type: "array", maxItems: 2, items: {enum: fields}}, decide: {type: "boolean"}, off: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}}, on: {type: "array", items: {enum: ["fonts", "motion", "hero", "heading", "own"]}},
+  clear: {type: "array", maxItems: 40, items: {enum: fields}}, ask: {type: "array", maxItems: 2, items: {enum: fields}}, decide: {type: "boolean"}, off: {type: "array", items: {enum: RULES}}, on: {type: "array", items: {enum: RULES}},
   again: {type: "boolean"}, build: {type: "boolean"}}});
 
 /** May this run build the site by itself: the mode «Подтверждать за меня», or the person has pressed the button of the card. `button` — by the button only: the card tells what it takes. */
@@ -242,6 +245,9 @@ export async function siteBrief(s, args, {note}) {
     // Said once a run: the engine may know better, and a second word of the program would only cost a turn.
     const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null, s.brief.fieldsAll);
     if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font" + (s.brief.pictures === undefined ? "" : ", photos, look.drawing") + "; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
+    // What is only his — the reason to make this very site — is not lost between the chat and the brief. Once a run, as the wishes.
+    const lost = s.brief.scenes === undefined || s.factsTold || s.brief.off?.includes("scenes") ? [] : untold(words, JSON.stringify([...Object.values(s.brief.fields ?? {}).map(f => f.value), ...set.map(one => one.value)]));
+    if (lost.length) { s.factsTold = true; return {refused: "Человек это рассказал, а в брифе этого нет: " + lost.map(t => "«" + t + "»").join("; ") + ". Реши сам, что из этого факт о его деле: их запиши в content.facts (from: \"said\") его словами, сильные первыми. Приветствие, просьба, пожелание о виде — не факт, их не записывай. Потом вызови build снова: второй раз я это не верну."}; }
     const facts = Object.values(s.brief.fields ?? {}).filter(f => f.from === "said").map(f => JSON.stringify(f.value));
     const usual = set.findLast(one => one.field === "pages.own")?.from === "said" || s.brief.fields?.["pages.own"]?.from === "said" ? null : commonIdea(value("pages.own"), s.brief.common ?? [], [...words, ...facts]);
     if (usual && (s.ideaTold = (s.ideaTold ?? 0) + 1) <= 2) return {refused: "pages.own: " + usual + ". Придумай приём, который не подошёл бы соседу: возьми то, что сказал только этот человек."};
@@ -256,7 +262,7 @@ export async function siteBrief(s, args, {note}) {
   note(go && b.ready ? "Бриф готов, начинаю сборку" : "Записываю в бриф сайта");
   if (go && b.ready) {
     s.building = true;
-    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), ...(b.pictures ? {pictures: b.pictures} : {}), look: lookFor(b.look), ...(b.pictures === "drawn" ? {drawing: drawingRules(b.look)} : {}), fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
+    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), ...(b.pictures ? {pictures: b.pictures} : {}), look: lookFor(b.look), ...(b.pictures === "drawn" ? {drawing: drawingRules(b.look)} : {}), fields: b.fields, ...(b.scenes?.length && !b.off?.includes("scenes") ? {scenes: b.scenes, scenesNote: "scene: main — главная сцена, самая крупная; side — сцены меньше; у соседних разное строение. Раздел сцены помечай data-scene=id; два факта из одной фразы можно вместе. scene: null — без своего раздела: скажи рядом с делом (дата обжарки — у зерна в меню). На сайте должны быть все."} : {}), blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
       ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
   }
   const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading, pages.own" + (drawn ? ", pages.drawing" : "") + " и вызови build: true." : "Бриф записан.";
@@ -286,7 +292,7 @@ export function expected(s) {
   const b = s.brief;
   if (!b?.look || (b.state === "talk" && !s.building)) return null;
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
-  return {kind: b.kind, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
+  return {kind: b.kind, scenes: s.building && on("scenes") ? b.scenes ?? [] : [], thought: on("heading") ? v("pages.heading") : null, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
     drawing: b.look.drawing ?? null, made: b.look.manner ? [...(s.pictures?.values() ?? [])].filter(p => p.url).map(p => ({url: p.url, width: p.width, height: p.height, focus: p.focus})) : null, bare: v("look.drawing") === "none", subject: v("pages.drawing"), figures: [...numbersIn(saidText(s)).all],
     name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
 }
