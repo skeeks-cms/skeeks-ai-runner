@@ -204,14 +204,15 @@ export function runTools(s) {
     ...Object.values(run.targets).flatMap(target => restTools(s, target, {note, refuse})),
     {
       name: "skill_read",
-      description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения." + (withFiles ? " У навыка могут быть файлы (образцы), они названы в его тексте: file — прочитать файл, save_to — положить его в рабочую папку, не читая; files вместе с save_to — собрать несколько файлов по порядку в один, готовую заготовку страницы." : ""),
+      description: "Полный текст навыка SkeekS или проекта по имени из списка навыков поручения." + (withFiles ? " У навыка могут быть файлы (образцы), они названы в его тексте: file — прочитать файл, save_to — положить его в рабочую папку, не читая; files вместе с save_to — собрать несколько файлов по порядку в один, готовую заготовку страницы; один save_to с «/» на конце — положить все файлы навыка в эту папку, каждый под своим именем." : ""),
       inputSchema: object({name: {type: "string"}, ...(withFiles ? {file: {type: "string", maxLength: 200}, files: {type: "array", minItems: 1, maxItems: 12, items: {type: "string", maxLength: 200}}, save_to: {type: "string", maxLength: 300}} : {})}, ["name"]),
       async call({name, file, files, save_to}) {
         const skill = skills.get(name) ?? skills.get("skeeks/" + name) ?? skills.get("site/" + name);
         if (!skill) return refuse("Навык недоступен. Навыки: " + [...skills.keys()].join(", "));
         if (files !== undefined && (file !== undefined || save_to === undefined || !Array.isArray(files))) return refuse("files — список файлов вместе с save_to; один файл — file.");
         if (file !== undefined || files !== undefined) return skillFile(s, skill, files ?? [file], save_to, {note, refuse});
-        note("Применяю навык «" + String(name).replace(/^(skeeks|site)\//, "") + "»");
+        if (save_to?.endsWith("/")) return skillFolder(s, skill, save_to, {note, refuse});
+        note("Применяю навык «" + (skill.label ?? String(name).replace(/^(skeeks|site)\//, "")) + "»");
         return skill.body;
       },
     },
@@ -517,13 +518,30 @@ async function skillFile(s, skill, files, target, {note, refuse}) {
   for (const f of files) texts.push((await s.run.bridge("agentSkillFile", {skill: skill.code, file: f})).text);
   const text = texts.every(t => typeof t === "string") ? texts.join("\n") : null;
   if (text === null) return refuse("Файл навыка сейчас недоступен. Работай без него.");
-  if (rel === null) { note("Читаю образец «" + file + "»"); return text; }
+  if (rel === null) { note("Читаю " + (skill.label ? "навык «" + skill.label : "образец «" + file) + "»"); return text; }
   const {abs} = await resolveInside(s.workspace.draftDir, rel);
   await mkdir(dirname(abs), {recursive: true});
   await writeFile(abs, text);
-  note("Беру образец «" + file + "» в рабочую папку");
+  note("Беру образец «" + (skill.label ?? file) + "» в рабочую папку");
   const marks = (text.match(/\{\{[^{}]+\}\}/g) ?? []).length;
   return (files.length > 1 ? "Файлы «" + file + "» собраны по порядку в один файл" : "Файл «" + file + "»") + (files.length > 1 ? ", он лежит" : " лежит") + " в рабочей папке: " + rel + " (" + text.length + " знаков" + (marks ? ", меток {{…}} к замене — " + marks : "") + ").";
+}
+
+/** All files of a skill (a program with its tables) into one folder of the draft, each under its own name. */
+async function skillFolder(s, skill, target, {note, refuse}) {
+  if (!skill.files) return refuse("У этого навыка нет файлов.");
+  if (!s.workspace) return refuse("У поручения нет рабочей папки: файлы некуда положить.");
+  const folder = cleanPath(target.replace(/\/+$/, ""));
+  if ((folder + "/").startsWith(".attachments/")) return refuse("В папку .attachments файлы не положить: выбери другое имя.");
+  for (const file of skill.files) {
+    const {text} = await s.run.bridge("agentSkillFile", {skill: skill.code, file});
+    if (typeof text !== "string") return refuse("Файлы навыка сейчас недоступны. Работай без них.");
+    const {abs} = await resolveInside(s.workspace.draftDir, cleanPath(folder + "/" + file));
+    await mkdir(dirname(abs), {recursive: true});
+    await writeFile(abs, text);
+  }
+  note("Беру файлы навыка «" + (skill.label ?? skill.code) + "» в рабочую папку");
+  return "Файлы навыка лежат в папке " + folder + ": " + skill.files.join(", ") + ".";
 }
 
 /** `rel`, or `name-2.ext`, `name-3.ext`… when a file of that name is already in the draft. */

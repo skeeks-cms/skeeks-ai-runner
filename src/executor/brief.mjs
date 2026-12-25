@@ -241,7 +241,7 @@ export async function siteBrief(s, args, {note}) {
   note(go && b.ready ? "Бриф готов, начинаю сборку" : "Записываю в бриф сайта");
   if (go && b.ready) {
     s.building = true;
-    return {text: JSON.stringify({next: "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), look: b.look, fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
+    return {text: JSON.stringify({next: b.lookBy === "skills" ? "Собирай сайт по этому брифу. Вид выбираешь ты по своим навыкам." : "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), look: b.look, fields: b.fields, blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
       ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
   }
   const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading, pages.own" + (b.draws ? ", pages.drawing" : "") + " и вызови build: true." : "Бриф записан.";
