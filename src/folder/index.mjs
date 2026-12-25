@@ -80,7 +80,7 @@ export async function createFolderEngine(kind, options = {}) {
 export const ENGINE_FOLDERS = ["engine", "engine-site"];
 export const ENGINE_CACHES = ["*/cache", "codex/plugins/cache", "codex/.tmp", "codex/tmp", "opencode/tmp",
   // Antigravity: downloads and journals, and the copy of the owner's sign-in (it comes from auth.dir before every launch).
-  ...["cache", "log", "updater", "antigravity-oauth-token", "antigravity-oauth-token-unified"].map(name => "antigravity/.gemini/antigravity-cli/" + name)];
+  ...["cache", "log", "cli.log", "updater", "builtin", "crashes", "presence", "mcp", "antigravity-oauth-token", "antigravity-oauth-token-unified"].map(name => "antigravity/.gemini/antigravity-cli/" + name)];
 
 /** Path helpers of the launch environment: POSIX inside the closed one, the machine's own without isolation. */
 export const pathsOf = ctx => ctx.isolated ? path.posix : path;

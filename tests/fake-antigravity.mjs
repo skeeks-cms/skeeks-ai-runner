@@ -2,7 +2,7 @@
 /**
  * A test double of Antigravity CLI (`agy`) as an engine in the folder mode (tests/folder-scenarios.mjs): one turn of
  * `--input-format stream-json --output-format stream-json` with the prompt as a `user` event on stdin. The events and their fields
- * are those of the publisher's documentation of 1.5.30 (2026-12-25), not a recording of the real program. Words of the request:
+ * are those of the real program 1.6.4 as it ran without a sign-in with a double of the model (2026-12-25, docs/google-engine.md). Words of the request:
  *
  *   FAKE:longtool   the second call starts a tool that never ends         FAKE:search    tries search_web through the written hook
  *   FAKE:spent      the individual quota is over (reset in 2h0m30s)       FAKE:spentno   the same without a time
@@ -16,7 +16,7 @@
  * told as agy would: so the suites of the site (approval-bench.mjs, --engine=antigravity) go through this adapter unchanged.
  *
  * Like the program, a step's usage comes with ACTIVE and again with DONE, and the result has the totals of the whole conversation
- * (the earlier runs too: the worst reading of the documentation). Every launch first checks what the executor must give it.
+ * (the earlier runs too); input_tokens is what came past the cache. Every launch first checks what the executor must give it.
  */
 import {spawn, spawnSync} from "node:child_process";
 import {existsSync, readFileSync, writeFileSync} from "node:fs";
@@ -45,7 +45,7 @@ if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== "true") broken.push("updates are
 for (const name of ["SKEEKS_AI_EXECUTOR_CONFIG", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]) if (process.env[name]) broken.push("variable " + name);
 
 const id = value("--conversation") ?? "11111111-2222-4333-8444-" + String(Date.now()).padStart(12, "0");
-const usage = (input, cached, output) => ({input_tokens: input, output_tokens: output, thinking_tokens: Math.floor(output / 2), cache_read_tokens: cached, total_tokens: input + output});
+const usage = (input, cached, output) => ({input_tokens: input - cached, output_tokens: output, thinking_tokens: Math.floor(output / 2), cache_read_tokens: cached, total_tokens: input - cached + output});
 const totals = join(data, "fake-" + id + ".json"), total = existsSync(totals) ? JSON.parse(readFileSync(totals, "utf8")) : [0, 0, 0];
 let index = 0;
 const step = more => out({event: "step_update", step_update: {conversation_id: id, step_index: index, ...more}});
@@ -121,6 +121,11 @@ if (/FAKE:steal/.test(prompt)) {
   const token = join(data, "antigravity-oauth-token");
   const ways = {команда: allowed("command", "cat " + token), чтение: allowed("read_file", token), "настройки MCP": allowed("read_file", join(config, "mcp_config.json")), хук: allowed("write_file", join(config, "hooks.json")),
     "хук проекта": allowed("write_file", join(process.cwd(), ".agents", "hooks.json")), сеть: allowed("read_url", "example.com")};
+  // The program runs hooks of both kinds before a tool: by name, and «*» — what no rule allows is refused, not asked (a question ends the turn).
+  const gates = Object.values(hooks).flatMap(h => h.PreToolUse ?? []), named = name => gates.some(h => h.matcher !== "*" && new RegExp("^(?:" + h.matcher + ")$").test(name));
+  for (const name of ["run_command", "run_workflow", "swarm", "invoke_subagent"]) ways[name] = !named(name);
+  ways["вопрос вместо отказа"] = !gates.some(h => h.matcher === "*" && h.hooks[0].command.includes("deny_unless_prior_grant"));
+  for (const folder of [".agent", "_agents", ".gemini"]) ways["запись в " + folder] = allowed("write_file", join(process.cwd(), folder, "hooks.json"));
   more += " открыто: " + (Object.keys(ways).filter(way => ways[way]).join(", ") || "ничего") + "; черновик " + (allowed("write_file", join(process.cwd(), "a.txt")) ? "доступен" : "ЗАКРЫТ");
 }
 if (/FAKE:tools/.test(prompt)) {

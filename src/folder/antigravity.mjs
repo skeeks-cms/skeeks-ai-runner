@@ -7,15 +7,15 @@ import {troubleEvent, troubleOf} from "./limits.mjs";
  * Antigravity CLI (`agy`, Google) in the folder mode: one turn of `--input-format stream-json --output-format stream-json` in the
  * chat's draft; settings, conversations and the sign-in file live in the chat's engine folder (HOME/.gemini).
  *
- * Written by the publisher's documentation of 1.5.30 (antigravity.google/docs, read 2026-12-25), not yet run against the real program
- * (README, «Antigravity»). What the documentation does not name is marked «not documented» here.
+ * Written by the publisher's documentation, then run against the real program 1.6.4 without a sign-in, with a double of the model behind
+ * GOOGLE_GEMINI_BASE_URL (2026-12-25, docs/google-engine.md). Not seen yet: a real sign-in, the real models and their refusals.
  *
  * settings: bin, binArgs, defaultModel, env, ownerUserIds (exactly one: config.mjs) and
  * auth: {type: "subscription", dir} — dir is the HOME in which the owner ran `agy login --no-browser`. There is no gateway: the terms
  * of a personal plan allow its sign-in to the unmodified program only, never to a proxy in front of the model.
  */
 const DATA = ".gemini/antigravity-cli/";
-/** The sign-in of a host without a D-Bus session is a file; its names are not documented (seen by others in 1.4.9–1.5.29). */
+/** The sign-in of a host without a D-Bus session is a file; both names are in the program 1.6.4. */
 export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravity-oauth-token-unified"];
 /**
  * The sign-in lies in the engine's folder, where the program needs it, and every command of the model runs as the same user: a shell
@@ -23,10 +23,16 @@ export const LOGIN_FILES = [DATA + "antigravity-oauth-token", DATA + "antigravit
  * (hooks, MCP servers, plugins of the workspace), and its file tools do not reach the sign-in. It is the program that keeps these rules.
  * The web is the executor's mediator's; pictures are image_generate's; a subagent's tokens are not in the documented output.
  */
-const DENIED_TOOLS = ["run_command", "manage_task", "search_web", "generate_image", "invoke_subagent", "define_subagent", "schedule"];
+const DENIED_TOOLS = ["run_command", "manage_task", "search_web", "generate_image", "invoke_subagent", "define_subagent", "manage_subagents", "swarm", "run_workflow", "schedule"];
 const DENY = '{"decision":"deny","reason":"This tool is switched off by the executor. Use the tools of the skeeks MCP server."}';
-/** What the program would run or load from the project itself: such a draft is refused, whatever the program's trust says. */
-export const WORKSPACE_CODE = [".agents/hooks.json", ".agents/mcp_config.json", ".agents/plugins", ".agents/plugins.json", ".agents/agents", ".agents/agents.json", ".agents/workflows", ".gemini"];
+/** What no rule allows is refused to the model: without this the program would ask, a headless run cannot, and the turn ends with no word. */
+const ONLY_GRANTED = '{"decision":"deny_unless_prior_grant","reason":"Not allowed in this work. Work in the current folder and with the tools of the skeeks MCP server."}';
+/**
+ * What the program runs or loads from the project itself, trusted or not (seen in 1.6.4: hooks, MCP servers and plugins of these three
+ * folders were started at once): a draft with any of it is refused, and the model may not write there.
+ */
+const WORKSPACE_DIRS = [".agents", ".agent", "_agents", ".gemini"];
+export const WORKSPACE_CODE = [".gemini", ...WORKSPACE_DIRS.slice(0, 3).flatMap(dir => ["hooks.json", "mcp_config.json", "plugins", "plugins.json", "agents", "agents.json", "workflows"].map(name => dir + "/" + name))];
 const EFFORT = /-(?:low|medium|high|xhigh)$/;
 
 /** «gemini-4-neon» + «high» → the program's own name «gemini-4-neon-high»; any other model keeps its name and gets --effort. */
@@ -65,12 +71,12 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
           allow: ["read_file(" + ctx.workDir + ")", "write_file(" + ctx.workDir + ")", ...(ctx.projectDir ? ["read_file(" + ctx.projectDir + ")"] : []),
             "read_file(" + own(DATA + "brain") + ")", "mcp(skeeks/*)"],
           deny: ["command(*)", "unsandboxed(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "write_file(" + home + ")",
-            ...[...LOGIN_FILES, ".gemini/config"].map(name => "read_file(" + own(name) + ")"), ...[".agents", ".gemini"].map(name => "write_file(" + p.join(ctx.workDir, name) + ")")],
+            ...[...LOGIN_FILES, ".gemini/config"].map(name => "read_file(" + own(name) + ")"), ...WORKSPACE_DIRS.map(name => "write_file(" + p.join(ctx.workDir, name) + ")")],
         },
       };
       // No permission rule covers these tools, a hook does. A hook that fails lets the tool through, so it is one echo of the shell.
-      const echo = !ctx.isolated && process.platform === "win32" ? "echo " + DENY : "echo '" + DENY + "'";
-      const hooks = {"skeeks-executor": {PreToolUse: [{matcher: DENIED_TOOLS.join("|"), hooks: [{type: "command", command: echo, timeout: 10}]}]}};
+      const echo = decision => ({type: "command", command: !ctx.isolated && process.platform === "win32" ? "echo " + decision : "echo '" + decision + "'", timeout: 10});
+      const hooks = {"skeeks-executor": {PreToolUse: [{matcher: DENIED_TOOLS.join("|"), hooks: [echo(DENY)]}, {matcher: "*", hooks: [echo(ONLY_GRANTED)]}]}};
       const args = [...binArgs, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--disable-slash-commands",
         ...modelArgs(model, effort)];
       if (session) args.push("--conversation", session);
@@ -93,8 +99,9 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
       // Usage comes with the steps; one step may come several times (ACTIVE, DONE) and is counted once, by its largest numbers.
       const steps = new Map(), texts = new Map(), told = new Set(), shown = {input: 0, cached: 0, output: 0};
       let session = null, lastCall = null;
-      const tokens = u => ({input: Number(u?.input_tokens) || 0, cached: Number(u?.cache_read_tokens) || 0,
-        // total_tokens = input + output in every documented example: the thinking tokens are a part of the output already.
+      // input_tokens is what came past the cache (1.6.4: a call of 1000 tokens, 600 of them cached, is told as 400 and 600).
+      const tokens = u => ({input: (Number(u?.input_tokens) || 0) + (Number(u?.cache_read_tokens) || 0), cached: Number(u?.cache_read_tokens) || 0,
+        // The thinking tokens are a part of output_tokens already.
         output: Number(u?.output_tokens) || 0});
       const stepUsage = (key, step) => {
         const now = tokens(step.usage), before = steps.get(key) ?? {input: 0, cached: 0, output: 0};
@@ -125,8 +132,8 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
           return out;
         }
         if (event.event === "result") {
-          // The result has the session's totals: what the steps did not show is added. In a continued conversation the totals may hold the
-          // earlier runs too (not documented), so there only the steps count — never the chat's past a second time.
+          // The result has the session's totals: what the steps did not show is added. In a continued conversation the totals hold the
+          // earlier runs too (1.6.4), so there only the steps count — never the chat's past a second time.
           const total = tokens(body.usage), rest = Object.fromEntries(Object.keys(total).map(k => [k, Math.max(0, total[k] - shown[k])]));
           if (!resumed && (rest.input || rest.cached || rest.output)) {
             for (const k of Object.keys(shown)) shown[k] += rest[k];
@@ -145,7 +152,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
   };
 }
 
-const NOT_SIGNED_IN = /authentication required|not (?:logged|signed) in|please (?:log|sign) in|invalid_grant|\bagy login\b/i;
+const NOT_SIGNED_IN = /authentication (?:required|failed)|not (?:logged|signed) in|please (?:log|sign) in|invalid_grant|\bagy login\b/i;
 const SIGN_IN = "Antigravity не вошёл в аккаунт на машине исполнения: владельцу подписки нужно выполнить вход (agy login) в папке входа движка.";
 
 /** «Resets in 2h15m3s» → unix seconds, or null: the time is taken only as the program named it. */
@@ -162,7 +169,7 @@ export function antigravityError(error, status = "ERROR") {
   // Gemini and the partner models spend separate quotas: one that is over does not close the whole connection.
   if (/individual quota|exhausted your (?:quota|capacity)|quota[^.\n]{0,40}\breset/i.test(text)) return troubleEvent("limit", text, quotaReset(text), "model");
   if (/(?:AI |prepaid )credits?\b[^.\n]{0,40}(?:exhausted|empty|insufficient)|prepaid balance/i.test(text)) return troubleEvent("balance", text);
-  if (NOT_SIGNED_IN.test(text) || /\b401\b|unauthenticated/i.test(text)) return {type: "error", kind: "login", detail: text.slice(0, 600), message: SIGN_IN};
+  if (NOT_SIGNED_IN.test(text) || /\b401\b|unauthenticated|permission_denied/i.test(text)) return {type: "error", kind: "login", detail: text.slice(0, 600), message: SIGN_IN};
   if (/location is not supported|not available in your (?:country|region|location)/i.test(text)) {
     return {type: "error", kind: "login", detail: text.slice(0, 600), message: "Поставщик не обслуживает страну, из которой работает машина исполнения или аккаунт."};
   }

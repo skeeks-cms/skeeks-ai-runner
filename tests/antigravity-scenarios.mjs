@@ -103,7 +103,7 @@ async function stopDuringTool(run, chat) {
 }
 
 try {
-  await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 15000, "executor listens");
+  await waitFor(async () => { try { return (await fetch(EXEC + "/health/live")).ok; } catch { return false; } }, 45000, "executor listens");
   // --- Antigravity by a personal subscription (src/folder/antigravity.mjs, a test double of agy) ---
   {
     const agy = {engine: "antigravity"}, said = u => [u?.input, u?.cached, u?.output, u?.calls].join();
@@ -154,6 +154,17 @@ try {
     writeFileSync(join(dir, "workspaces", "projects", "6", "chats", "3400", "work", ".agents", "hooks.json"), "{}");
     const hooked = await go(419, "Работа", {...agy, chat: 3400});
     ok(hooked.status === "failed" && /В папке проекта есть «\.agents\/hooks\.json»/.test(hooked.finish.text), "a draft with hooks of its own is refused: the program would run them beside the sign-in (" + hooked.finish.text.slice(0, 60) + ")");
+
+    rmSync(join(dir, "workspaces", "projects", "6", "chats", "3400", "work", ".agents"), {recursive: true});
+    const {antigravityFolder, WORKSPACE_CODE} = await import("../src/folder/antigravity.mjs"), alone = join(dir, "draft-code");
+    const refused = WORKSPACE_CODE.filter(name => {
+      const path = join(alone, ...name.split("/"));
+      mkdirSync(path, {recursive: true});
+      try { antigravityFolder().launch({ctx: {isolated: true, workDir: "/work", engineDir: "/engine", tmpDir: "/tmp"}, home: "/engine/antigravity", draftReal: alone, prompt: "x", mcp: {url: "x", token: "t"}}); return false; }
+      catch (error) { return error.engineFailure === true; }
+      finally { rmSync(alone, {recursive: true, force: true}); }
+    });
+    ok(refused.length === WORKSPACE_CODE.length && [".agents", ".agent", "_agents"].every(folder => refused.includes(folder + "/hooks.json") && refused.includes(folder + "/mcp_config.json")), "every place the real program runs code of a project from is refused (" + refused.length + ")");
 
     // Settings: exactly one owner, a subscription only, the folder mode only; the owner's number is of one service.
     const {normalize, ConfigError} = await import("../src/executor/config.mjs");
