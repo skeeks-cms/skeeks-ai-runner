@@ -1,7 +1,7 @@
 import {lstatSync, readdirSync} from "node:fs";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
-import {troubleEvent, troubleOf} from "./limits.mjs";
+import {antigravityUsage, troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * Antigravity CLI (`agy`, Google) in the folder mode: one turn of `--input-format stream-json --output-format stream-json` in the
@@ -109,6 +109,22 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
         },
         env: {...homeEnv(ctx, home), AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...extra},
       };
+    },
+    /**
+     * What is left of the plan without a run (src/executor/limits-check.mjs): `agy usage --json`, the publisher's command for scripts
+     * (1.5.22 and newer), which runs no model. The unmodified program with the owner's sign-in, as in a run.
+     */
+    usageCheck: {
+      launch: ({ctx, home}) => ({
+        command: bin, args: [...binArgs, "usage", "--json"], env: {...homeEnv(ctx, home), AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...extra},
+        files: {[DATA + "settings.json"]: JSON.stringify({useG1Credits: false, showFeedbackSurvey: false, notifications: false}) + "\n"},
+      }),
+      read({stdout, stderr, at}) {
+        const found = antigravityUsage(stdout, at);
+        if (found) return found;
+        const said = stderr + "\n" + stdout;
+        return {reason: NOT_SIGNED_IN.test(said) || /unauthenticated/i.test(said) ? "login" : /unexpected argument|unknown (?:sub)?command/i.test(said) ? "program" : stdout.trim() ? "answer" : "network"};
+      },
     },
     reader({model = null, resumed = false} = {}) {
       // Usage comes with the steps; one step may come several times (ACTIVE, DONE) and is counted once, by its largest numbers.

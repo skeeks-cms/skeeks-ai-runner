@@ -3,7 +3,7 @@ import {readdir} from "node:fs/promises";
 import {createInterface} from "node:readline";
 import {join} from "node:path";
 import {brief, homeEnv, jsonLines, pathsOf} from "./index.mjs";
-import {codexLimits, keepLimits, renewedAt, troubleEvent, troubleOf} from "./limits.mjs";
+import {codexLimits, codexRateLimits, keepLimits, renewedAt, troubleEvent, troubleOf} from "./limits.mjs";
 
 /**
  * Codex CLI in the folder mode: `codex exec --json` in the chat's draft, sessions and settings in the chat's
@@ -52,6 +52,25 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         files: {"config.toml": config.join("\n") + "\n"},
         env: {...homeEnv(ctx, home), CODEX_HOME: home, SKEEKS_AI_MCP_TOKEN: mcp.token, ...(gateway ? {SKEEKS_AI_MODEL_TOKEN: gateway.token} : {}), ...extra},
       };
+    },
+    /**
+     * What is left of the subscription without a run (src/executor/limits-check.mjs): `codex app-server` and its documented method
+     * account/rateLimits/read, which asks no model. Tried on 0.180 without a sign-in (2026-12-26). Its input stays open until the answer.
+     */
+    usageCheck: {
+      launch: ({ctx, home}) => ({
+        command: bin, args: [...binArgs, "app-server"], env: {...homeEnv(ctx, home), CODEX_HOME: home, ...extra},
+        files: {"config.toml": "[features]\n" + DISABLED_FEATURES.map(name => name + " = false\n").join("")},
+        input: [{id: 1, method: "initialize", params: {clientInfo: {name: "skeeks_ai_runner", title: "SkeekS AI", version: "1"}}}, {method: "initialized"}, {id: 2, method: "account/rateLimits/read"}].map(m => JSON.stringify(m)),
+      }),
+      answered: line => rpcAnswer(line) !== null,
+      read({stdout, at}) {
+        const answer = stdout.split("\n").map(rpcAnswer).find(Boolean);
+        if (!answer) return {reason: "program"};
+        // An older program does not know the method (-32601, or «unknown variant» as an invalid request).
+        if (answer.error) return {reason: /authentication|not logged in|log ?in|\b401\b/i.test(String(answer.error.message)) ? "login" : answer.error.code === -32601 || /unknown variant|method not found/i.test(String(answer.error.message)) ? "program" : "network"};
+        return codexRateLimits(answer.result, at) ?? {reason: "answer"};
+      },
     },
     reader({model = null} = {}) {
       return jsonLines(event => {
@@ -156,6 +175,11 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       return null;
     },
   };
+}
+
+/** The answer to the question 2 of `usageCheck` in a line of the app-server, or null. */
+function rpcAnswer(line) {
+  try { const m = JSON.parse(line); return m?.id === 2 && (m.result || m.error) ? m : null; } catch { return null; }
 }
 
 function refusal(message) {

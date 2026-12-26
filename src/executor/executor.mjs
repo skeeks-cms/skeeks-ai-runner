@@ -16,6 +16,7 @@ import {codeRevision} from "./revision.mjs";
 import {deliveryTargets} from "./targets.mjs";
 import {createWebView} from "./web-view.mjs";
 import {createTalk} from "./talk.mjs";
+import {createLimitsCheck} from "./limits-check.mjs";
 
 /**
  * The executor service: accepts runs from the SkeekS AI service and answers at once; the work and its
@@ -114,6 +115,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   let draining = false, drained = null;
   // A talk with a guest of the site: its own places, never those of runs (talk.mjs).
   const talk = config.talk ? createTalk({config: config.talk, log}) : null;
+  // What is left of the connections, asked without a run (limits-check.mjs): only when the service asks.
+  const limits = createLimitsCheck({engines: loaded, problems, providers: config.sandbox?.gateway?.providers ?? {}, talk: config.talk?.provider ?? null, sandbox, root: config.workspaces?.root ?? null, log});
   // The code this process runs, read once at start: a checkout moved on later does not change it (ops/install.sh compares).
   const code = {...codeRevision(), startedAt: new Date().toISOString()};
 
@@ -275,6 +278,12 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
         if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
         try { return send(200, await talk.talk(await body(req))); }
         catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request", ...(error.usage ? {usage: error.usage} : {})}); }
+      }
+      if (req.method === "POST" && url.pathname === "/limits") {
+        const asked = await body(req, 1000);
+        if (asked?.version !== 1) return send(400, {error: "Некорректный запрос лимитов."});
+        if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
+        return send(200, await limits.check(service.id, asked.fresh === true));
       }
       const match = /^\/runs\/([0-9]{1,12})$/.exec(url.pathname);
       if (req.method === "GET" && match) return send(200, status(Number(match[1]), service));
