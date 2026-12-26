@@ -26,6 +26,11 @@ import {planText} from "./site-plan.mjs";
 export const PASS_LIMITS = {rounds: 2, errors: 12, pictures: {first: 2, polish: 5}, seconds: {again: 900, review: 1200, polish: 720, end: 360}};
 const FILE = "skeeks-build.json", TITLES = {plan: "Продумываю сайт", first: "Собираю первый экран", sections: "Собираю остальные разделы и страницы", review: "Смотрю на сайт свежим взглядом", polish: "Довожу слабые места"};
 /** {rounds, light — a round is worth more than the bad ones, watch — every pass is shown and waited for}. */
+/**
+ * From how large a call the session is left at the border of a pass. The window of a model may hold a million tokens, but every call of a pass sends the whole history again: one that has
+ * fallen out of the cache at 300 000 took 17 % of the five-hour limit, and above agentStart.context.longFrom a call costs twice as much.
+ */
+export const roomOf = s => Math.min(250000, s.contextWindow > 0 ? s.contextWindow * 0.6 : Infinity, s.longFrom > 0 ? s.longFrom * 0.9 : Infinity);
 export const levelOf = s => { const given = s.brief?.passes ?? {}, rounds = Number(given.rounds); return {rounds: Number.isInteger(rounds) && rounds >= 0 && rounds <= 8 ? rounds : PASS_LIMITS.rounds, light: given.light === true, watch: given.watch === true}; };
 /** The studio's own build: nothing is counted but the time, the memory and whether a round has helped (the owner, 26.12.2026). */
 export const unbounded = s => s.brief?.unbounded === true && (!!s.building || !!s.brief.build);
@@ -343,7 +348,7 @@ export async function runPasses(s, kit, answer = "") {
         else { run.event("Оставляю прежний вид: он лучше", "tool"); await backToBest(s, site, p.best); }
         // What has changed and what it has cost so far (the service turns the tokens into units).
         const list = p.work.slice(0, 4).map(f => f.place.replace(/[.\s]+$/, "")).join("; ") + (p.work.length > 4 ? " и ещё " + (p.work.length - 4) : "");
-        run.event(keep ? "Круг " + p.round + " готов, сайт стал лучше. Поправил: " + list : "Круг " + p.round + " не сделал сайт лучше, оставляю прежний вид", "step", {usage: {input: s.usage.input, cached: s.usage.cached, output: s.usage.output, images: s.usage.images, model: s.usage.model || s.model || ""}});
+        run.event(keep ? "Круг " + p.round + " готов, сайт стал лучше. Поправил: " + list : "Круг " + p.round + " не сделал сайт лучше, оставляю прежний вид", "step", {usage: {input: s.usage.input, cached: s.usage.cached, output: s.usage.output, images: s.usage.images, model: s.usage.model || s.model || "", ...(s.usage.long ? {long: s.usage.long} : {})}});
         if (run.enough) { p.enough = true; await go("end"); break; }
         // A round that has not made the site better is the last one, whatever is left: the next would only move things about.
         const {rounds, light} = levelOf(s), helped = keep && choice?.better === "after", room = p.round < rounds && left(s) > PASS_LIMITS.seconds.review;

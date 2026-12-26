@@ -519,6 +519,9 @@ export async function work(run, {engines, options, workspaces = null}) {
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
   s.effort = typeof job.effort === "string" ? job.effort : null;
+  // context: {longFrom — input of one call from which it has another price, compact — the employee asked to fold the history up first}.
+  s.longFrom = Number.isSafeInteger(job.context?.longFrom) && job.context.longFrom > 0 ? job.context.longFrom : 0;
+  s.compactNow = job.context?.compact === true;
   s.knowledge = job.knowledge ?? {};
   // Who gives the order (agentStart.audience, audience.mjs): the words of the executor's own texts for the engine.
   s.audience = audienceOf(job, run.log, run.id);
@@ -692,7 +695,7 @@ async function steps(s, run, job, options, folder) {
   if (s.usage) delete s.usage.costOpen;
   if (s.usage && s.lastCall) {
     if (s.contextParts && s.contextHistory) s.contextParts.tools = JSON.stringify(s.contextHistory).length;
-    s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}, ...(s.contextWindow ? {window: s.contextWindow} : {})};
+    s.usage.context = {lastInput: s.lastCall.input, lastCached: s.lastCall.cached, parts: s.contextParts ?? {}, ...(s.contextFacts ?? (s.contextWindow ? {window: s.contextWindow} : {}))};
   }
   if (folder) {
     // The run's changes become one commit of the draft; the service gets the paths, never the folder.

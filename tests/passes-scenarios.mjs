@@ -12,7 +12,7 @@ import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, chooseAll, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
-import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, unbounded} from "../src/executor/passes.mjs";
+import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, roomOf, unbounded} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
 import {claimsAsked} from "../src/executor/everywhere.mjs";
 import {groundOf} from "../src/executor/claims.mjs";
@@ -62,6 +62,7 @@ try {
     ok(passRefusal(at("first"), "site_pictures", {items: [1]}) === null && /только его картинку/.test(passRefusal(at("first"), "site_pictures", {items: [1, 2, 3]})) && passRefusal(at("sections"), "site_pictures", {items: [1, 2, 3, 4, 5]}) === null, "pictures of the whole site wait for the first screen");
     const polish = {passes: {now: "polish", round: 1, pictured: 6}, pictures: new Map(Array.from({length: 9}, (_, i) => ["p" + i, {}]))};
     ok(passRefusal(polish, "site_pictures", {items: [1, 2]}) === null && /не больше 5 картинок, уже заказано 3/.test(passRefusal(polish, "site_pictures", {items: [1, 2, 3]})) && pictureRoom(polish) === 5 && pictureRoom(at("sections")) === 0, "a polish may order five pictures of its own, whatever the build has ordered");
+    ok(roomOf({}) === 250000 && roomOf({contextWindow: 828400}) === 250000 && roomOf({contextWindow: 200000}) === 120000 && Math.round(roomOf({contextWindow: 828400, longFrom: 272000})) === 244800, "a session is left by its size and its price, not only by the share of a great window");
     // How strong: what the service sends, and what a build of the studio is not held by.
     const build = (passes, more = {}) => ({brief: {passes, pictureLimit: 16, ...more}, building: true, passes: {now: "polish", round: 1, pictured: 0}, pictures: new Map(Array.from({length: 40}, (_, i) => ["p" + i, {}]))});
     ok(JSON.stringify([levelOf(build({})), levelOf(build({rounds: 5, light: true, watch: true})), levelOf(build({rounds: 99})), levelOf(build({rounds: 0}))]) === '[{"rounds":2,"light":false,"watch":false},{"rounds":5,"light":true,"watch":true},{"rounds":2,"light":false,"watch":false},{"rounds":0,"light":false,"watch":false}]', "the level as the service sends it, an odd number is the ordinary one");
