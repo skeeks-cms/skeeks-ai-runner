@@ -22,8 +22,9 @@ const OWN = {pages: 8, seconds: 75, pageSeconds: 9, letters: 2600, maxRequests: 
 
 export function normalizeLook(raw, problems) {
   if (raw === false || raw?.enabled === false) return null;
-  // `params` — instead of talk.params: a talk may think, a description of a picture need not.
-  const out = {vision: raw?.vision !== false, ...(raw?.params && typeof raw.params === "object" && !Array.isArray(raw.params) ? {params: raw.params} : {})};
+  // `params`, `model` — instead of those of the talk: a talk may think and take a stronger model, a description of a picture need not. The provider, its address and the key are the same.
+  if (raw?.model !== undefined && (typeof raw.model !== "string" || !raw.model)) problems.push("talk.look.model — имя модели");
+  const out = {vision: raw?.vision !== false, ...(raw?.params && typeof raw.params === "object" && !Array.isArray(raw.params) ? {params: raw.params} : {}), ...(typeof raw?.model === "string" && raw.model ? {model: raw.model} : {})};
   for (const [name, fallback] of Object.entries(LOOK_DEFAULTS)) {
     const value = raw?.[name];
     out[name] = fallback;

@@ -77,6 +77,12 @@ try {
   got = []; reply = () => [402, {}];
   ok((said = await describe()).answer === null && said.reason === "balance" && got.length === 1, "нет денег — без ответа и без повтора, ошибки наружу нет");
 
+  got = []; reply = () => [200, {choices: [{message: {content: '{"moves":[]}'}}], usage: {}}];
+  const apart = createTalk({config: normalizeTalk({provider: "p", url: "http://127.0.0.1:" + provider + "/chat/completions", model: "strong", params: {thinking: {type: "enabled"}}, look: {model: "flash", params: {thinking: {type: "disabled"}}}}, {p: {baseUrl: "http://127.0.0.1:" + provider + "/x", keyFile: join(dir, "key")}}, []), log});
+  await apart.describe({system: "Правила", text: "{}", seconds: 5}); await apart.talk({version: 1, system: "Правила", messages: [{role: "user", text: "x"}], heard: ["x"]}).catch(() => {});
+  const wrong = []; normalizeLook({model: 5}, wrong);
+  ok(got[0].model === "flash" && got[0].thinking.type === "disabled" && got[1].model === "strong" && got[1].thinking.type === "enabled" && wrong.length === 1, "у просмотра своя модель, у разговора своя; не строка — ошибка настроек", JSON.stringify(got.map(g => g.model)));
+
   // ---------- the service over HTTP ----------
   const service = {id: "main", main: true, url: "http://crm", origin: "http://crm", bridgeKey: "bridge", allowedTargets: [], maxConcurrent: 1, root: null};
   const up = async (more, browser) => { const e = createExecutor({config: {services: [service], service, engines: {}, listen: {allowFrom: []}, runs: {maxConcurrent: 1, drainSeconds: 0}, attachments: {}, browser, sandbox: {network: {}}, workspaces: null, talk: {...settings, ...more}}, log, engines: new Map(), browserState: {state: {ok: true}}});

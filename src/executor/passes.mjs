@@ -81,7 +81,7 @@ export function beginPasses(s) {
   s.run.building = true;
   if (!s.passes) {
     if (s.buildKept?.print === printOf(s.brief) && !s.buildKept.passes.ready) { resume(s, s.buildKept); return "Эта сборка уже начата и продолжится с того места, где прервалась. Сейчас ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."; }
-    s.passes = {version: 1, now: "plan", plan: null, ready: false, round: 0, again: {}, reviews: [], choices: [], best: null, work: [], ask: [], print: printOf(s.brief)};
+    s.passes = {version: 1, now: "plan", plan: null, ready: false, round: 0, again: {}, reviews: [], choices: [], best: null, work: [], ask: []};
   }
   return "Сайт собирается в несколько заходов, их ведёт программа. Сейчас только первый. " + ORDERS.plan(s);
 }
@@ -93,7 +93,8 @@ export function saveBuild(s) {
   return s.buildSaving = (s.buildSaving ?? Promise.resolve()).then(async () => { await writeFile(s.buildFile + ".new", text, {mode: 0o600}); await rename(s.buildFile + ".new", s.buildFile); })
     .catch(error => s.run.log.warn("passes.save", {run: s.run.id, error}));
 }
-const stateOf = s => JSON.stringify({version: 1, order: s.messageId, run: s.run.id, site: s.run.targets.site.origin, print: s.passes.print, passes: {...s.passes, cutOff: undefined}, state: checkState(s), touched: touchedState(s), creating: s.creating?.length ? s.creating : undefined, usage: s.usage});
+// The print goes with the brief: a fact written into it during the build must not make the same build look like another one.
+const stateOf = s => JSON.stringify({version: 1, order: s.messageId, run: s.run.id, site: s.run.targets.site.origin, print: printOf(s.brief), passes: {...s.passes, cutOff: undefined}, state: checkState(s), touched: touchedState(s), creating: s.creating?.length ? s.creating : undefined, usage: s.usage});
 
 // ---------- what a pass may do ----------
 
@@ -119,9 +120,9 @@ const looked = s => ["phone", "desktop"].every(view => s.passSeen?.get("/|" + vi
 const HEAD = {plan: "разбор и план", first: "первый экран", sections: "разделы и страницы", polish: "доводка"};
 const order = (pass, lines) => "## Заход: " + HEAD[pass] + "\n" + lines.filter(Boolean).join("\n");
 const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цен, размеров, сроков, процентов, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
-/** What was agreed upon in a talk before the build (site_brief: pages.ideas, look.moves, pages.refused): wishes for the plan, never grounds of a section (factsOf). */
-const WISHES = {"pages.ideas": "согласованные идеи — покажи их, если под ними есть факт человека", "look.moves": "что ему понравилось в образцах — возьми приём, а не вид и тексты", "pages.refused": "чего он не хочет — не делай"};
-const wishes = b => { const given = Object.keys(WISHES).filter(k => b?.fields?.[k]?.value?.length); return given.length ? "В брифе есть пожелания, это не факты и не основание раздела: " + given.map(k => k + " — " + WISHES[k]).join("; ") + "." : null; };
+/** What a talk before the build has left beside the facts (site_brief: pages.said, pages.ideas, look.moves, pages.refused): material for the plan, never grounds of a section (factsOf). */
+const WISHES = {"pages.said": "его слова, которым не нашлось строки: учти их в сценах и текстах, а факт о деле оттуда сначала запиши в content.facts (site_brief, from: \"said\") и ставь раздел на него", "pages.ideas": "согласованные идеи — покажи их, если под ними есть факт человека", "look.moves": "что ему понравилось в образцах — возьми приём, а не вид и тексты", "pages.refused": "чего он не хочет — не делай"};
+const wishes = b => { const given = Object.keys(WISHES).filter(k => b?.fields?.[k]?.value?.length); return given.length ? "В брифе есть ещё материал, в facts раздела он не идёт: " + given.map(k => k + " — " + WISHES[k]).join("; ") + "." : null; };
 export const ORDERS = {
   plan: s => order("plan", [
     "Сайт пока не меняй, картинок не заказывай. Подумай, чем это дело можно показать так, чтобы посетитель удивился и понял.",

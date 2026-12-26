@@ -2,7 +2,7 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|said|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -42,8 +42,8 @@ try {
     ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
     ok(/показаны одним приёмом/.test(soft(clone(p => p.pages[0].sections[1].move = "печь, огонь в которой растёт к утру"))), "neighbours made the same way");
     ok(/держится на 1 опорах/.test(soft(clone(p => p.pages[1].sections[0].facts = ["contact.address"]))) && soft(clone(p => p.pages[1].sections[0].facts = ["content.goods"])) === "", "a page of one fact is a section, three goods are enough for a page");
-    const wished = brief({fields: {...FIELDS, "pages.ideas": field(["Печь разгорается к утру"]), "look.moves": field(["крупные цифры"]), "pages.refused": field(["карусель"])}}), order = b => ORDERS.plan({brief: b, passes: {now: "plan"}});
-    ok(/таких фактов в брифе нет — pages\.ideas/.test(planTroubles(clone(p => p.pages[0].sections[1].facts = ["pages.ideas"]), wished, words).hard.join()) && /pages\.ideas — согласованные идеи.*look\.moves.*pages\.refused — чего он не хочет/.test(order(wished)) && !/пожелания/.test(order(b)), "what was agreed upon in a talk is told to the plan, and is no ground for a section");
+    const wished = brief({fields: {...FIELDS, "pages.ideas": field(["Печь разгорается к утру"]), "look.moves": field(["крупные цифры"]), "pages.refused": field(["карусель"]), "pages.said": field(["Хочу, чтобы было по-новому"])}}), order = b => ORDERS.plan({brief: b, passes: {now: "plan"}});
+    ok(["pages.ideas", "pages.said", "look.moves", "pages.refused"].every(f => !factsOf(wished).has(f) && planTroubles(clone(p => p.pages[0].sections[1].facts = [f]), wished, words).hard.join().includes("таких фактов в брифе нет — " + f)) && /pages\.said — его слова[^;]*content\.facts/.test(order(wished)) && /pages\.ideas — согласованные идеи.*look\.moves.*pages\.refused — чего он не хочет/.test(order(wished)) && !/ещё материал/.test(order(b)), "what was agreed upon in a talk is told to the plan, and is no ground for a section");
     // What is known to everybody: a ground of its own, with the question it answers.
     const shared = {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}, more = {id: "hranit", common: "Как хранить хлеб, чтобы он не черствел?", move: "хлебница в разрезе"};
     ok(hard(clone(p => p.pages[0].sections.push(shared))) === "" && soft(clone(p => p.pages[0].sections.push(shared))) === "", "a section of common knowledge stands on the question it answers");
@@ -258,6 +258,16 @@ try {
     // The next order of the same brief goes on from that pass.
     const next = await go(WORDS + on("full", found(find({place: "плашка cookie"}), find({place: "плашка cookie"}), find({place: "плашка cookie"}))) + " " + say("site_brief", {build: true}) + " " + pass("sections", edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS)), options({chat: r.chat}));
     ok(titles(next) === "Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом" && text(1) === HTML("", BREAD), "«Собрать сайт» again goes on from the pass that was cut off, with the plan there is: " + titles(next));
+  }
+  if (want("said")) {
+    install(rosa);
+    // A fact found in what he has said besides is written into the brief during the plan: the build that was cut off is still the same one.
+    const fact = [{title: "Печём ночью в старой печи"}, {title: "Открываемся в семь утра"}, {title: "Хлеб бородинский"}], plan = say("site_brief", {set: [{field: "content.facts", value: fact, from: "said"}]}) + " " + say("site_plan", PLAN);
+    const said = {fields: {...FIELDS, "pages.said": field(["Хлеб бородинский"])}}, r = order(build({plan, sections: "#hang", eyes: ""}), options({brief: brief(said)}));
+    await deliver(r, TERM); await waitFor(() => r.events.some(e => /остальные разделы/.test(e)), PATIENCE, "the sections"); r.cancel = true; await waitFor(() => r.finish, PATIENCE, "the end");
+    ok(r.briefs.some(b => b.set?.some(one => one.field === "content.facts")), "the fact is in the brief");
+    const next = await go(WORDS + on("full", found(find({place: "плашка cookie"}), find({place: "плашка cookie"}), find({place: "плашка cookie"}))) + " " + say("site_brief", {build: true}) + " " + pass("sections", edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS)), options({chat: r.chat, brief: brief({fields: {...said.fields, "content.facts": field(fact)}})}));
+    ok(/^Собираю остальные разделы/.test(titles(next)), "it goes on, not anew: " + titles(next));
   }
   if (want("stop-3")) {
     // Other words of the person are another site.

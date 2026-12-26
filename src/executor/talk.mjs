@@ -99,6 +99,22 @@ export function strangeFigures(value, heard) {
   return [...new Set(out)];
 }
 
+/**
+ * Sentences of a reply with a figure nobody has named: [{said, figures}]. `allowed` — all it may rest on: his words, documents, what has been seen, the terms. A small number without
+ * a measure is ordinary speech («три шага», «2–3 вопроса»); with one it is a promise.
+ */
+export function strangeSentences(reply, allowed) {
+  const known = spoken(allowed), out = [];
+  for (const said of String(reply ?? "").split(/(?<=[.!?…])\s+/)) {
+    const figures = strangeFigures(said, known).filter(f => {
+      const n = Number(f.replace(",", "."));
+      return !(n < 13) || new RegExp("(?<![\\d.,])" + f.replace(/[.]/g, "\\.") + "\\s*(%|₽|руб|тыс|лет|год|месяц|недел|дн|день|час|минут|метр|м²|кг|шт)", "i").test(said);
+    });
+    if (figures.length) out.push({said, figures});
+  }
+  return out;
+}
+
 /** One field of the answer against the words: {value} — his, the unsaid year of a date is dropped; {strange} — not found in them. */
 export function check(field, value, words) {
   const heard = spoken(words);
@@ -176,13 +192,13 @@ export function createTalk({config, log}) {
   }
 
   /**
-   * {system, messages: [{role, text}], heard: [words of the person], known?: values of the brief as text} → {answer, unheard: {field: figures}, untold: [sentences], usage, model, spoke}. A field that is
+   * {system, messages: [{role, text}], heard: [words of the person], known?: values of the brief as text, told?: what else a reply may rest on} → {answer, unheard: {field: figures}, untold: [sentences], strange: [{said, figures}] of the reply when `told` is given, usage, model, spoke}. A field that is
    * not of the person is taken out of answer.set. spoke — there is a number in his last words (the service asks again, not twice).
    */
   async function talk(request) {
     const bad = () => refusal(400, "request", "Некорректный запрос разговора.");
     if (!plain(request) || request.version !== 1 || typeof request.system !== "string" || !request.system || !Array.isArray(request.messages) || !request.messages.length || request.messages.length > 300
-      || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string") || (request.known !== undefined && typeof request.known !== "string")) throw bad();
+      || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string") || (request.known !== undefined && typeof request.known !== "string") || (request.told !== undefined && typeof request.told !== "string")) throw bad();
     const started = Date.now();
     let usage = null, state = "ok";
     try {
@@ -217,7 +233,9 @@ export function createTalk({config, log}) {
         if (strange.length) unheard["pages.ideas"] = strange.slice(0, 5);
       }
       const last = spoken(request.heard.at(-1) ?? "");
-      return {answer: got.answer, unheard, untold: request.known === undefined ? [] : forgotten(request.heard.at(-1), request.known, plain(got.answer.set) ? got.answer.set : null), usage, model: config.model, spoke: numbersIn(last).all.size > 0 || /круглосут|полноч|полуноч|полдень|полудн/.test(flat(last))};
+      // Not his former replies nor the remarks of the program about them: a figure once invented would be true for ever.
+      const strange = request.told === undefined ? [] : strangeSentences(got.answer.reply, [words, request.known ?? "", request.told, ...request.messages.filter(m => m.role === "user" && !m.text.startsWith('{"program"')).map(m => m.text)].join("\n"));
+      return {answer: got.answer, unheard, strange, untold: request.known === undefined ? [] : forgotten(request.heard.at(-1), request.known, plain(got.answer.set) ? got.answer.set : null), usage, model: config.model, spoke: numbersIn(last).all.size > 0 || /круглосут|полноч|полуноч|полдень|полудн/.test(flat(last))};
     } catch (error) {
       if (!error.reason) error = refusal(500, "failed", "Ошибка исполнителя.");
       state = error.reason; usage = error.usage ?? null;
@@ -238,7 +256,7 @@ export function createTalk({config, log}) {
       try {
         await place();
         try {
-          return read(await ask({...(config.look?.params ?? config.params), model: config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
+          return read(await ask({...(config.look?.params ?? config.params), model: config.look?.model ?? config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
             {role: "user", content: images.length ? [{type: "text", text}, ...images.map(url => ({type: "image_url", image_url: {url}}))] : text}]}, seconds));
         } finally { free(); }
       } catch (error) {
