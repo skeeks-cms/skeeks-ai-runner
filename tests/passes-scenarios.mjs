@@ -10,7 +10,7 @@ import {createRequire} from "node:module";
 import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
-import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
+import {factsOf, planTroubles, pricesOf, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, chooseAll, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, roomOf, unbounded} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
@@ -30,13 +30,25 @@ const SCENES = [{id: "f1", fact: "Печём ночью в старой печи
 const brief = more => ({kind: "venue", words: "", fields: FIELDS, missing: [], absent: [], mayAsk: [], doNotAsk: [], ready: true, off: ["fonts", "motion", "hero"], state: "talk", action: "прийти", blocks: "", tone: "", personal: false, look: null, build: null, kinds: ["venue"], common: [],
   fieldsAll: Object.keys(FIELDS), scenes: SCENES, first: true, passes: {}, ...more});
 const PLAN = {ideas: [{idea: "Старая печь разгорается к семи утра", gives: "видно, когда хлеб горячий"}, {idea: "Разрез ржаной буханки с закваской", gives: "понятно, из чего хлеб"}, {idea: "Ночь пекаря по часам", gives: "видно, чем он занят"}], chosen: 1, why: "посетитель сразу видит, когда прийти",
-  pages: [{name: "Главная", question: "Когда приходить за горячим хлебом?", sections: [{id: "pech", facts: ["f1", "f2"], move: "печь, огонь в которой растёт к утру"}, {id: "hleb", facts: ["content.goods"], move: "буханки в разрезе, крупно"}]}, {name: "Контакты", question: "Как вас найти утром?", sections: [{id: "kak-nayti", facts: ["contact.address", "contact.hours", "contact.phone"], move: "адрес крупной строкой, рядом часы"}]}]};
+  pages: [{name: "Главная", question: "Когда приходить за горячим хлебом?", sections: [{id: "pech", facts: ["f1", "f2"], move: "печь, огонь в которой растёт к утру"}, {id: "hleb", facts: ["content.goods"], move: "буханки в разрезе, крупно"}]}, {name: "Контакты", question: "Как вас найти утром?", sections: [{id: "kak-nayti", facts: ["contact.address", "contact.hours", "contact.phone"], move: "адрес крупной строкой, рядом часы"}]}],
+  visitor: [{question: "Когда хлеб горячий?", by: "section", section: "pech"}, {question: "Какой хлеб есть?", by: "section", section: "hleb"}, {question: "Есть ли у вас торты?", by: "nothing", why: "пекарня печёт только хлеб"}]};
 const find = more => ({shot: "1-pc-1", place: "правая половина экрана", seen: "огонь в печи нарисован, а печь закрыта", harm: "выглядит ненастоящим", done: "печь открыта, огонь внутри", weight: "heavy", about: "layout", ...more});
 
 try {
   if (want("plan")) {
     const words = ["Печём ночью в старой печи, открываемся в семь утра. Ржаной, пшеничный"], b = brief({}), clone = change => { const p = structuredClone(PLAN); change(p); return p; }, hard = p => planTroubles(p, b, words).hard.join("|"), soft = p => planTroubles(p, b, words).soft.join("|");
     ok(hard(PLAN) === "" && soft(PLAN) === "", "a plan that stands on the person's facts is taken: " + hard(PLAN) + soft(PLAN));
+    // What a visitor asks before he makes up his mind: every question is closed by something, and nobody counts the sections.
+    const seen = (i, v) => clone(p => p.visitor[i] = {question: "Сколько стоит буханка?", ...v}), whose = "120 ₽ за ржаной — это за буханку или за килограмм?";
+    ok(/visitor — не меньше 3/.test(hard(clone(p => delete p.visitor))) && /не меньше 3/.test(hard(clone(p => p.visitor.pop()))) && /раздела tseny в плане нет/.test(hard(seen(0, {by: "section", section: "tseny"}))) && /знаком вопроса/.test(hard(seen(0, {by: "ask", ask: "Указано, за что цена"}))) && /почему посетителю хватит/.test(hard(seen(0, {by: "nothing"}))) && /section, ask или nothing/.test(hard(seen(0, {by: "x"}))), "a question left open, a section that is not there, a measure instead of a question");
+    ok(hard(seen(0, {by: "ask", ask: whose})) === "" && /вопросов хозяину 4/.test(soft(clone(p => p.visitor = Array.from({length: 4}, (_, i) => ({question: "Вопрос посетителя " + i, by: "ask", ask: "Что вы ответите на " + i + "?"}))))), "three questions to the person at most");
+    // proba-27: «3 200 ₽» written as he has said it, and the plan was sure that everything had been told.
+    const river = brief({fields: {...FIELDS, "content.services": field([{title: "Маршрут 17 км", price: "3 200 ₽"}, {title: "Маршрут 9 км", price: "2100"}]), "content.facts": field([{title: "Печём ночью в старой печи"}, {title: "Открываемся в 7:00"}])}}), sure = clone(p => p.visitor[2] = {question: "Как вас найти?", by: "section", section: "kak-nayti"});
+    const s27 = {brief: river, passes: {now: "plan"}}, hand = p => sitePlan(s27, p, words, {note() {}}), first = hand(sure);
+    ok(pricesOf(river).join("|") === "Маршрут 17 км — 3 200 ₽|Маршрут 9 км — 2100" && /Цены из брифа: «Маршрут 17 км — 3 200 ₽»/.test(ORDERS.plan(s27)) && !/Цены из брифа/.test(ORDERS.plan({brief: b, passes: {now: "plan"}})), "the plan is shown the prices as he has told them: " + pricesOf(river));
+    ok(/отвечают на всё.*на скольких: «Маршрут 17 км — 3 200 ₽»/.test(first.refused) && !s27.passes.plan && hand(sure).text && s27.passes.plan, "a plan that says everything has been told is asked once to look again, the same one is taken then: " + first.refused);
+    const asks = {brief: river, passes: {now: "plan"}}, withCommon = clone(p => { p.pages[0].sections.push({id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}); p.visitor[2] = {question: "Чем ржаной лучше?", by: "section", section: "rzhanoy"}; });
+    ok(sitePlan(asks, clone(p => p.visitor[2] = {question: "За что 3 200?", by: "ask", ask: "3 200 ₽ за 17 км — это за лодку или с человека?"}), words, {note() {}}).text && asks.passes.questions.join() === "3 200 ₽ за 17 км — это за лодку или с человека?" && sitePlan({brief: river, passes: {now: "plan"}}, withCommon, words, {note() {}}).text, "with a question to him, or with a section of common knowledge, it is taken at once");
     ok(factsOf(b).get("content.goods") === 3 && !factsOf(b).has("pages.own"), "a list is as many facts as it has lines; the engine's own ideas are no facts");
     ok(/таких фактов в брифе нет — content\.reviews/.test(hard(clone(p => p.pages[0].sections[1].facts = ["content.reviews"]))), "a fact nobody has told is no ground for a section");
     ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
@@ -390,14 +402,15 @@ try {
   if (want("ask")) {
     install(rosa);
     // Three questions at most; the answer reaches the next pass, and the build has not waited for it.
-    const asked = {...PLAN, ask: ["Сколько печь держит жар?", "Сколько печь держит жар?", "да", "Кто печёт хлеб?"].slice(0, 3)};
+    const asked = {...PLAN, visitor: [...PLAN.visitor, ...["Долго ли хлеб горячий?", "Успею ли к вечеру?"].map(question => ({question, by: "ask", ask: "Сколько печь держит жар?"}))]};
     const r = order(build({plan: say("site_plan", asked), first: edit(1, HTML()) + " " + look + " #sleep=4", sections: "#promptdump=p.txt " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), eyes: ""}), options());
     await deliver(r, TERM);
     await waitFor(() => r.briefs?.some(b => b.questions), PATIENCE, "the questions");
     ok(r.briefs.filter(b => b.questions).length === 1 && r.briefs.find(b => b.questions).questions.join() === "Сколько печь держит жар?", "asked once, the same question is not repeated: " + JSON.stringify(r.briefs.find(b => b.questions).questions));
     r.notes = ["Ответ на вопросы: жар держится до вечера"];
     await waitFor(() => r.finish, PATIENCE, "the end");
-    ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)), "the answer is in the order of the next pass");
+    ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)) && !/ответьте: Сколько печь/.test(r.finish.text), "the answer is in the order of the next pass, and he is not asked again");
+    ok(/Долго ли хлеб горячий\? — спросить хозяина: Сколько печь держит жар\?/.test(readFileSync(join(folder(r), "plan.md"), "utf8")) && /торты\? — без ответа: пекарня/.test(readFileSync(join(folder(r), "plan.md"), "utf8")), "how every question is closed is kept for the studio");
   }
 
   const SHARED = '<section data-part="rzhanoy" data-common="Чем ржаной хлеб отличается от пшеничного?" id="rzhanoy"><h2>Ржаной и пшеничный</h2><p>Ржаной хлеб плотнее и дольше остаётся мягким.</p><p>Пшеничный пышнее, но черствеет быстрее.</p></section>';

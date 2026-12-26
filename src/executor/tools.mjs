@@ -422,7 +422,7 @@ export function runTools(s) {
       async call(args) { const {text, refused} = await siteBrief(s, args, {note}); return refused ? refuse(refused) : say(text); },
     }, ...(passesOffered(s) ? [{
       name: "site_plan",
-      description: "План сайта, до первой правки: три главные сцены и выбранная, страницы, разделы — на каких фактах брифа стоит каждый и каким приёмом показан. facts — id сцен из scenes и имена полей брифа (content.goods, contact.phone). Программа проверит план и скажет, что не так.",
+      description: "План сайта, до первой правки: три главные сцены и выбранная, страницы, разделы — на каких фактах брифа стоит каждый и каким приёмом показан; visitor — что посетитель спросит, прежде чем решиться, и чем закрыт каждый вопрос. facts — id сцен из scenes и имена полей брифа (content.goods, contact.phone). Программа проверит план и скажет, что не так.",
       inputSchema: planSchema,
       async call(args) { const {text, refused} = sitePlan(s, args, await personWords(s), {note}); return refused ? refuse(refused) : say(text); },
     }] : []), ...(s.brief.pictures !== undefined ? [{
