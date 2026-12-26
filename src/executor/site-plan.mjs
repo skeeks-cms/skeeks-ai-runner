@@ -19,6 +19,7 @@ export const planSchema = object({
   pages: {type: "array", minItems: 1, maxItems: 12, items: object({name: text(100), question: {...text(200), description: "Вопрос посетителя, на который отвечает страница"},
     sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", minItems: 1, maxItems: 20, items: text(60)},
       move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "facts", "move"])}}, ["name", "question", "sections"])},
+  ask: {type: "array", maxItems: 3, items: text(200), description: "До трёх вопросов человеку: чего не хватает, чтобы сайт убедил. Он ответит, если захочет, сборка его не ждёт"},
 }, ["ideas", "chosen", "why", "pages"]);
 
 const has = value => value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
@@ -73,6 +74,7 @@ export function sitePlan(s, plan, words, {note}) {
   const {hard, soft} = planTroubles(plan, s.brief, words), tries = p.planTries = (p.planTries ?? 0) + 1;
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, pages: plan.pages};
+  p.questions = [...new Set((Array.isArray(plan.ask) ? plan.ask : []).filter(q => typeof q === "string" && q.trim().length >= 8).map(q => q.replace(/\s+/g, " ").trim().slice(0, 200)))].slice(0, 3);
   note("План готов: " + plan.pages.map(page => page.name.trim() + " — разделов " + page.sections.length).join(", ").slice(0, 300));
   return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};
 }

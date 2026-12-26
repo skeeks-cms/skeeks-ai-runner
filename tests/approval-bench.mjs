@@ -89,7 +89,7 @@ export const service = http.createServer(async (req, res) => {
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
       case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
       case "agentEvent": r.events.push(data.text); return send(200, {cancel: r.cancel, notes: []});
-      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: []});
+      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: data.acceptsNotes ? (r.notes ?? []).splice(0) : []});
       case "agentBack": {
         if (r.cancel) return send(200, {decision: "no", cancel: true});
         if (r.refuse) return send(200, {decision: "no", reason: r.refuse});

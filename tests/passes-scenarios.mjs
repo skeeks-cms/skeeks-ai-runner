@@ -2,14 +2,14 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|stop-1|stop-2|stop-3|crash-1|crash-2|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|stop-1|stop-2|stop-3|crash-1|crash-2|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
 import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
-import {checks, ok, rosa, start, order, deliver, ended, go as short, revert, journal, waitFor, sleep, over, flag, draft, gone, executor, sites} from "./approval-bench.mjs";
+import {checks, ok, rosa, start, order, deliver, ended, go as short, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {endLine, passRefusal} from "../src/executor/passes.mjs";
@@ -96,15 +96,16 @@ try {
   if (want("shots")) {
     install(rosa);
     const pw = flag("playwright"), key = sites.issue("rosa", "shots", 600).key;
-    rosa.pages.get(1).description_full = '<h1>Хлеб</h1><div style="height:3000px"><div style="position:sticky;top:0;height:900px;background:#063"><p style="color:#fff">Закреплённый раздел</p></div></div>';
+    rosa.pages.get(1).description_full = '<h1>Хлеб</h1><div style="height:3000px"><div style="position:sticky;top:0;height:900px;background:#063"><p style="color:#fff">Закреплённый раздел</p></div></div><div style="height:900px;background:#a00"></div>';
     const s = {options: {browser: {playwright: pw, channel: flag("channel") ?? "", check: {memoryMb: 700}}}, run: {id: 1, targets: {site: {origin: sites.origin("rosa"), key}}, service: {sites: {stand: true}}, checkStop() {}, log: {info() {}, warn: (...a) => console.log(a)}}};
     const [page, none] = [(await shotsOf(s, [{path: "/", name: "Главная"}, {path: "/net-takoi-x", name: "Нет"}])), null];
-    ok(page.length === 1 && page[0].views.desktop.screens.length >= 3 && page[0].views.desktop.screens.length <= 5 && page[0].views.phone.screens.length >= 3, "screen by screen, on both windows; a page that does not open is left out: " + page[0].views.desktop.screens.length);
+    ok(page.length === 1 && page[0].views.desktop.screens.length >= 3 && page[0].views.desktop.screens.length <= 6 && page[0].views.phone.screens.length >= 3, "screen by screen, on both windows; a page that does not open is left out: " + page[0].views.desktop.screens.length);
     const {chromium} = createRequire(import.meta.url)(pw), b = await chromium.launch({channel: flag("channel") || undefined}), tab = await b.newPage();
     const tone = (image, x, y) => tab.evaluate(async ({image, x, y}) => { const i = new Image(); i.src = "data:image/jpeg;base64," + image; await i.decode(); const c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const g = c.getContext("2d"); g.drawImage(i, 0, 0); return [...g.getImageData(x, y, 1, 1).data].slice(0, 3); }, {image, x, y});
-    const green = await tone(page[0].views.desktop.screens[1], 700, 500), foot = await tone(page[0].views.desktop.screens[1], 60, 890);
+    const green = await tone(page[0].views.desktop.screens[1], 700, 500), foot = await tone(page[0].views.desktop.screens[1], 60, 890), end = await tone(page[0].views.desktop.screens.at(-1), 700, 700);
     await b.close();
     ok(green[1] > 80 && green[0] < 40, "a section that holds the page is seen on the second screen, not a blank field: " + green);
+    ok(end[0] > 120 && end[1] < 40, "the last screen is the end of the page: " + end);
     ok(foot[1] > 80 && foot[0] < 60, "the notice about cookies is not in the picture: " + foot);
   }
 
@@ -215,6 +216,19 @@ try {
     install(rosa);
     const r = await go(build({eyes: ""}), options());
     ok(!/Довожу/.test(titles(r)) && !r.finish.failed && text(1) === HTML("", BREAD), "no findings — no polish");
+  }
+
+  if (want("ask")) {
+    install(rosa);
+    // Three questions at most; the answer reaches the next pass, and the build has not waited for it.
+    const asked = {...PLAN, ask: ["Сколько печь держит жар?", "Сколько печь держит жар?", "да", "Кто печёт хлеб?"].slice(0, 3)};
+    const r = order(build({plan: say("site_plan", asked), first: edit(1, HTML()) + " " + look + " #sleep=4", sections: "#promptdump=p.txt " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), eyes: ""}), options());
+    await deliver(r, TERM);
+    await waitFor(() => r.briefs?.some(b => b.questions), 60000, "the questions");
+    ok(r.briefs.filter(b => b.questions).length === 1 && r.briefs.find(b => b.questions).questions.join() === "Сколько печь держит жар?", "asked once, the same question is not repeated: " + JSON.stringify(r.briefs.find(b => b.questions).questions));
+    r.notes = ["Ответ на вопросы: жар держится до вечера"];
+    await waitFor(() => r.finish, 150000, "the end");
+    ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)), "the answer is in the order of the next pass");
   }
 
   if (want("wait")) {

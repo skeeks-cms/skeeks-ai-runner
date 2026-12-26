@@ -105,6 +105,7 @@ const ORDERS = {
     "2. Придумай три разные главные сцены. Сцена — это сам предмет дела, с которым что-то происходит, а не картинка рядом с текстом. Выбери ту, где посетитель понимает или решает, а не просто смотрит.",
     "3. Разложи факты по разделам, у каждого свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
     "4. Страница — отдельный вопрос посетителя, на который у человека есть хотя бы три своих факта, или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
+    "5. Чего не хватает, чтобы посетитель решился (сколько ехать, кому подойдёт, чем отличается), — до трёх коротких вопросов в ask. Не спрашивай того, что уже сказано, и личного.",
     "Навыки о виде прочитай сейчас: они понадобятся во всех заходах. Затем пришли site_plan и закончи ответ одной строкой."]),
   first: s => order("first", [
     "План принят: " + planText(s.passes.plan),
@@ -187,7 +188,7 @@ export async function runPasses(s, kit, answer = "") {
     // Every pass has its own count of looks and checks.
     s.siteChecks = 0; s.looks = 0;
     const notes = kit.notes();
-    if (notes.length) { (s.heard ??= []).push(...notes); await refreshBrief(s); text += "\n\n## Человек добавил во время работы\n" + notes.map(n => "- " + n).join("\n") + "\nУчти это."; }
+    if (notes.length) { (s.heard ??= []).push(...notes); await refreshBrief(s); text += "\n\n## Человек добавил во время работы\n" + notes.map(n => "- " + n).join("\n") + "\nУчти это. Новое о его деле запиши в бриф (site_brief, set, from: \"said\") и покажи на сайте там, где это помогает решиться; под сильный факт перестрой раздел, хотя в плане его нет."; }
     if (p.cutOff) { text += "\n\nЭтот заход уже начинался и прервался. " + (p.now === "polish" ? "Его правки сняты, на сайте прежний вид." : "Посмотри, что уже сделано, и продолжи, сделанное не повторяй."); p.cutOff = false; }
     const said = await kit.launch(text, {until: until ?? run.deadlineAt - PASS_LIMITS.seconds.end * 1000});
     await (s.acting ?? null);
@@ -217,6 +218,8 @@ export async function runPasses(s, kit, answer = "") {
         await go("first");
         break;
       case "first": {
+        // Asked while the site is being made: nobody waits for the answer, it is taken at the border of a pass (notes).
+        if (p.questions?.length && !p.asked) { p.asked = true; await run.bridge("agentBrief", {questions: p.questions}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.questions", {run: run.id, error}); }); }
         await pass(async again => {
           if (!s.siteChanged?.has("/")) return ["главная страница не записана на сайт"];
           const now = await checked(s, ["/"], LATER), wrong = [...(now?.errors ?? []).map(said), ...(looked(s) ? [] : ["после последней правки ты не посмотрел первый экран на телефоне и компьютере (browser_check, site_path \"/\")"])];
