@@ -135,8 +135,15 @@ export function normalizeSandbox(raw, base, problems) {
       const auth = value?.auth ?? "bearer";
       if (!["bearer", "x-api-key"].includes(auth)) problems.push(label + ".auth — bearer или x-api-key");
       if (typeof value?.keyFile !== "string" || !value.keyFile) problems.push(label + ".keyFile — путь к файлу ключа поставщика");
+      // Where the supplier tells what is left on the account (limits-check.mjs): DeepSeek documents it, another one is named here; false — not asked.
+      let balanceUrl = null;
+      if (value?.balanceUrl === undefined) balanceUrl = baseUrl && new URL(baseUrl).origin === "https://api.deepseek.com" ? "https://api.deepseek.com/user/balance" : null;
+      else if (value.balanceUrl !== false) {
+        try { const url = new URL(value.balanceUrl); if (baseUrl && url.origin === new URL(baseUrl).origin && !url.username && !url.password) balanceUrl = url.href; } catch {}
+        if (!balanceUrl) problems.push(label + ".balanceUrl — адрес остатка на счёте на том же узле, что baseUrl (ключ не уходит на другой адрес), или false");
+      }
       if (baseUrl && typeof value?.keyFile === "string" && value.keyFile) {
-        config.gateway.providers[name] = {baseUrl, auth, keyFile: expand(value.keyFile, base)};
+        config.gateway.providers[name] = {baseUrl, auth, keyFile: expand(value.keyFile, base), ...(balanceUrl ? {balanceUrl} : {})};
       }
     }
   }

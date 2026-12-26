@@ -28,6 +28,9 @@ import path from "node:path";
  *                        `last: true` on an event — the program has nothing more to say and only has to end: one that does not within
  *                        runs.engineEndSeconds is ended by the executor, its answer stands
  *   failure(stderr, code) → a text for the employee when the program could not sign in, or null (a client is not told: audience.mjs)
+ *   usageCheck           {launch({ctx, home}) → {command, args, env, files, input?: lines}, answered?(line), read({stdout, stderr, code, at})
+ *                        → {windows} | {reason}}: what is left of the subscription, asked of the program without a run and without a
+ *                        model (src/executor/limits-check.mjs); absent — the supplier offers no such way
  *   version()            → the program's version line or null (check)
  *
  * One adapter serves every run of its engine, several at once: it keeps nothing of a launch in itself — what is known
