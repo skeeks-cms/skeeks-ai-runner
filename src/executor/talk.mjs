@@ -47,8 +47,8 @@ export function normalizeTalk(raw, providers, problems) {
     else headers[name] = m[2].trim();
   }
   return {look: normalizeLook(raw.look, problems), headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
-    // The service waits for two calls one after another: (wait + timeout) × 2 must stay under its own 40 s.
-    maxConcurrent: int("maxConcurrent", 2, 1, 16), maxWaiting: int("maxWaiting", 4, 0, 100), waitSeconds: int("waitSeconds", 5, 0, 15), timeoutSeconds: int("timeoutSeconds", 12, 1, 15), maxTokens: int("maxTokens", 1500, 100, 8000)};
+    // The service waits for two calls one after another: a second one is made only while there is time for it (cms-ai-service, SiteTalk::LATE).
+    maxConcurrent: int("maxConcurrent", 2, 1, 16), maxWaiting: int("maxWaiting", 4, 0, 100), waitSeconds: int("waitSeconds", 5, 0, 15), timeoutSeconds: int("timeoutSeconds", 12, 1, 20), maxTokens: int("maxTokens", 1500, 100, 16000)};
 }
 
 // ---------- has the person said it ----------
@@ -181,7 +181,7 @@ export function createTalk({config, log}) {
    */
   async function talk(request) {
     const bad = () => refusal(400, "request", "Некорректный запрос разговора.");
-    if (!plain(request) || request.version !== 1 || typeof request.system !== "string" || !request.system || !Array.isArray(request.messages) || !request.messages.length || request.messages.length > 100
+    if (!plain(request) || request.version !== 1 || typeof request.system !== "string" || !request.system || !Array.isArray(request.messages) || !request.messages.length || request.messages.length > 300
       || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string") || (request.known !== undefined && typeof request.known !== "string")) throw bad();
     const started = Date.now();
     let usage = null, state = "ok";
@@ -210,6 +210,12 @@ export function createTalk({config, log}) {
           else { delete got.answer.set[field]; unheard[field] = result.strange.slice(0, 5); }
         }
       }
+      // An idea of the assistant may not rest on a figure the person has not named: a term, a price, a number of works.
+      if (Array.isArray(got.answer.ideas)) {
+        const strange = [];
+        got.answer.ideas = got.answer.ideas.filter(idea => { const result = check("pages.ideas", idea, words); if (!("value" in result)) strange.push(...result.strange); return "value" in result; });
+        if (strange.length) unheard["pages.ideas"] = strange.slice(0, 5);
+      }
       const last = spoken(request.heard.at(-1) ?? "");
       return {answer: got.answer, unheard, untold: request.known === undefined ? [] : forgotten(request.heard.at(-1), request.known, plain(got.answer.set) ? got.answer.set : null), usage, model: config.model, spoke: numbersIn(last).all.size > 0 || /круглосут|полноч|полуноч|полдень|полудн/.test(flat(last))};
     } catch (error) {
@@ -232,7 +238,7 @@ export function createTalk({config, log}) {
       try {
         await place();
         try {
-          return read(await ask({...config.params, model: config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
+          return read(await ask({...(config.look?.params ?? config.params), model: config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
             {role: "user", content: images.length ? [{type: "text", text}, ...images.map(url => ({type: "image_url", image_url: {url}}))] : text}]}, seconds));
         } finally { free(); }
       } catch (error) {

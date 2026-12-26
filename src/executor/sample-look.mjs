@@ -16,7 +16,8 @@ const LOOK_DEFAULTS = {waitSeconds: 40, timeoutSeconds: 25, memoryMb: 900, minFr
 
 export function normalizeLook(raw, problems) {
   if (raw === false || raw?.enabled === false) return null;
-  const out = {vision: raw?.vision !== false};
+  // `params` — instead of talk.params: a talk may think, a description of a picture need not.
+  const out = {vision: raw?.vision !== false, ...(raw?.params && typeof raw.params === "object" && !Array.isArray(raw.params) ? {params: raw.params} : {})};
   for (const [name, fallback] of Object.entries(LOOK_DEFAULTS)) {
     const value = raw?.[name];
     out[name] = fallback;
