@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {judgeDrawing} from "./drawing.mjs";
 import {judgePictures} from "./picture-rules.mjs";
 import {judgeScenes, shareOf} from "./scene-rules.mjs";
+import {judgeText} from "./text-rules.mjs";
 
 /**
  * What of the measured page is an error, what is a remark, and how it is told (README, «Проверка сайта»). No browser and no network
@@ -76,6 +77,7 @@ export function judge(facts, {page, view, site = {}, file = false}) {
     const found = [...all.matchAll(new RegExp(pattern.source, pattern.flags.replace("g", "") + "g"))].find(m => !his(m[0]));
     if (found) add("error", "временный текст", found[0].toLowerCase(), "на странице остался временный текст " + quote(found[0]) + " (" + kind + ")", kind === "заводское название сайта" ? "название сайта меняет человек в карточке сайта; из своих текстов убери" : "впиши настоящее или убери; настоящего не знаешь — спроси человека", kind === "заводское название сайта");
   }
+  judgeText(facts, {said: site.said, names: site.brief?.names, goods: site.brief?.goods, building: !!site.brief?.building}, view, add);
   if (FACTORY_HOURS.test(facts.text) && !site.brief) add("note", "часы работы", "factory", "показаны заводские часы работы: пн–пт 9–18, сб 9–16", "уточни часы у человека; если они другие, сделай «Контакты» своей страницей");
   if (facts.logo) add("error", "заводской логотип", "logo", "показан заводской логотип", "поставь логотип или название человека: своя шапка либо ключ темы logo", true);
   if (site.shop === false && facts.shop.length) add("error", "магазин не нужен", "shop", "видны ссылки магазина, хотя каталога на сайте нет: " + facts.shop.slice(0, 4).map(quote).join(", "), "скрой их общими стилями или сделай свою шапку (header = custom)", true);

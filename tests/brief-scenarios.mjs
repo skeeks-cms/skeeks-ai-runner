@@ -10,11 +10,12 @@
  */
 import {createRequire} from "node:module";
 import {checks, ok, sites, rosa, mak, start, order, deliver, ended, go, press, pictures, imageLogin, journal, PYTHON, sleep, waitFor, prompt, call, write, over, flag, revert} from "./approval-bench.mjs";
-import {commonIdea, expected, heardAs, lookFor, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
+import {commonIdea, expected, freshWords, heardAs, lookFor, privateOf, wishes, withoutFiles} from "../src/executor/brief.mjs";
 import {judge, judgeBrief, judgeBriefSite} from "../src/executor/site-rules.mjs";
 import * as probe from "../src/executor/page-probe.mjs";
 import {readFileSync, rmSync} from "node:fs";
 import {judgeScenes, shareOf, untold} from "../src/executor/scene-rules.mjs";
+import {keptPlace, listTwice, repeats} from "../src/executor/text-rules.mjs";
 import {typeset, typesetArgs} from "../src/executor/typeset.mjs";
 import {motionOf} from "../src/executor/site-check.mjs";
 import {spawnSync} from "node:child_process";
@@ -49,6 +50,7 @@ try {
     const nothing = () => false, look = (text, has = nothing) => wishes([text], has).join("|");
     ok(look("Сайт свадьбы 12 июня. Хочется тепло и без пафоса") === "Хочется тепло и без пафоса" && look("Пусть буквы будут строгие") === "Пусть буквы будут строгие" && look("Сайт светлый, лучше зелёный") !== "" && look("Делаем тёплые полы, телефон 123") === "" && look("Печём простой хлеб") === "", "wishes about the look are told from words about the trade");
     ok(look("Хочется тепло и без пафоса", f => f === "look.mood") === "" && look("Хочется тепло и светлые цвета", f => f === "look.mood") !== "", "what the brief has already is not asked for again, the rest is");
+    ok(freshWords(["Спокойно и свежо, как утро на реке. Телефон 8 800"]).join() === "Спокойно и свежо, как утро на реке" && freshWords(["Тихо и свежо"]).length === 1 && freshWords(["Хочется свежий сайт"]).length === 1 && !freshWords(["Печём свежий хлеб каждый день. Хотим продавать свежую выпечку", "Освежим мебель"]).length, "«свежо» is about the look, fresh bread is not");
     const RES = ["хронолог", "лента", "опыт"], EV = ["расписан", "программ"], her = ["архитектор, библиотека, дом у озера, макеты из дерева"], them = ["свадьба, усадьба «Липки», сбор гостей, танцы на лужайке"];
     ok(/есть у каждого/.test(commonIdea("хронология опыта по годам", RES, her)) && /есть у каждого/.test(commonIdea("Расписание по часам", EV, them)) && /нет ничего из слов/.test(commonIdea("красивый эффект волны", EV, them)), "what every neighbour has, and what is about nobody, is not an idea of one's own");
     ok(commonIdea("разрез дома: проекты стоят на своих этажах", RES, her) === null && commonIdea("липовая аллея, по которой гость идёт к танцам", EV, them) === null, "an idea made of the person's words is");
@@ -329,6 +331,16 @@ try {
 
   // ---------- the scenes ----------
   if (want("scenes")) {
+    // The words of a page as a whole: a place kept for a photo, a fact told again and again, a list shown twice (trials of 26.12.2026).
+    for (const stub of ["2024 — место для снимков предмета до и после работы", "Здесь будет фото", "Здесь появятся снимки буфета", "Фото скоро появится", "Фотографии работ добавлю позже", "Image placeholder"]) ok(keptPlace(["Буфет", stub]) === stub, "a place kept for a photo: " + stub);
+    ok(["Приносите старые фото стула, посмотрим на них вместе", "Фотографирую вещь до работы", "Готовые снимки отдаём через неделю", "Есть тихое место для фото у воды", "Здесь будет ярмарка", "На фото видно резьбу", "Логотип и вывеска за три дня"].every(t => keptPlace([t]) === null), "words about photos are no stub");
+    ok(keptPlace(["Место для фото у мельницы"], "у нас есть место для фото у мельницы") === null && keptPlace(["Место для фото у мельницы"]) !== null, "a real place for photos — by the word of the person");
+    const often = (lines, names) => repeats(lines, names).map(f => f.text + " " + f.times).join("; ");
+    ok(often(["По течению — назад грести не надо", "Забираем вас, назад грести не надо", "Идёте вниз"]) === "" && often(["По течению — назад грести не надо", "Забираем вас, назад грести не надо", "Назад грести не надо!"]) === "назад грести не надо 3", "twice is right, three times is too many");
+    ok(often(["Окошко бывшей железнодорожной кассы", "В здании бывшей железнодорожной кассы", "Здание бывшей железнодорожной кассы"]).endsWith(" 3") && repeats(["жилеты и гермомешок входят", "Жилет и гермомешки входят в прокат", "Входит всё: жилеты, гермомешок входят"]).length === 1, "endings do not hide it, one phrase is told once");
+    ok(often(["Секретер из карельской берёзы", "Секретер из карельской берёзы, 2024", "Вернула ящик: секретер из карельской берёзы"], ["Секретер из карельской берёзы"]) === "" && often(["1 900 ₽ с лодки за день", "3 200 ₽ с лодки за день", "900 ₽ с лодки за день"]) === "" && often(["Лодка 8 км целый день", "Лодка 17 км целый день", "Лодка 25 км целый день"]) === "", "a name of a work and prices may be repeated");
+    const MENU = ["Эспрессо", "Капучино", "Фильтр", "Сырник"], rows = MENU.map(m => m + " 150 ₽");
+    ok(listTwice([...rows, ...rows], MENU) === 4 && listTwice(rows, MENU) === 0 && listTwice([...rows, ...["Эспрессо", "Фильтр", "Сырник"].map(m => m + " готовим сами с самого утра и подаём сразу, пока не остыл")], MENU) === 0 && listTwice([...rows, "Сырник 260 ₽"], MENU) === 0, "a menu shown twice, not a menu and a word about it");
     // What he has told and the brief has not.
     const told = "Сделай сайт кофейни. Мы в бывшей железнодорожной кассе, окошко кассира сохранили и выдаём через него кофе. Обжариваем зерно сами по вторникам. Утром забегают перед электричкой! Телефон 84951112233. Хочу тепло и без пафоса. А можно с картинками?";
     const all = untold([told], "кофейня");
@@ -361,6 +373,10 @@ try {
     const {chromium} = createRequire(import.meta.url)(flag("playwright") || "playwright"), br = await chromium.launch({channel: flag("channel") || undefined});
     const open = async body => { const c = await br.newContext({viewport: {width: 1440, height: 900}, reducedMotion: "reduce"}), p = await c.newPage(); await p.setContent("<!doctype html><html lang=ru><meta charset=utf-8><style>body{margin:0;font:18px/1.4 Arial}</style>" + body); await p.evaluate(probe.install); return {c, p}; };
     const look7 = async body => { const {c, p} = await open(body), seen = await p.evaluate(probe.brief, {families: []}); await c.close(); return seen; };
+    const tell = async (body, brief, view = "desktop") => { const {c, p} = await open(body), facts = await p.evaluate(probe.facts, {width: 1440, limit: 6000}); await c.close(); return judge(facts, {page: "/", view, site: {brief}, file: true}).filter(f => /повторы/.test(f.rule)).map(f => f.level + " " + f.what).join(); };
+    const THRICE = '<div class="pg"><h1>Река</h1><p>По течению: назад <b>грести</b> не надо</p><p>Заберём, назад грести не надо</p><div>Назад грести не надо</div><p hidden>назад грести не надо</p></div><footer>Назад грести не надо</footer><nav>Назад грести не надо</nav>';
+    ok(await tell(THRICE, {building: true}) === "note одно и то же больше двух раз: «назад грести не надо» — 3", "said three times on the page itself, a word in bold does not hide it; the footer, the menu and what is hidden are not counted");
+    ok(await tell(THRICE, {building: false}) === "" && await tell(THRICE, null) === "" && await tell(THRICE, {building: true}, "phone") === "", "a small edit is no reason to rewrite the page");
     let seen = await look7('<div class="pg"><section data-scene="fa" style="height:450px"><h2>Окошко</h2><p>' + A + '</p></section><section data-scene="fb fc" style="display:none">x</section><div data-scene="fd" style="width:720px"><i data-scene="fe" style="display:block">' + B + "</i></div></div>");
     ok(seen.scenes.map(x => x.ids + ":" + x.h.toFixed(1) + ":" + x.w + ":" + x.nested).join(" ") === "fa:0.5:1:false fd:0.0:0.5:true fe:0.0:0.5:true", "sections with their size, hidden ones are not there: " + JSON.stringify(seen.scenes.map(x => x.ids)));
     const shut = await look7('<div class="pg"><details><summary>Кто построил?</summary>Мы с <b>братом</b><style>.x{}</style></details><details open><summary>Где?</summary><p>У мельницы</p></details><p style="display:none">скрыто <i>внутри</i></p><p>видно</p><dialog>окно</dialog></div>');

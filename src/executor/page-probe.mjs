@@ -92,6 +92,26 @@ export async function facts({width, limit}) {
   out.texts = texts;
   out.text = all.slice(0, 60000);
 
+  // What the page itself tells, block by block: a phrase cut by <b> is whole, a button and a link of a menu are no telling.
+  const blocks = new Map(), blockOf = el => { for (let e = el; e; e = e.parentElement) if (!/^(inline|contents)$/.test(getComputedStyle(e).display)) return e; return el; };
+  const told = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node; (node = told.nextNode()) && blocks.size < 600;) {
+    const el = node.parentElement;
+    if (!node.data.trim() || !el || el.closest("script,style,noscript,template,textarea,option,svg,button,nav") || !shown(el) || zoneOf(el) !== "page") continue;
+    const link = el.closest("a"), box = blockOf(el);
+    if (link && (link === box || link.contains(box) || link.innerText.trim() === box.innerText.trim())) continue;
+    blocks.set(box, (blocks.get(box) ?? "") + node.data);
+  }
+  out.lines = [...blocks.values()].map(t => t.replace(/\s+/g, " ").trim().slice(0, 600)).filter(Boolean);
+  // A frame with nothing in it: a place kept for a photo. A block that only holds the ground of others lies out of the flow or is hidden from readers.
+  const line = side => side.width >= 1 && !/^(none|hidden)$/.test(side.style), sides = st => ["Top", "Right", "Bottom", "Left"].map(s => ({width: parseFloat(st["border" + s + "Width"]), style: st["border" + s + "Style"]})).filter(line);
+  const drawsIt = (el, st) => st.backgroundImage !== "none" || ["::before", "::after"].some(p => { const x = getComputedStyle(el, p); return x.content !== "none" && x.content !== "normal" && (x.content.length > 2 || x.backgroundImage !== "none" || x.backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(x.borderTopWidth) > 0); });
+  out.frames = [...document.querySelectorAll("div,figure,section,aside,span,p,li,article")].filter(el => zoneOf(el) === "page" && shown(el) && !el.innerText.trim() && !el.querySelector("img,svg,video,picture,canvas,iframe,input,textarea,select,object")).map(el => {
+    const st = getComputedStyle(el), r = el.getBoundingClientRect(), border = sides(st), dashed = border.some(s => /^(dashed|dotted)$/.test(s.style));
+    if (border.length < 3 || r.width < 140 || r.height < 100 || ["absolute", "fixed"].includes(st.position) || (el.closest("[aria-hidden=true]") && !dashed) || [el, ...el.querySelectorAll("*")].some(x => drawsIt(x, getComputedStyle(x)))) return null;
+    return {what: name(el), w: Math.round(r.width), h: Math.round(r.height), dashed};
+  }).filter(Boolean).slice(0, 4);
+
   // Shown to nobody: a text that waits for an animation this visitor has switched off.
   out.unseen = [...seen].filter(([el, best]) => best < 0.1 && el.textContent.trim().length > (/^h/.test(el.localName) ? 2 : 40) && zoneOf(el) === "page"
     && (() => { for (let e = el; e && e !== document.body; e = e.parentElement) if (["absolute", "fixed"].includes(getComputedStyle(e).position) || e.getAttribute("aria-hidden") === "true") return false; return true; })())
