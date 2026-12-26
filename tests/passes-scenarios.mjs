@@ -11,8 +11,8 @@ import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
-import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
-import {endLine, passRefusal, pictureRoom} from "../src/executor/passes.mjs";
+import {album, badFindings, choose, chooseAll, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
+import {endLine, levelOf, passRefusal, pictureLimit, pictureRoom, unbounded} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
 import {groundOf} from "../src/executor/claims.mjs";
 import {cutPart} from "../src/executor/strike.mjs";
@@ -58,6 +58,12 @@ try {
     ok(passRefusal(at("first"), "site_pictures", {items: [1]}) === null && /только его картинку/.test(passRefusal(at("first"), "site_pictures", {items: [1, 2, 3]})) && passRefusal(at("sections"), "site_pictures", {items: [1, 2, 3, 4, 5]}) === null, "pictures of the whole site wait for the first screen");
     const polish = {passes: {now: "polish", round: 1, pictured: 6}, pictures: new Map(Array.from({length: 9}, (_, i) => ["p" + i, {}]))};
     ok(passRefusal(polish, "site_pictures", {items: [1, 2]}) === null && /не больше 5 картинок, уже заказано 3/.test(passRefusal(polish, "site_pictures", {items: [1, 2, 3]})) && pictureRoom(polish) === 5 && pictureRoom(at("sections")) === 0, "a polish may order five pictures of its own, whatever the build has ordered");
+    // How strong: what the service sends, and what a build of the studio is not held by.
+    const build = (passes, more = {}) => ({brief: {passes, pictureLimit: 16, ...more}, building: true, passes: {now: "polish", round: 1, pictured: 0}, pictures: new Map(Array.from({length: 40}, (_, i) => ["p" + i, {}]))});
+    ok(JSON.stringify([levelOf(build({})), levelOf(build({rounds: 5, light: true, watch: true})), levelOf(build({rounds: 99})), levelOf(build({rounds: 0}))]) === '[{"rounds":2,"light":false,"watch":false},{"rounds":5,"light":true,"watch":true},{"rounds":2,"light":false,"watch":false},{"rounds":0,"light":false,"watch":false}]', "the level as the service sends it, an odd number is the ordinary one");
+    const studio = build({}, {unbounded: true});
+    ok(pictureLimit(studio) === Infinity && pictureLimit(build({pictures: 20}, {unbounded: true})) === 20 && pictureLimit(build({})) === 21 && passRefusal(studio, "site_pictures", {items: Array(9)}) === null && passRefusal(build({}), "site_pictures", {items: [1]}) !== null, "the studio's build has no count of pictures unless the employee has given one; a client's has");
+    ok(unbounded(studio) && !unbounded({...studio, building: false}), "only while a site is being made: an ordinary edit keeps its limits");
     ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /расскажите: откуда зерно; кто печёт\.$/.test(endLine({ask: ["откуда зерно.", "кто печёт"]})), "what the person is told beside the answer");
   }
 
@@ -98,6 +104,14 @@ try {
     ok(a.better === "after" && a.left.length === 1 && run.shot.image === "d" && (await run("Б", {better: "А", why, left: []})).better === "before" && (await run("Б", {better: "Б", why, left: []})).better === "after" && (await run("Б", {better: "равны", why, left: [find({shot: "Б-1-pc-1"})]})).left.length === 1, "the letter is turned into the state it stands for, both ways");
     const twice = await run("А", [{better: "А", why, left: [find({shot: "Б-1-pc-1"})]}, {better: "А", why, left: []}, {better: "Б", why, left: []}]);
     ok(run.answers[0].isError && twice.better === "after" && run.answers[2].isError, "what is left must be of the chosen one; the choice is made once");
+    // A site of any size: a session for every six pages, the bad ones first; only what looks different is compared.
+    const many = (n, sheet = () => "s") => Array.from({length: n}, (_, i) => ({path: "/p" + i, name: "С" + i, views: {desktop: {screens: ["d" + sheet(i)], sheet: "s"}}})), seen = [];
+    const all = await lookAtAll(many(14), "слова", {kind: "full", least: 3}, async (text, tools) => { seen.push(text); const n = seen.length; await tools[1].call({items: [find({shot: "2-pc-1", weight: n === 3 ? "heavy" : "light"}), find({shot: "1-pc-1", weight: "light"}), find({shot: "1-pc", weight: "trifle"})]}); });
+    ok(seen.length === 3 && /С13/.test(seen[2]) && !/С13/.test(seen[0]) && all.items.length === 9 && all.items[0].weight === "heavy" && all.items[0].page === "С13" && all.items.at(-1).weight === "trifle", "every page of a large site is seen, a finding knows its page");
+    const compared = [], pair = (better, n = 14) => chooseAll(many(n), many(n, i => i % 2 ? "s" : "новый"), "слова", async (text, tools) => { compared.push(text); const letter = /— страница «С/.test(text) ? [..."АБ"].find(l => new RegExp("- " + l + "-1-pc").test(text)) : "А"; await tools[1].call({better: better ?? letter, why, left: []}); });
+    const equal = await pair("равны");
+    ok(compared.length === 2 && !/С1»|С3»|С13»/.test(compared.join("")) && /С12»/.test(compared[1]) && equal.better === "equal" && /Часть 2 \(равны\)/.test(equal.why), "pages that look the same are not compared, seven others in two parts");
+    ok(await chooseAll(many(3), many(3), "слова", async () => { throw Error("nobody is asked"); }) === null, "nothing looks different — nobody is asked");
     // The letter is drawn anew every time, and the order is the same to a sign whichever it is: there is nothing to know it by.
     const orders = new Set(), letters = new Set();
     for (let i = 0; i < 60; i++) letters.add((await choose(pages(2), pages(2), "слова", async (text, tools) => { orders.add(text); await tools[1].call({better: "равны", why, left: []}); })).letter);
