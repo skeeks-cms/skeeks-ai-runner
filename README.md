@@ -1163,6 +1163,10 @@ node bin/skeeks-ai-executor.mjs backup-check [--restore-test] [--config <фай�
 
 В `agentFinish.usage.context` исполнитель передаёт размер последнего обращения движка к модели (`lastInput`, `lastCached`) и, если движок его назвал, окно модели (`window`). Источник — адаптер: событие расхода может нести `context` (весь вызов — у Claude Code каждое сообщение одного вызова несёт его полный размер) и `contextWindow`; остаток итоговой строки (`rest`, у Claude 0, когда вызовы уже показали всё) и итоги сессии или хода (Codex) размером обращения не считаются — раньше из-за этого у Kimi был 0, а у Codex — сумма всех вызовов хода. Codex: последнее обращение и `model_context_window` — из журнала сессии; Claude Code: окно — `modelUsage.<модель>.contextWindow` итоговой строки; OpenCode: размер шага, окно не сообщает.
 
+### Окно модели и сжатие истории
+
+`src/folder/context.mjs`, подробно с источниками и командами проверки — [docs/context-window.md](docs/context-window.md). Программам говорится наибольшее окно, которое принимают и модель, и она сама: Codex — 828 400 вместо 258 400, DeepSeek — 1 048 576 вместо 200 000, Kimi — 262 144, Gemini — сжатие на 786 432 вместо 512 000. Своё — `engines.<ключ>.context` (`{window, compactAt, models: {…}}` или `false`). В итоге поручения — `usage.context.window`, `compactAt`, `source` и `usage.long`: обращения больше `agentStart.context.longFrom`, у которых другая цена. `agentStart.context.compact` — сжать историю перед этим поручением.
+
 ### Модель в «Расходе»
 
 Codex по подписке не называет модель ни в команде запуска, ни в выводе. Если модель не выбрана в чате и не задана `defaultModel` движка, исполнитель берёт её из журнала сессии Codex (`token_usage_record.model`, `turn_context.model`) и передаёт в `agentFinish.usage.model` — так в «Расходе» видна настоящая модель без настройки `engineModels` сервиса. Модель, выбранная в чате, остаётся главной.

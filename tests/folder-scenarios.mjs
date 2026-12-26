@@ -743,7 +743,7 @@ try {
   const r65 = await go(65, "Три обращения FAKE:calls=3", {chat: 3062, engine: "codex-fake"});
   ok(r65.status === "succeeded" && r65.finish.usage?.calls === 3 && r65.finish.usage.tools === 3 && r65.finish.usage.input === 3005,
     "Codex: a turn of three model calls is three calls, not one (turn.completed gives the turn's totals once; the calls come from the session journal)");
-  ok(r64.finish.usage.context?.lastInput === 1000 && r64.finish.usage.context.lastCached === 800 && r64.finish.usage.context.window === 258400,
+  ok(r64.finish.usage.context?.lastInput === 1000 && r64.finish.usage.context.lastCached === 800 && r64.finish.usage.context.window === 828400 && r64.finish.usage.context.compactAt === 784800,
     "Codex: the context is the size of the last model call and the model's window from the session journal, not the turn's sum of calls");
   // Two runs of one engine at once with different models (22.12.2026: a run on Luna was counted as Sol, started meanwhile):
   // the adapter is one for all runs, the model belongs to the launch. Both ways it is reported: by the journal of a stopped

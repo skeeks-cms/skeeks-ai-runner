@@ -15,6 +15,7 @@ import {checkState, claimsLine, continuation, finalCheck, resumeCheck} from "./s
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {keepLimits, troubleText} from "../folder/limits.mjs";
+import {COMPACT_NOW, contextFacts, contextPlan, longCalls} from "../folder/context.mjs";
 import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
 import {documentsLine} from "./sandbox/tools.mjs";
@@ -226,8 +227,14 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     prompt: pointer.prompt && typeof pointer.prompt === "object" ? pointer.prompt : undefined};
   // The prompt record of this run's first launch, kept once that launch has answered; a compaction seen in the launch drops it.
   let promptRecord = null, compacted = false;
+  // The window of the model and the point of folding the history up (context.mjs); «Сжать» — the first launch of a going session folds it up at once.
+  const plan = contextPlan(engine.kind, s.model || engine.defaultModel, engine.context);
+  let foldNow = s.compactNow === true && !!session;
   const earlier = missed(s, pointer, session);
   s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, images: 0, model: "", costUsd: 0, costKnown: true};
+  // Calls the supplier counts at another price for their size (agentStart.context.longFrom); what was counted before a restart is kept.
+  const long = s.longFrom ? longCalls(s.longFrom, s.usage.long) : null;
+  let launches = 0;
   // Pictures made before a restart: the checkpoint's count or the run's marker (after a crash there is no checkpoint) —
   // the larger one, never their sum: both count the same pictures.
   s.usage.images = Math.max(Number(s.usage.images) | 0, s.imagesBefore | 0);
@@ -358,6 +365,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           // sum of calls (Codex's session totals) — those once made Kimi's context «0» and Codex's the whole turn.
           if (event.context && Number(event.context.input) > 0) s.lastCall = {input: event.context.input | 0, cached: Math.max(0, event.context.cached | 0)};
           else if (!event.rest && !event.sessionTotals && !event.launchTotals && Number(event.input) > 0) s.lastCall = {input: event.input | 0, cached: Math.max(0, event.cached | 0)};
+          if (event.call) long?.add(launches + ":" + event.call.id, event.call);
           if (Number(event.contextWindow) > 0) s.contextWindow = event.contextWindow | 0;
           break;
         }
@@ -384,6 +392,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     try {
       const result = await run.step(async signal => {
         launchStartedAt = Date.now();
+        launches++;
         copied = await loginIn(engine, home);
         let built;
         const launch = await sandbox.run({
@@ -399,7 +408,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           setup: async ctx => {
             const p = pathsOf(ctx);
             if (ctx.gateway?.token) secrets.push(ctx.gateway.token);
-            built = await engine.launch({ctx, home: p.join(ctx.engineDir, engine.home), homeReal: home, session, resumed: !!resumed || interrupted,
+            const context = foldNow ? {window: plan?.window ?? COMPACT_NOW * 2, compactAt: COMPACT_NOW} : plan;
+            built = await engine.launch({ctx, context, home: p.join(ctx.engineDir, engine.home), homeReal: home, session, resumed: !!resumed || interrupted,
               model: s.model || engine.defaultModel || undefined, effort: s.effort || undefined, message: text.message,
               prompt: continuing ? text.prompt : firstPrompt(ctx, text.prompt),
               draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: tools.map(tool => tool.name)}, gateway: gatewayOf(ctx)});
@@ -417,6 +427,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         launch.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-4000); touch(); });
         launch.stdin.on("error", () => {});
         launch.stdin.end(built.stdin ?? "");
+        foldNow = false;
         const reader = engine.reader({model: built.model ?? null, resumed: !!session});
         let chain = Promise.resolve();
         const lines = createInterface({input: launch.stdout, crlfDelay: Infinity});
@@ -446,6 +457,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
               trouble.limit = {resetsAt: trouble.limit.resetsAt ?? found?.limitUntil ?? null, ...(scope ? {scope} : {})};
               failure = troubleText("limit", trouble.limit.resetsAt, scope);
             }
+            for (const [i, call] of (found?.each ?? []).entries()) long?.add(launches + ":" + i, call);
             let extra = found?.usage ?? null;
             if (extra?.launchTotals) {
               // The totals of this launch: only what the output did not show.
@@ -470,6 +482,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             if (Number(found?.context?.window) > 0) s.contextWindow = found.context.window | 0;
           } catch (error) { run.log.warn("engine.journal", {run: run.id, engine: engine.id, error}); }
         }
+        if (long) s.usage.long = long.total();
+        s.contextFacts = contextFacts(engine.kind, plan, s.contextWindow);
+        // The program works with much less than it was told: it does not know the model (or the supplier has cut the window). The order goes on.
+        if (plan && s.contextWindow > 0 && s.contextWindow < plan.window / 2) run.log.warn("engine.context.small", {run: run.id, engine: engine.id, model: s.usage.model || s.model || engine.defaultModel || undefined, asked: plan.window, window: s.contextWindow});
         run.log.info("engine.ended", {run: run.id, engine: engine.id, reason: done.reason, code: done.code, seconds: Math.round(done.seconds), tools: mcp.stats.calls});
         // A stop from the chat, the deadline or a drain is not a failure of the program; its silence is (idleSeconds).
         if ((!done.ok || failure) && (done.reason !== "aborted" || idle.signal.aborted)) {
@@ -505,7 +521,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
       if (session) {
         // The program's history was compacted, or the last call filled most of the model's window (a compaction is near): the
         // next run tells the whole text again.
-        const full = s.contextWindow > 0 && s.lastCall?.input > s.contextWindow * 0.7;
+        const full = s.contextFacts && s.lastCall?.input > s.contextFacts.window * 0.7;
         const prompt = promptRecord ? {...promptRecord, ...(compacted || full ? {compacted: true} : {})} : told.prompt && (compacted || full) ? {...told.prompt, compacted: true} : told.prompt;
         promptRecord = null;
         told = {seen: Math.max(told.seen ?? 0, Number(messageId) || 0) || undefined, act: Math.max(told.act ?? 0, ...s.siteDone.map(a => Number(a.id) || 0)) || undefined,

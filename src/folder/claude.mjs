@@ -25,7 +25,7 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: true},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
-    launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+    launch({ctx, home, prompt, session, model, effort, mcp, gateway, context = null}) {
       const mcpConfig = {mcpServers: {skeeks: {type: "http", url: mcp.url, headers: {Authorization: "Bearer ${SKEEKS_AI_MCP_TOKEN}"}}}};
       const args = [...binArgs, "-p", "--output-format", "stream-json", "--verbose", "--input-format", "text",
         "--mcp-config", pathIn(ctx, home, "skeeks-mcp.json"), "--strict-mcp-config",
@@ -46,6 +46,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
           ENABLE_TOOL_SEARCH: "false", DISABLE_AUTOUPDATER: "1",
           // image_generate may wait in line and then generate for minutes (images.mjs).
           MCP_TOOL_TIMEOUT: "900000", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1",
+          // A model of another supplier is 200 thousand for Claude Code until it is told otherwise (context.mjs).
+          ...(context ? {CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(context.window), CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(context.compactAt)} : {}),
           ...(gateway ? {ANTHROPIC_BASE_URL: gateway.url, ANTHROPIC_AUTH_TOKEN: gateway.token} : {}), ...extra},
       };
     },
@@ -68,7 +70,7 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         // context: the whole call (its size for the panel «Контекст»), whatever part of it this message adds.
         const call = calls.get(id);
         return [{type: "usage", ...delta, calls: before ? 0 : 1, model: typeof message.model === "string" && message.model ? message.model : undefined, partial: true,
-          context: {input: call.input, cached: call.cached}}];
+          context: {input: call.input, cached: call.cached}, call: {id, ...call}}];
       };
       let rejected = null;
       return jsonLines(event => {
