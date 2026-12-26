@@ -24,12 +24,14 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
     capabilities: {tools: "native", images: false, sessions: true, effort: true, usage: true, cost: false},
     defaultModel,
     versionCommand: [bin, ...binArgs, "--version"],
-    launch({ctx, home, prompt, session, model, effort, mcp, gateway}) {
+    launch({ctx, home, prompt, session, model, effort, mcp, gateway, context = null}) {
       const mode = ownSandbox ?? (ctx.isolated ? "off" : "workspace-write");
       const config = ["# Written by the SkeekS AI executor before every launch; edits are lost.",
         'approval_policy = "never"', ...(mode === "off" ? [] : ["sandbox_mode = " + toml(mode)])];
       if (model) config.push("model = " + toml(model));
       if (effort) config.push("model_reasoning_effort = " + toml(effort));
+      // Codex cuts both down to what the model may have (context.mjs; checked on 0.180 with a double of the model, 2026-12-26).
+      if (context) config.push("model_context_window = " + context.window, "model_auto_compact_token_limit = " + context.compactAt);
       if (gateway) config.push('model_provider = "skeeks"');
       // Plugins and apps of the ChatGPT account are not for an engine of the executor: CRM and sites come through its
       // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
@@ -45,6 +47,9 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       if (mode === "workspace-write") config.push("", "[sandbox_workspace_write]", "network_access = true");
       const args = [...binArgs, "exec", "--json", "--skip-git-repo-check", "-C", ctx.workDir];
       if (mode === "off") args.push("--dangerously-bypass-approvals-and-sandbox"); else args.push("-s", mode);
+      // Since 0.178 a resumed session keeps its former model and depth whatever config.toml says, unless a model is named here (then the depth of config.toml
+      // is taken too): without this the chat would go on with the model the employee has just left (tests/codex-window-real.mjs).
+      if (model) args.push("--model", model);
       if (session) args.push("resume", session);
       args.push("-");
       return {
@@ -133,6 +138,8 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       if (!file) return null;
       let last = null, calls = 0, previous = since?.input ?? 0, model = null, context = null, window = 0;
       let launchCalls = 0, launchPrevious = launchSince?.input ?? 0, compacted = 0;
+      // Every call of the launch by itself: its size decides the price (context.mjs, longCalls).
+      const each = [];
       const limits = new Map();
       let latest = null;
       const lines = createInterface({input: createReadStream(file, {encoding: "utf8"}), crlfDelay: Infinity});
@@ -143,11 +150,12 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         const payload = event?.payload ?? {};
         // The thread's history compacted during this launch (a «compacted» item of the journal): the next run tells everything again.
         if (event?.type === "compacted" && (!startedAt || Date.parse(event.timestamp) >= startedAt - 1000)) { compacted++; continue; }
-        let t = null;
+        let t = null, call = null;
         if (event.type === "token_usage_record") {
           // A record of another thread (a review or a helper of the session) is not this session's call.
           if (payload.thread_id && payload.thread_id !== session) continue;
           t = payload.thread_token_usage;
+          call = payload.usage;
           if (typeof payload.model === "string" && payload.model) model = payload.model;
           // The last model call itself (the panel «Контекст»), not the thread's totals.
           if (Number(payload.usage?.input_tokens) > 0) context = {input: Number(payload.usage.input_tokens), cached: Number(payload.usage.cached_input_tokens) || 0};
@@ -156,19 +164,22 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         } else if (payload.type === "token_count") {
           if (!startedAt || Date.parse(event.timestamp) >= startedAt - 1000) latest = takeLimits(event, limits) ?? latest;
           t = payload.info?.total_token_usage;
-          const one = payload.info?.last_token_usage;
+          const one = call = payload.info?.last_token_usage;
           if (Number(one?.input_tokens) > 0) context = {input: Number(one.input_tokens), cached: Number(one.cached_input_tokens) || 0};
           if (Number(payload.info?.model_context_window) > 0) window = Number(payload.info.model_context_window);
         }
         if (!t || typeof t !== "object") continue;
         const input = Number(t.input_tokens) || 0;
         if (input > previous) { calls++; previous = input; }
-        if (input > launchPrevious) { launchCalls++; launchPrevious = input; }
+        if (input > launchPrevious) {
+          launchCalls++; launchPrevious = input;
+          if (Number(call?.input_tokens) > 0) each.push({input: Number(call.input_tokens), cached: Number(call.cached_input_tokens) || 0, output: Number(call.output_tokens) || 0});
+        }
         last = {input, cached: Number(t.cached_input_tokens) || 0, output: Number(t.output_tokens) || 0};
       }
       const usage = !last || (since && last.input <= since.input && last.output <= since.output) ? null
         : {sessionTotals: true, ...last, calls, model: asked ?? model ?? undefined};
-      return {usage, compacted, limits: [...limits.values()], ...spentOf(latest), calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
+      return {usage, compacted, each, limits: [...limits.values()], ...spentOf(latest), calls: launchCalls, model: (model ?? "").slice(0, 100) || null, context: context ? {...context, window: window || undefined} : (window ? {window} : null)};
     },
     failure(stderr) {
       if (/not logged in|login required|401 Unauthorized|refresh token/i.test(stderr)) return "Codex не вошёл в аккаунт на машине исполнения: нужен вход (codex login) в папке входа движка или ключ через шлюз.";

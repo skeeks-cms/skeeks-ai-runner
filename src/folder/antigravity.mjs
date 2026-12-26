@@ -69,7 +69,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
       if (major === undefined) return null;
       return Number(major) < 1 || (Number(major) === 1 && Number(minor) < 5) ? "программа Antigravity CLI версии " + brief(line, 40) + ", адаптер рассчитан на 1.5 и новее" : null;
     },
-    launch({ctx, prompt, home, draftReal, session, model, effort, mcp}) {
+    launch({ctx, prompt, home, draftReal, session, model, effort, mcp, context = null}) {
       const found = draftReal ? [...WORKSPACE_CODE.filter(name => present(join(draftReal, ...name.split("/")))), ...WORKSPACE_DIRS.filter(name => { try { return lstatSync(join(draftReal, name)).isSymbolicLink(); } catch { return false; } })][0] : null;
       if (found) throw Object.assign(new Error("В папке проекта есть «" + found + "»: программа этого движка выполнила бы его сама. Уберите его из проекта или выберите другой движок."), {engineFailure: true});
       const p = pathsOf(ctx), own = name => p.join(home, ...name.split("/"));
@@ -107,7 +107,8 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
             // Told to the model at once, as the other engines do: by default it would look for a tool's parameters in a file first.
             tools: Object.fromEntries((mcp.tools ?? []).map(name => [name, {eager: true}]))}}}, null, 2) + "\n",
         },
-        env: {...homeEnv(ctx, home), AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...extra},
+        // Where the history is folded up (1.5.15 and newer, the publisher's list of changes); by itself the program does it at about a half of the window.
+        env: {...homeEnv(ctx, home), AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...(context ? {AGY_CLI_AUTO_COMPACT_OVERRIDE: String(context.compactAt)} : {}), ...extra},
       };
     },
     /**
@@ -143,7 +144,7 @@ export function antigravityFolder({bin = "agy", binArgs = [], defaultModel = "ge
         for (const k of Object.keys(shown)) shown[k] += delta[k];
         // The context is the size of the model's own answer call, not of the program's small service calls (checkpoint).
         if (step.step_type === "agent_response" || !lastCall) lastCall = {input: now.input, cached: now.cached};
-        return [{type: "usage", ...delta, calls: first ? 1 : 0, model: model ?? undefined, context: lastCall}];
+        return [{type: "usage", ...delta, calls: first ? 1 : 0, model: model ?? undefined, context: lastCall, call: {id: key, ...steps.get(key)}}];
       };
       return jsonLines(event => {
         const out = [], body = event.step_update ?? event.result ?? {}, id = event.conversation_id ?? body.conversation_id;
