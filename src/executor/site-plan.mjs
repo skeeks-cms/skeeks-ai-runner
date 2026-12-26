@@ -1,5 +1,6 @@
 import {commonIdea} from "./brief.mjs";
 import {artSchema, artTroubles, cleanArt} from "./art.mjs";
+import {heroSchema, heroTroubles, openStyles, styleAsked, stylesSchema, styleTroubles, COUNT} from "./style.mjs";
 import {questionOf} from "./review.mjs";
 import {shareOf} from "./scene-rules.mjs";
 
@@ -35,6 +36,9 @@ export const planSchema = object({
     sections: {type: "array", maxItems: 4, items: text(30), description: "section: id разделов, где ответ"}, ask: {...text(200), description: "ask: вопрос хозяину, готовая фраза на «вы» со знаком вопроса. Он ответит, если захочет, сборка его не ждёт"}, why: {...text(200), description: "nothing: почему ответ не нужен"}}, ["question", "by"])},
 }, ["ideas", "chosen", "why", "pages", "glance", "visitor"]);
 
+/** With «Показать варианты и спросить меня» there are three hands instead of one, and the first picture they are shown on. */
+export const planSchemaOf = s => { if (!styleAsked(s)) return planSchema; const {art, ...properties} = planSchema.properties; return {...planSchema, properties: {...properties, styles: stylesSchema(COUNT), hero: heroSchema}, required: [...planSchema.required, "styles", "hero"]}; };
+
 const has = value => value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
 /** What a section may stand on: {code: how many facts there are in it}. */
 export function factsOf(b) {
@@ -45,7 +49,7 @@ export function factsOf(b) {
 
 export const alike = (a, b) => shareOf(a, b) >= 0.8 && shareOf(b, a) >= 0.8;
 /** {hard: [what makes it no plan], soft: [what could be better]}. `words` — of the person. */
-export function planTroubles(plan, b, words, scripts = true) {
+export function planTroubles(plan, b, words, scripts = true, asked = false) {
   const hard = [], soft = [], questions = [], known = factsOf(b), used = new Set(), ids = new Set(), scenes = b.off?.includes("scenes") ? [] : b.scenes ?? [];
   const filled = (value, least) => typeof value === "string" && value.trim().length >= least;
   if (!plan || !Array.isArray(plan.ideas) || plan.ideas.length !== 3 || !plan.ideas.every(i => filled(i?.idea, 12) && filled(i?.gives, 8))) hard.push("ideas — ровно три сцены, у каждой idea и gives");
@@ -55,7 +59,7 @@ export function planTroubles(plan, b, words, scripts = true) {
     else { const common = commonIdea(plan.ideas[plan.chosen - 1].idea, b.common ?? [], words); if (common) soft.push("главная сцена: " + common); }
   }
   if (!Array.isArray(plan?.pages) || !plan.pages.length) return {hard: [...hard, "pages — страницы с разделами, первая — главная"], soft};
-  hard.push(...artTroubles(plan.art, b));
+  hard.push(...(asked ? [...styleTroubles(plan.styles, b), ...heroTroubles(plan.hero, plan.styles, b)] : artTroubles(plan.art, b)));
   const listed = b.fields?.["pages.list"]?.from === "said" ? b.fields["pages.list"].value : [];
   for (const [number, page] of plan.pages.entries()) {
     const name = "«" + String(page?.name ?? number + 1).slice(0, 60) + "»";
@@ -136,11 +140,12 @@ export function sitePlan(s, plan, words, {note}) {
   const p = s.passes;
   if (!p) return {refused: "План нужен только при сборке сайта: сначала site_brief с build: true."};
   if (p.now !== "plan") return {refused: "План уже принят, сборка идёт по нему. Продолжай свой заход."};
-  const {hard, soft} = planTroubles(plan, s.brief, words, !!s.scripts && !s.scripts.off), tries = p.planTries = (p.planTries ?? 0) + 1;
+  const asked = styleAsked(s), {hard, soft} = planTroubles(plan, s.brief, words, !!s.scripts && !s.scripts.off, asked), tries = p.planTries = (p.planTries ?? 0) + 1;
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   const missed = !soft.length && !p.planAsked ? unasked(plan, s.brief) : null;
   if (missed) { p.planAsked = true; return {refused: missed + "."}; }
-  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, art: s.brief.look?.manner ? cleanArt(plan.art) : null, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
+  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, art: !asked && s.brief.look?.manner ? cleanArt(plan.art) : null, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
+  p.style = asked ? {...openStyles(plan.hero, plan.styles), glance: plan.glance.map(g => g.say)} : null;
   p.questions = [...new Set(plan.visitor.filter(v => v.by === "ask").map(questionOf))].slice(0, ASKS);
   note("План готов: " + plan.pages.map(page => page.name.trim() + " — разделов " + page.sections.length).join(", ").slice(0, 300));
   return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};

@@ -76,8 +76,8 @@ async function mcp(method, params) {
 
 const shown = [];
 // A site made in passes (src/executor/passes.mjs): each launch does what was ordered for it beforehand; other eyes find their orders in the person's words.
-const HEADS = {"разбор и план": "plan", "первый экран": "first", "разделы и страницы": "sections", "доводка": "polish"};
-const passName = HEADS[/## Заход: ([^\n]+)/.exec(message)?.[1]], eyes = /^## Взгляд на сайт/.test(message) ? (/первый экран сайта, который/.test(message) ? "onfirst" : "onfull") : /^## Выбор из двух/.test(message) ? "onchoice" : null;
+const HEADS = {"разбор и план": "plan", "стиль картинок": "style", "первый экран": "first", "разделы и страницы": "sections", "доводка": "polish"};
+const passName = HEADS[/## Заход: ([^\n]+)/.exec(message)?.[1]], eyes = /^## Взгляд на сайт/.test(message) ? (/первый экран сайта, который/.test(message) ? "onfirst" : "onfull") : /^## Выбор из двух/.test(message) ? "onchoice" : /^## Выбор стиля/.test(message) ? "onstyle" : null;
 const nextOf = name => { const one = (state.passes?.[name] ?? []).shift(); save(); return one ?? ""; };
 const decoded = text => Buffer.from(text ?? "", "base64").toString("utf8");
 const orders = eyes ? decoded(new RegExp("#" + eyes + "=([A-Za-z0-9+/=]+)").exec(message)?.[1]) : passName ? nextOf(passName)

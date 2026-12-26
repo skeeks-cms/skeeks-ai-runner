@@ -166,6 +166,12 @@ export async function sitePictures(s, items, {note, colour}) {
 }
 
 async function make(s, one, prompt, signal) {
+  const {run} = s, ready = await generated(s, {label: "Картинка «" + one.place + "»", aspect: one.aspect, first: one.first}, prompt, signal, why => { one.state = "failed"; one.why = why; });
+  if (ready) Object.assign(one, {state: "ready", ...ready});
+}
+
+/** One picture of a site, ready for the web: {content, width, height, bytes, focus, format}; null — there will be none, `failed` is told why. */
+export async function generated(s, one, prompt, signal, failed = () => {}) {
   const {run} = s, images = s.options.images, started = Date.now();
   try {
     let made = null;
@@ -179,13 +185,14 @@ async function make(s, one, prompt, signal) {
     try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }
     if (s.usage) s.usage.images = (Number(s.usage.images) | 0) + 1;
     const ready = await forSite(s, made.content, {side: SIDES[one.first ? "first" : "other"], bytes: PICTURE_BYTES[one.first ? "first" : "other"]});
-    Object.assign(one, {state: "ready", content: ready.content, width: ready.width, height: ready.height, bytes: ready.content.length, focus: ready.focus, format: ready.format});
-    run.event("Картинка «" + one.place + "» готова за " + Math.round((Date.now() - started) / 1000) + " с · " + one.width + "×" + one.height + " · " + human(one.bytes), "tool");
+    run.event(one.label + (one.label.startsWith("Картинка") ? " готова за " : " нарисован за ") + Math.round((Date.now() - started) / 1000) + " с · " + ready.width + "×" + ready.height + " · " + human(ready.content.length), "tool");
+    return {content: ready.content, width: ready.width, height: ready.height, bytes: ready.content.length, focus: ready.focus, format: ready.format};
   } catch (error) {
-    one.state = "failed";
-    one.why = error instanceof ImageFailure ? (["login", "unavailable"].includes(error.reason) ? "создание картинок временно недоступно" : error.message) : signal.aborted ? "работа остановлена" : "картинка не обработана";
+    const why = error instanceof ImageFailure ? (["login", "unavailable"].includes(error.reason) ? "создание картинок временно недоступно" : error.message) : signal.aborted ? "работа остановлена" : "картинка не обработана";
     if (error instanceof ImageFailure && ["login", "unavailable", "refused", "limit"].includes(error.reason) && /лимит|недоступно|вход/.test(error.message)) s.picturesOver = error.message;
-    if (!signal.aborted) { run.event("Картинка «" + one.place + "» не создана: " + short(one.why, 200), "tool"); run.log.warn("picture.site", {run: run.id, place: one.place, reason: error.reason, error: error instanceof ImageFailure ? undefined : error}); }
+    if (!signal.aborted) { run.event(one.label + (one.label.startsWith("Картинка") ? " не создана: " : " не нарисован: ") + short(why, 200), "tool"); run.log.warn("picture.site", {run: run.id, place: one.label, reason: error.reason, error: error instanceof ImageFailure ? undefined : error}); }
+    failed(why);
+    return null;
   }
 }
 

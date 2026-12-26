@@ -18,7 +18,8 @@ import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {briefSchema, siteBrief, tooEarly, personWords} from "./brief.mjs";
 import {passRefusal, passesOffered, seenPage, unbounded} from "./passes.mjs";
-import {planSchema, sitePlan} from "./site-plan.mjs";
+import {siteStyle, stylesSchema} from "./style.mjs";
+import {planSchemaOf, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
@@ -423,8 +424,13 @@ export function runTools(s) {
     }, ...(passesOffered(s) ? [{
       name: "site_plan",
       description: "План сайта, до первой правки: три главные сцены и выбранная, страницы, разделы — на каких фактах брифа стоит каждый и каким приёмом показан; visitor — что посетитель спросит, прежде чем решиться, и чем закрыт каждый вопрос. facts — id сцен из scenes и имена полей брифа (content.goods, contact.phone). Программа проверит план и скажет, что не так.",
-      inputSchema: planSchema,
+      inputSchema: planSchemaOf(s),
       async call(args) { const {text, refused} = sitePlan(s, args, await personWords(s), {note}); return refused ? refuse(refused) : say(text); },
+    }] : []), ...(passesOffered(s) && s.brief.passes.style === "ask" ? [{
+      name: "site_style",
+      description: "Стили картинок сайта — только когда этого просит задание захода: «Нарисуй другие» или стиль словами человека.",
+      inputSchema: {type: "object", additionalProperties: false, required: ["styles"], properties: {styles: {...stylesSchema(3), minItems: 1}}},
+      async call(args) { const {text, refused} = siteStyle(s, args); return refused ? refuse(refused) : say(text); },
     }] : []), ...(s.brief.pictures !== undefined ? [{
       name: "site_pictures",
       description: "Создать картинки для сайта проекта, все одним вызовом и до вёрстки. items — [{place — имя места, первая hero; subject — предмет или сцена из слов человека, одной фразой, без стиля; aspect; empty — где ровное пустое поле под текст; alt}]. Манеру, палитру и запреты добавит программа. Ответ сразу: верстай, не дожидаясь, а адрес пиши словом — src=\"picture:hero\" или url(picture:hero).",

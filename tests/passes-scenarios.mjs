@@ -2,17 +2,18 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|said|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|gap|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|said|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|gap|style|style-more|style-stop|style-fail|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
 import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
-import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
+import {checks, pictures, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, pricesOf, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, badGaps, choose, chooseAll, findingsText, gapsWork, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {artTroubles, withArt} from "../src/executor/art.mjs";
+import {choiceOf, contrastOf, mockOf, siteStyle, styleAsked, styleTroubles} from "../src/executor/style.mjs";
 import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, roomOf, unbounded, repeated} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
 import {claimsAsked} from "../src/executor/everywhere.mjs";
@@ -35,6 +36,10 @@ const PLAN = {ideas: [{idea: "Старая печь разгорается к с
   glance: [{fact: "contact.hours", say: "7:00–21:00"}],
   visitor: [{question: "Когда хлеб горячий?", by: "section", sections: ["pech"]}, {question: "Какой хлеб есть?", by: "section", sections: ["hleb"]}, {question: "Где вас найти?", by: "section", sections: ["kak-nayti"]}, {question: "Есть ли у вас торты?", by: "nothing", why: "пекарня печёт только хлеб"}]};
 const ART_ = {drawn: true, technique: "линогравюра в два оттиска", texture: "зерно бумаги, неровный край краски", light: "низкий утренний свет из окна", palette: "ржаной, уголь, белёная мука", like: "вывески старых пекарен", avoid: "гладкие заливки и мультяшный контур", why: "печь старая, хлеб пекут руками: рука должна быть видна"};
+const MANNER_ = {code: "editorial", photo: false, figures: true, say: "редакционная иллюстрация: плоские формы", prompt: "Contemporary flat editorial illustration."};
+const styleOf = (name, technique, texture, background = "#faf6ea") => ({name, feel: "впечатление: " + name + ", спокойно и по-домашнему", art: {...ART_, technique, texture}, colors: {background, text: "#1b2a24", accent: "#a63a1e"}});
+const STYLES = [styleOf("Старая афиша", "гуашевая шелкография в четыре краски", "зерно сетки, сдвиг слоёв"), styleOf("Мука и уголь", "рисунок углём с растушёвкой пальцем", "шершавый картон, крошки пигмента", "#efe7da"), styleOf("Изразец", "роспись по глазури тонкой кистью", "кракелюр, блеск керамики", "#e8eef0")];
+const HERO = {subject: "старая печь ночью FAKE:scene", scale: "scene", aspect: "3:2", empty: "left", alt: "Печь ночью"};
 const find = more => ({shot: "1-pc-1", place: "правая половина экрана", seen: "огонь в печи нарисован, а печь закрыта", harm: "выглядит ненастоящим", done: "печь открыта, огонь внутри", weight: "heavy", about: "layout", ...more});
 
 try {
@@ -78,6 +83,16 @@ try {
     const shot = brief({look: {manner: {...MANNER, photo: true, figures: false}}});
     ok(withArt(shot, {art: {...ART_, drawn: false}}).look.manner.figures === false && withArt(shot, {art: ART_}).look.manner.figures === true && /Nobody in the picture/.test(requestFor({subject: "печь"}, withArt(shot, {art: {...ART_, drawn: false}}))), "a photo has nobody in it, a drawing may have small ones");
     ok(/в art, реши/.test(ORDERS.plan({brief: seen2, passes: {}})) && !/в art, реши/.test(ORDERS.plan({brief: b, passes: {}})) && /видна ли эта рука[^\n]*мультяшная/.test(lookOrder("full", [], "слова", 3, [], [], [], "линогравюра.")) && !/мультяшная/.test(lookOrder("full", [], "слова")), "it is asked for in the plan and looked for by other eyes");
+    // «Показать варианты и спросить меня».
+    const chooser = brief({passes: {style: "ask"}, look: {palette: {say: "ягода"}, manner: MANNER_, fonts: LOOK.fonts}}), three = {...PLAN, styles: STYLES, hero: HERO}, asks3 = p => planTroubles(p, chooser, words, true, true).hard.join();
+    ok(styleAsked({brief: chooser}) && !styleAsked({brief: seen2}) && !styleAsked({brief: {...chooser, look: {}}}) && !styleAsked({brief: {...chooser, fields: {...FIELDS, "look.manner": field("gouache")}}}), "asked only when he wants it, there are pictures, and he has not named the manner himself");
+    ok(asks3(three) === "" && /ровно 3/.test(asks3({...three, styles: STYLES.slice(0, 2)})) && /та же рука/.test(asks3({...three, styles: [STYLES[0], {...STYLES[0], name: "Афиша два"}, STYLES[2]]})) && /не читается/.test(asks3({...three, styles: [STYLES[0], STYLES[1], {...STYLES[2], colors: {background: "#ffffff", text: "#cccccc", accent: "#000000"}}]})) && /hero/.test(asks3({...three, hero: {...HERO, subject: "наша команда у печи"}})), "three different hands, colours one can read, a first picture that may be drawn");
+    ok(/уже видел/.test(styleTroubles(STYLES, chooser, {former: ["гуашевая шелкография в четыре краски"]}).join()) && Math.round(contrastOf("#ffffff", "#000000")) === 21, "what he has seen is not offered again");
+    const st3 = {round: 2, items: STYLES.map((one, i) => ({...one, file: i ? "2-" + i + ".webp" : null}))}, answer3 = styleChoice => choiceOf({brief: {styleChoice}, passes: {style: st3}});
+    ok(answer3({round: 1, pick: 2}) === null && answer3({round: 2, pick: 1}) === null && answer3({round: 2, pick: 2}).pick === 2 && answer3({round: 2, auto: true}).auto && answer3({round: 2, more: true}).more && answer3({round: 2, words: " как в старой книге "}).words === "как в старой книге" && answer3({round: 2, words: "  "}) === null && answer3(null) === null, "an answer to other pictures, or to one that was not drawn, is none");
+    const mock = mockOf({...chooser, action: "прийти", fields: {...FIELDS, "pages.heading": field("<b>Печём</b> ночью")}}, {hero: HERO, glance: ["7:00–21:00"]}, {...STYLES[0], format: "webp"}, Buffer.from("x"));
+    ok(/&lt;b&gt;Печём/.test(mock) && /background:#faf6ea/.test(mock) && /Prata/.test(mock) && /7:00–21:00/.test(mock) && />Прийти</.test(mock) && !/https?:/.test(mock), "the picture is shown with the words, the font and the colours; nothing is loaded");
+    ok(/refused/.test(JSON.stringify(siteStyle({passes: {now: "first"}}, {styles: STYLES}))) && /стиль картинок/.test(passRefusal({passes: {now: "style"}}, "write")), "the tool is for its pass only, and nothing is written in it");
     // proba-27: «3 200 ₽» written as he has said it, and the plan was sure that everything had been told.
     const river = brief({fields: {...FIELDS, "content.services": field([{title: "Маршрут 17 км", price: "3 200 ₽"}, {title: "Маршрут 9 км", price: "2100"}]), "content.facts": field([{title: "Печём ночью в старой печи"}, {title: "Открываемся в 7:00"}])}}), sure = clone(p => p.visitor.pop());
     const s27 = {brief: river, passes: {now: "plan"}}, hand = p => sitePlan(s27, p, words, {note() {}}), first = hand(sure);
@@ -214,6 +229,7 @@ try {
   const TERM = {timeLimitSeconds: 5400}, go = async (text, more) => { const r = order(text, more); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end of the build"); return r; };
   const options = more => ({brief: brief({}), onBrief, ...more}), folder = r => join(draft(r), "sborka"), text = id => rosa.pages.get(id).description_full, titles = r => r.events.filter(e => /^(Продумываю|Собираю|Смотрю на сайт|Довожу)/.test(e)).join("|");
   const logged = (r, name) => journal.map(l => { try { return JSON.parse(l); } catch { return {}; } }).filter(l => (l.event ?? l.msg ?? l.message) === name && l.run === r.id);
+  if (part?.startsWith("style") || !part) pictures(part === "style-stop" ? {parallel: 1} : {});
   if (!["plan", "eyes", "shots"].includes(part)) await start();
 
   if (want("shots")) {
@@ -336,8 +352,8 @@ try {
   }
 
   // The executor dies in the middle of a pass; the service hands the run over again.
-  const again = async (text, when) => {
-      const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), PATIENCE, "the moment of the crash");
+  const again = async (text, when, more = options()) => {
+      const r = order(text, more); await deliver(r, TERM); await waitFor(() => when(r), PATIENCE, "the moment of the crash");
       executor.kill("SIGKILL"); await gone(executor); await sleep(300); r.redelivered = true; r.mark = r.events.length; for (const a of r.acts) if (a.state === "doing") a.state = "done";
       await start(); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end after the crash"); return r;
   };
@@ -456,6 +472,50 @@ try {
 
   const SHARED = '<section data-part="rzhanoy" data-common="Чем ржаной хлеб отличается от пшеничного?" id="rzhanoy"><h2>Ржаной и пшеничный</h2><p>Ржаной хлеб плотнее и дольше остаётся мягким.</p><p>Пшеничный пышнее, но черствеет быстрее.</p></section>';
   const PLAN2 = {...PLAN, pages: [{...PLAN.pages[0], sections: [...PLAN.pages[0].sections, {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}]}, PLAN.pages[1]], visitor: [...PLAN.visitor, {question: "Чем ржаной лучше?", by: "section", sections: ["rzhanoy"]}]};
+  // The look of a site with pictures, and the brief of an employee who wants to choose.
+  const styled = {onBrief: (b, data) => { const next = onBrief(b, data); return {...next, ...(next.look ? {pictures: "made", look: {...next.look, manner: MANNER_}} : {}), ...(data.art ? {art: data.art} : {})}; }}, wants = more => brief({passes: {style: "ask", rounds: 0}, pictures: "made", fields: {...FIELDS, "about.what": field("пекарня со старой печью")}, ...more});
+  const THREE = say("site_plan", {...PLAN, styles: STYLES, hero: HERO}), SHOWN = HTML('<img src="picture:hero" alt="Печь ночью" style="width:100%;height:300px;object-fit:cover">'), drawnIn = r => r.events.filter(e => /^Стиль «.+ нарисован/.test(e)).length;
+  const press3 = (r, styleChoice, more = {}) => go("Собери сайт по брифу.", options({...styled, chat: r.chat, brief: wants({state: "build", build: "auto", look: {...LOOK, manner: MANNER_}, styleChoice}), ...more}));
+  if (want("style")) {
+    install(rosa); rosa.uploads.length = 0;
+    const first = await go(build({plan: THREE + " " + THREE, first: edit(1, SHOWN) + " " + look, sections: edit(1, SHOWN.replace("</div>", BREAD + "</div>")) + " " + edit(4, CONTACTS), eyes: ""}), options({...styled, brief: wants()})), asked = first.briefs.at(-1);
+    ok(asked.paused === "style" && asked.styles.round === 1 && asked.styles.items.map(i => i.name).join() === "Старая афиша,Мука и уголь,Изразец" && !first.finish.failed && !first.finish.pending && !first.acts.length && !rosa.uploads.length, "three are shown, the run is over, nothing is on the site: " + JSON.stringify(asked).slice(0, 300));
+    ok(asked.styles.items.every(i => { const image = readFileSync(join(draft(first), ...i.file.split("/"))); return image[0] === 0xff && image[1] === 0xd8 && image.length > 8000; }) && first.finish.usage.images === 3 && drawnIn(first) === 3 && /Выберите на карточке/.test(first.finish.text), "each is a picture of the first screen: " + first.finish.text.slice(0, 300));
+    // The button without an answer, an answer to other pictures: he is asked again, and nothing is drawn.
+    const twice = await press3(first, {round: 7, pick: 1});
+    ok(twice.briefs.at(-1).paused === "style" && !drawnIn(twice) && !twice.finish.usage?.images && !twice.acts.length, "asked again, not drawn again");
+    const taken = await press3(first, {round: 1, pick: 2});
+    ok(taken.briefs.find(b => b.art)?.art.name === "Мука и уголь" && taken.briefs.find(b => b.art).art.colors.background === "#efe7da" && !drawnIn(taken) && !taken.finish.usage?.images && !taken.finish.failed, "the chosen hand goes into the brief, no picture is made anew: " + JSON.stringify(taken.briefs.find(b => b.art)).slice(0, 200));
+    ok(rosa.uploads.length === 1 && text(1).includes(rosa.uploads[0].src) && !taken.briefs.some(b => b.paused), "its picture alone is on the site, and he is asked no more: " + rosa.uploads.length);
+  }
+  if (want("style-more")) {
+    install(rosa);
+    const other = [styleOf("Гравюра", "ксилография острым резцом", "следы стамески, волокна дерева"), styleOf("Акварель", "акварель по мокрому", "потёки, торшон"), styleOf("Вырезка", "аппликация из крашеной бумаги", "рваные края, тени слоёв")];
+    const first = await go(build({plan: THREE + " " + THREE, first: edit(1, HTML()) + " " + look, eyes: "", choice: ""}) + " " + pass("style", say("site_style", {styles: STYLES}) + " " + say("site_style", {styles: other})) + " " + pass("style", say("site_style", {styles: [styleOf("Как в книге", "тушь пером и сепия", "жёлтая бумага, клякса")]})), options({...styled, brief: wants()}));
+    const more = await press3(first, {round: 1, more: true}), asked = more.briefs.at(-1);
+    ok(asked.paused === "style" && asked.styles.round === 2 && asked.styles.items.map(i => i.name).join() === "Гравюра,Акварель,Вырезка" && drawnIn(more) === 3, "three others, those he has seen are refused: " + JSON.stringify(asked.styles));
+    const own = await press3(first, {round: 2, words: "как в старой книге, тушью"});
+    ok(own.briefs.find(b => b.art)?.art.name === "Как в книге" && !own.briefs.some(b => b.paused) && !drawnIn(own) && !own.finish.failed, "in his own words: one hand made of them, and he is asked no more");
+  }
+  if (want("style-stop")) {
+    // Stopped, or crashed, among the pictures: what is drawn is kept.
+    install(rosa);
+    const slow = say("site_plan", {...PLAN, styles: STYLES, hero: {...HERO, subject: "старая печь ночью FAKE:scene=4"}}), r = await again(build({plan: slow + " " + slow, first: edit(1, HTML()) + " " + look, eyes: on("style", say("style", {best: "Б", why: "Фактура угля видна крупно, свет один, запомнится именно он."}))}), r => drawnIn(r) === 1, options({...styled, brief: wants()}));
+    ok(r.briefs.at(-1).paused === "style" && drawnIn(r) === 3 && r.finish.usage.images === 3, "a crash in the middle: every picture is made once: " + drawnIn(r));
+    // «Остановить» among them, then «Собрать сайт»: those that are drawn are not drawn again.
+    const halted = order(build({plan: slow + " " + slow}), options({...styled, brief: wants(), site: "mak"}));
+    await deliver(halted, TERM); await waitFor(() => drawnIn(halted) === 1, PATIENCE, "the first picture"); halted.cancel = true; await waitFor(() => halted.finish, PATIENCE, "the stop");
+    const on2 = await go(WORDS + say("site_brief", {build: true}), options({...styled, chat: halted.chat, site: "mak", brief: wants({state: "build", build: "auto", look: {...LOOK, manner: MANNER_}})}));
+    ok(halted.finish.canceled && !halted.briefs.some(b => b.paused) && on2.briefs.at(-1).paused === "style" && drawnIn(halted) + drawnIn(on2) === 3, "stopped among them, then built again: " + drawnIn(halted) + " + " + drawnIn(on2));
+    const self = await press3(r, {round: 1, auto: true});
+    ok(["Старая афиша", "Мука и уголь", "Изразец"].includes(self.briefs.find(b => b.art)?.art.name) && self.events.some(e => /^Стиль картинок: «/.test(e)) && !self.briefs.some(b => b.paused) && /Выбран вслепую/.test(readFileSync(join(folder(self), "stil", "vybor.md"), "utf8")), "«Выбери сам»: other eyes choose blindly");
+  }
+  if (want("style-fail")) {
+    install(rosa);
+    const poor = say("site_plan", {...PLAN, styles: STYLES, hero: {...HERO, subject: "старая печь ночью FAKE:refused"}}), r = await go(build({plan: poor + " " + poor, first: edit(1, HTML()) + " " + look, eyes: ""}), options({...styled, brief: wants()}));
+    ok(!r.briefs.some(b => b.paused) && r.briefs.find(b => b.art)?.art.name === "Старая афиша" && !r.finish.failed && text(1) === HTML("", BREAD), "nothing could be drawn: the build is not held up: " + r.events.filter(e => /тил/.test(e)).join("|"));
+  }
+
   if (want("gap")) {
     // What decides at the first glance is asked for once; a question other eyes have found no answer to becomes a section, and it is no invention; the owner's one goes to him.
     install(rosa);

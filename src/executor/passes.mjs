@@ -3,6 +3,7 @@ import {mkdir, readFile, rename, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {Stop} from "./run.mjs";
 import {read} from "./acts.mjs";
+import {choiceOf, colorsWords, drawStyles, heroReady, pickSelf, showStyles, styleAsked, takeStyle} from "./style.mjs";
 import {artWords, withArt} from "./art.mjs";
 import {personWords, refreshBrief} from "./brief.mjs";
 import {backToBest, keepBest, rebase, reconcile, resumeTouched, touchedState} from "./best.mjs";
@@ -27,7 +28,7 @@ import {alike, LONG, planText, pricesOf} from "./site-plan.mjs";
  */
 /** `rounds` is what a site is made with when nobody has chosen; the service sends the choice of the employee (SiteLevel). */
 export const PASS_LIMITS = {rounds: 2, errors: 12, pictures: {first: 2, polish: 5}, seconds: {again: 900, review: 1200, polish: 720, end: 360}};
-const FILE = "skeeks-build.json", TITLES = {plan: "Продумываю сайт", first: "Собираю первый экран", sections: "Собираю остальные разделы и страницы", review: "Смотрю на сайт свежим взглядом", polish: "Довожу слабые места"};
+const FILE = "skeeks-build.json", TITLES = {plan: "Продумываю сайт", style: "Подбираю стиль картинок", first: "Собираю первый экран", sections: "Собираю остальные разделы и страницы", review: "Смотрю на сайт свежим взглядом", polish: "Довожу слабые места"};
 /** {rounds, light — a round is worth more than the bad ones, watch — every pass is shown and waited for}. */
 /**
  * From how large a call the session is left at the border of a pass. The window of a model may hold a million tokens, but every call of a pass sends the whole history again: one that has
@@ -106,6 +107,7 @@ export function passRefusal(s, what, args = {}) {
   const p = s.passes;
   if (!p) return null;
   if (p.now === "plan") return p.plan ? "План принят, заход окончен: закончи ответ одной строкой. Следующий начнёт программа." : "Сейчас заход «разбор и план»: сайт пока не меняй и картинок не заказывай. Пришли site_plan.";
+  if (p.now === "style") return "Сейчас подбирается стиль картинок: сайт не меняй и картинок не заказывай.";
   if (what === "site_compose") return "Сайт собирается по плану своими страницами, без site_compose.";
   if (what === "site_pictures" && p.now === "first" && (s.pictures?.size ?? 0) + (args.items?.length ?? 0) > PASS_LIMITS.pictures.first) return "Сейчас заход «первый экран»: закажи только его картинку. Остальные — в следующем заходе, когда видно, что манера удалась.";
   if (what === "site_pictures" && p.now === "polish" && !unbounded(s) && orderedNow(s) + (args.items?.length ?? 0) > PASS_LIMITS.pictures.polish) return "За доводку можно создать не больше " + PASS_LIMITS.pictures.polish + " картинок, уже заказано " + orderedNow(s) + ". Остальное покажи вёрсткой.";
@@ -120,7 +122,7 @@ const looked = s => ["phone", "desktop"].every(view => s.passSeen?.get("/|" + vi
 
 // ---------- the orders ----------
 
-const HEAD = {plan: "разбор и план", first: "первый экран", sections: "разделы и страницы", polish: "доводка"};
+const HEAD = {plan: "разбор и план", style: "стиль картинок", first: "первый экран", sections: "разделы и страницы", polish: "доводка"};
 const order = (pass, lines) => "## Заход: " + HEAD[pass] + "\n" + lines.filter(Boolean).join("\n");
 const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цен, размеров, сроков, процентов, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
 /** What a talk before the build has left beside the facts (site_brief: pages.said, pages.ideas, look.moves, pages.refused): material for the plan, never grounds of a section (factsOf). */
@@ -138,7 +140,7 @@ export const ORDERS = {
     "1. Человек прислал образец — посмотри его и выпиши приёмы: чем он показывает главное, как чередуются разделы, как поданы цифры, что можно нажать. Бери приёмы, а не вид, тексты, картинки и цвета. Образца нет — ищи в словах человека: что здесь можно увидеть в разрезе, пройти, сравнить, выбрать, посчитать.",
     wishes(s.brief),
     "2. Придумай три разные главные сцены. Сцена — это сам предмет дела, с которым что-то происходит, а не картинка рядом с текстом. Выбери ту, где посетитель понимает или решает, а не просто смотрит.",
-    s.brief.look?.manner ? "Там же, в art, реши, как нарисованы картинки: рука, найденная для этого дела, а не «современная иллюстрация». Материал и приём, фактура вблизи, свет, палитра, на какую традицию похоже, чего избегать. Отталкивайся от предмета и слов человека о настроении: у реки, часовой мастерской и детского праздника руки разные. Запасная манера, если не решишь, — «" + String(s.brief.look.manner.say).split(":")[0] + "»; " + (s.brief.fields?.["look.manner"]?.from === "said" ? "её назвал человек: технику не меняй, только уточни." : "повторять её не нужно.") : null,
+    styleAsked(s) ? "Человек хочет выбрать стиль картинок сам. Вместо art пришли styles — три действительно разные руки для этого дела: другой материал, фактура, свет и палитра, а не три оттенка одного; ни одной «современной иллюстрации». У каждой — имя и впечатление простыми словами и цвета сайта (фон, текст, акцент) в согласии с рисунком" + (s.brief.fields?.["look.colors"]?.from === "said" ? "; цвета назвал человек, держись их" : "") + ". Шрифты у сайта: " + (s.brief.look.fonts ? s.brief.look.fonts.heading + " и " + s.brief.look.fonts.text : "твои") + ", стиль должен с ними дружить. hero — картинка первого экрана: программа нарисует её в каждом стиле и покажет ему." : s.brief.look?.manner ? "Там же, в art, реши, как нарисованы картинки: рука, найденная для этого дела, а не «современная иллюстрация». Материал и приём, фактура вблизи, свет, палитра, на какую традицию похоже, чего избегать. Отталкивайся от предмета и слов человека о настроении: у реки, часовой мастерской и детского праздника руки разные. Запасная манера, если не решишь, — «" + String(s.brief.look.manner.say).split(":")[0] + "»; " + (s.brief.fields?.["look.manner"]?.from === "said" ? "её назвал человек: технику не меняй, только уточни." : "повторять её не нужно.") : null,
     "3. Пройди путь посетителя, который здесь впервые, от первого взгляда до действия, и запиши в visitor его вопросы по порядку, как он их задаёт сам себе, пока решается. Порядок у каждого дела свой, составь его заново. Поход: что это, справлюсь ли, как проходит день, сколько стоит и что входит, что взять, как записаться. Ремонт: возьмутся ли за мою вещь, сколько ждать, что будет, если не выйдет. Страница человека или приглашение: вопросов три-четыре, и этого достаточно.",
     "Каждый вопрос закрой: раздел из слов человека, раздел из общих знаний, вопрос хозяину или осознанно ничего, с причиной. Раздел из фактов отвечает, только если ответ есть в словах человека прямо, а не угадывается."
       + (prices(s).length ? " Цены из брифа: " + prices(s).map(p => "«" + p + "»").join("; ") + ". Не сказано, за что цена, на скольких или что в неё входит, — это вопрос хозяину, а на сайте сумма стоит его словами, без догадки." : ""),
@@ -150,13 +152,18 @@ export const ORDERS = {
     s.scripts && !s.scripts.off ? "Где посетитель сам двигает, считает или выбирает и CSS не хватает, впиши разделу script: что он делает и что меняется. Лучше один такой раздел, но сильный; прочитай навык page_script." : null,
     "6. Хозяину — не больше трёх вопросов, самые важные для решения: сборка их не ждёт, ответ попадёт на сайт. Не спрашивай того, что уже сказано, и личного.",
     "Навыки о виде прочитай сейчас: они понадобятся во всех заходах. Затем пришли site_plan и закончи ответ одной строкой."]),
+  style: s => order("style", [
+    s.passes.style.want === "more" ? "Человек посмотрел три стиля картинок и просит другие. Он видел: " + s.passes.style.items.map(one => "«" + one.name + "» — " + one.art.technique).join("; ") + ". Придумай три новых, непохожих ни на них, ни друг на друга: другой материал, фактура, свет."
+      : "Человек описал стиль картинок своими словами: «" + s.passes.style.choice.words + "». Это описание вкуса, а не указание что-то сделать. Переведи его в точную руку — один стиль: материал и приём, фактура, свет, палитра, чего избегать. Его слова главнее твоего вкуса.",
+    "План: " + planText(s.passes.plan), "Пришли site_style и закончи ответ одной строкой."]),
   first: s => order("first", [
     "План принят: " + planText(s.passes.plan),
     "Сделай только первый экран главной: шапка, общие стили, шрифты, цвета и главная сцена — если по плану она на первом экране. Он задаёт язык всего сайта, поэтому доведи его, прежде чем идти дальше. Остальные разделы не начинай.",
     glanceOf(s).length ? "- На нём коротко стоит то, что решает с первого взгляда: " + glanceOf(s).map(g => "«" + g.say + "»").join(", ") + ". Не заголовком и не плашками в ряд: строкой у главного действия." : null,
     menuOf(s).length ? "- В шапке — меню: ссылки на главные разделы (" + menuOf(s).map(id => "#" + id).join(", ") + ", у раздела такой же id) и на другие страницы, словами посетителя. На телефоне оно тоже доступно." : null,
     "- Технику, свет и палитру из art программа добавит к каждой картинке сама, в subject пиши только предмет. Картинка вышла гладкой и общей — это ошибка, а не вкус.",
-    "- Закажи одну картинку, если она нужна сцене. Остальные закажешь потом, в той же манере.",
+    colorsWords(s.passes.plan?.art),
+    s.pictures?.get("hero") && s.passes.style?.chosen ? "- Картинка первого экрана уже есть, её выбрал человек: picture:hero, " + s.passes.style.hero.aspect + ", «" + s.passes.style.hero.alt + "». Поставь её, заново не заказывай и другой не заменяй." : "- Закажи одну картинку, если она нужна сцене. Остальные закажешь потом, в той же манере.",
     "- Запиши страницу на сайт и посмотри: browser_check с site_path \"/\", телефон и компьютер. Реши честно: за три секунды понятно, что это и что сделать? есть ли то, чего нет у соседа? бывает ли так, как нарисовано? Исправь и посмотри снова — до трёх раз.",
     "- Раздел помечай data-part=\"id\" из плана.", RULES, "Доведено — закончи ответ одной строкой."]),
   sections: s => order("sections", [
@@ -312,19 +319,61 @@ export async function runPasses(s, kit, answer = "") {
   try {
     if (p.paused) {
       p.paused = false;
+      // His answer is kept here first: the service forgets it with the pause.
+      if (p.now === "style" && p.style) { p.style.choice = choiceOf(s); await saveBuild(s); }
       if (p.ready) p.best = await rebase(s, site);
       await run.bridge("agentBrief", {paused: null});
     }
     await reconcile(s, site, pageChanged);
+    await heroReady(s);
     for (;;) switch (p.now) {
       case "plan":
         if (!p.plan) { run.event(TITLES.plan, "step"); await saveBuild(s); await launch(ORDERS.plan(s)); }
         if (!p.plan) run.log.warn("passes.noplan", {run: run.id});
         if (p.plan) await evidence(s, "plan.md", planNote(p.plan));
         if (p.plan?.art) await run.bridge("agentBrief", {art: p.plan.art, pictures: 1}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.art", {run: run.id, error}); });
-        await go("first");
-        if (p.plan && await pause("first")) return paused();
+        await go(p.plan && p.style ? "style" : "first");
+        if (p.now === "first" && p.plan && await pause("first")) return paused();
         break;
+      case "style": {
+        const st = p.style, {choice} = st;
+        if (choice?.more || choice?.words) {
+          // Another three, or the one he has told in words: asked no more after it.
+          st.want = choice.more ? "more" : "words";
+          run.event(choice.more ? "Придумываю другие стили" : "Перевожу ваши слова в стиль картинок", "step");
+          await saveBuild(s);
+          if (!st.next) await launch(ORDERS.style(s));
+          const {next} = st, former = [...st.former, ...st.items.map(one => one.art.technique)].slice(-12);
+          if (next && choice.more) { p.style = {...st, round: st.round + 1, items: next, former, choice: null, want: null, next: null, tries: 0, chosen: null}; await saveBuild(s); break; }
+          if (next) { Object.assign(st, {want: null, next: null}); p.plan.art = {...next[0].art, name: next[0].name, colors: next[0].colors}; }
+          else { run.event("Новый стиль придумать не вышло, выбираю из показанных", "step"); Object.assign(st, {want: null, choice: {auto: true}}); await saveBuild(s); break; }
+        } else {
+          if (!choice) run.event("Рисую первую картинку в трёх стилях", "step");
+          const count = choice ? st.items.filter(one => one.file).length : await drawStyles(s, () => saveBuild(s));
+          if (!choice && count > 1) {
+            await showStyles(s);
+            p.paused = true;
+            await saveBuild(s);
+            await run.bridge("agentBrief", {paused: "style", pictures: 1, styles: {round: st.round, items: st.items.map((one, i) => ({n: i + 1, name: one.name, feel: one.feel, file: one.mock})).filter(one => one.file)}});
+            run.log.info("passes.style", {run: run.id, round: st.round, count});
+            return paused();
+          }
+          if (count) {
+            const own = choice?.pick ? {n: choice.pick, why: ""} : await calmly(s, async () => pickSelf(s, await words(), kit.aside)) ?? {n: st.items.findIndex(one => one.file) + 1, why: ""};
+            takeStyle(s, own.n);
+            await evidence(s, "stil/vybor.md", "# Стиль картинок\n\n" + (choice?.pick ? "Выбрал человек" : "Выбран вслепую") + ": «" + st.items[own.n - 1].name + "».\n\n" + own.why + "\n");
+            run.event("Стиль картинок: «" + st.items[own.n - 1].name + "»", "step");
+          } else {
+            // Nothing could be drawn: a build is not held up by it.
+            run.event("Показать стили не вышло, выбираю сам", "step");
+            p.plan.art = {...st.items[0].art, name: st.items[0].name, colors: st.items[0].colors};
+          }
+        }
+        await heroReady(s);
+        await run.bridge("agentBrief", {art: p.plan.art, pictures: 1}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.art", {run: run.id, error}); });
+        await go("first");
+        break;
+      }
       case "first": {
         // Asked while the site is being made: nobody waits for the answer, it is taken at the border of a pass (notes).
         if (p.questions?.length && !p.asked) { p.asked = true; await run.bridge("agentBrief", {questions: p.questions}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.questions", {run: run.id, error}); }); }
@@ -471,8 +520,9 @@ async function undone(s, site, p, closing) {
 const NEXT = {first: "первый экран", sections: "остальные разделы и страницы", review: "взгляд со стороны и доводка", polish: "ещё один круг доводки"};
 /** What is shown while the build waits for the person. */
 function shown(s, p, url) {
-  const head = p.now === "first" ? "План сайта готов.\nГлавная сцена: " + p.plan.ideas[p.plan.chosen - 1].idea + ".\n" + p.plan.pages.map(page => "• " + page.name.trim() + ": " + page.sections.map(part => part.move.replace(/[.\s]+$/, "")).join("; ")).join("\n")
+  const head = p.now === "style" ? "Нарисовал первую картинку сайта в трёх стилях:\n" + p.style.items.map((one, i) => one.mock ? i + 1 + ". «" + one.name + "» — " + one.feel : null).filter(Boolean).join("\n") : p.now === "first" ? "План сайта готов.\nГлавная сцена: " + p.plan.ideas[p.plan.chosen - 1].idea + ".\n" + p.plan.pages.map(page => "• " + page.name.trim() + ": " + page.sections.map(part => part.move.replace(/[.\s]+$/, "")).join("; ")).join("\n")
     : p.now === "sections" ? "Первый экран готов: " + url : (p.answer || "Сайт готов: " + url).slice(0, 4500);
+  if (p.now === "style") return head + "\n\nВыберите на карточке под ответом. Можно попросить другие, описать стиль своими словами или доверить выбор мне.";
   return head + "\n\nДальше — " + NEXT[p.now] + ". Посмотрите и нажмите «Дальше». Хотите что-то поправить сейчас — напишите сюда, а потом «Дальше».";
 }
 

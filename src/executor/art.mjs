@@ -24,6 +24,7 @@ export function artTroubles(art, b) {
   const empty = Object.entries(ART).filter(([key, [least]]) => typeof art[key] !== "string" || art[key].trim().length < least).map(([key, [, title]]) => key + " (" + title + ")");
   return [...(empty.length ? ["art: скажи точнее — " + empty.join(", ")] : []), ...(art.drawn === false && b.look.manner.photo !== true ? ["art: съёмка этому сайту не подходит, её примут за настоящие фото — drawn: true"] : [])];
 }
+/** Of the ones shown to him (style.mjs) — with the name and the colours of the site. */
 export const cleanArt = art => art ? {drawn: art.drawn !== false, ...Object.fromEntries(Object.entries(ART).map(([key]) => [key, String(art[key]).replace(/\s+/g, " ").trim()]))} : null;
 
 /** The brief with the manner its pictures are made in: of the art of the plan, of the art kept by the service, or the ready one. */
@@ -32,7 +33,7 @@ export function withArt(b, plan) {
   if (!base || !art) return b;
   const photo = named(b) ? base.photo === true : art.drawn === false && base.photo === true, line = (title, value) => value ? title + ": " + value.replace(/[.\s]+$/, "") + "." : null;
   const own = [named(b) ? null : line("Technique", art.technique), line("Texture", art.texture), line("Light", art.light), line("Palette of the series", art.palette), named(b) ? null : line("In the tradition of", art.like), line("Avoid", art.avoid)].filter(Boolean).join(" ");
-  return {...b, look: {...b.look, manner: {...base, photo, figures: !photo, say: named(b) ? base.say : art.technique, prompt: (named(b) ? base.prompt + " " : "") + own + " One hand and one technique in every picture of the series. " + (photo ? TAIL.photo : TAIL.drawn)}}};
+  return {...b, look: {...b.look, ...(art.colors ? {palette: {...b.look.palette, say: "background " + art.colors.background + ", text " + art.colors.text + ", accent " + art.colors.accent}} : {}), manner: {...base, photo, figures: !photo, say: named(b) ? base.say : art.technique, prompt: (named(b) ? base.prompt + " " : "") + own + " One hand and one technique in every picture of the series. " + (photo ? TAIL.photo : TAIL.drawn)}}};
 }
 /** For whoever looks at the site: what the pictures were meant to be. */
 export const artWords = art => art ? [art.technique, art.texture, art.light].map(t => t.replace(/[.\s]+$/, "")).join("; ") + ". Избегали: " + art.avoid.replace(/[.\s]+$/, "") + "." : "";
