@@ -170,7 +170,7 @@ export function report(merged, {pages, missed, left}) {
 
 // ---------- the brief ----------
 
-const plainText = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+export const plainText = text => String(text ?? "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
 const SHAPE = {none: "без фото", right: "фото справа от заголовка", left: "фото слева от заголовка", cover: "фото под всем экраном", below: "фото под заголовком", above: "фото над заголовком", row: "ряд из трёх фото", over: "заголовок наезжает на фото"};
 /** Hours of the text as pairs «from — to»: «7:00–21:00», «с 7 до 21», «09:00 - 18:00». */
 const spans = text => [...String(text).matchAll(/(?<![\d.:])(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|до)\s*(\d{1,2})(?:[:.](\d{2}))?(?![\d.:])/g)].filter(m => (m[2] || m[4] || /до/.test(m[0]) && /(^|\s)с\s*$/i.test(text.slice(Math.max(0, m.index - 3), m.index))) && Number(m[1]) <= 24 && Number(m[3]) <= 24)

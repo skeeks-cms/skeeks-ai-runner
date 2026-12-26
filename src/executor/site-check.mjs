@@ -156,7 +156,7 @@ async function look(s, jobs, {site, signal, until, local = null}) {
         }
         facts.gone = job.gone ?? [];
         findings.push(...judge(facts, {page: job.path, view: job.view, site: {...site, own}, file: !!local}));
-        if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); if (job.view === "desktop") { site.scenes?.push(...facts.brief.scenes); site.pressed?.push(...facts.brief.pressed ?? []); site.common?.push(...facts.common.map(c => ({...c, page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path}))); site.told?.push({page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path, lines: [...facts.lines, ...facts.aside]}); } }
+        if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); if (job.view === "desktop") { site.scenes?.push(...facts.brief.scenes); site.pressed?.push(...facts.brief.pressed ?? []); site.common?.push(...facts.common.map(c => ({...c, page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path}))); site.told?.push({page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path, lines: [...facts.lines, ...facts.aside], shown: facts.lines}); } }
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         const heavy = guard?.over();

@@ -5,9 +5,11 @@ import {Stop} from "./run.mjs";
 import {read} from "./acts.mjs";
 import {personWords, refreshBrief} from "./brief.mjs";
 import {backToBest, keepBest, rebase, reconcile, resumeTouched, touchedState} from "./best.mjs";
-import {calmly, chooseAll, findingsText, lookAt, lookAtAll, shotsOf, sift} from "./review.mjs";
+import {calmly, chooseAll, findingsText, gapsWork, lookAt, lookAtAll, shotsOf, sift} from "./review.mjs";
+import {plainText} from "./site-rules.mjs";
+import {shareOf, stemsOf} from "./scene-rules.mjs";
 import {checkState, errorsNow, pageChanged, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
-import {alike, planText, pricesOf} from "./site-plan.mjs";
+import {alike, LONG, planText, pricesOf} from "./site-plan.mjs";
 
 /**
  * The first site of a project is made in passes (README, «Сборка в заходах»; the owner, 26.12.2026): plan → first screen → sections → another pair of eyes →
@@ -122,7 +124,12 @@ const order = (pass, lines) => "## Заход: " + HEAD[pass] + "\n" + lines.fil
 const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цен, размеров, сроков, процентов, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
 /** What a talk before the build has left beside the facts (site_brief: pages.said, pages.ideas, look.moves, pages.refused): material for the plan, never grounds of a section (factsOf). */
 const WISHES = {"pages.said": "его слова, которым не нашлось строки: учти их в сценах и текстах, а факт о деле оттуда сначала запиши в content.facts (site_brief, from: \"said\") и ставь раздел на него", "pages.ideas": "согласованные идеи — покажи их, если под ними есть факт человека", "look.moves": "что ему понравилось в образцах — возьми приём, а не вид и тексты", "pages.refused": "чего он не хочет — не делай"};
-const prices = s => pricesOf(s.brief);
+const prices = s => pricesOf(s.brief), glanceOf = s => s.passes.plan?.glance ?? [], home = s => s.passes.plan?.pages[0]?.sections ?? [];
+/** The sections a menu leads to: a short page needs none. */
+const menuOf = s => home(s).length >= LONG ? home(s).slice(1).map(part => part.id) : [];
+const acts = s => (s.passes.plan?.pages ?? []).flatMap(page => page.sections.filter(part => part.act));
+/** People at work with the thing may be drawn: the same rule as of the pictures (site-pictures.mjs, forbidden). */
+const figures = s => s.brief?.look?.manner?.figures === true && !["resume", "portfolio"].includes(s.brief.kind);
 const wishes = b => { const given = Object.keys(WISHES).filter(k => b?.fields?.[k]?.value?.length); return given.length ? "В брифе есть ещё материал, в facts раздела он не идёт: " + given.map(k => k + " — " + WISHES[k]).join("; ") + "." : null; };
 export const ORDERS = {
   plan: s => order("plan", [
@@ -130,10 +137,13 @@ export const ORDERS = {
     "1. Человек прислал образец — посмотри его и выпиши приёмы: чем он показывает главное, как чередуются разделы, как поданы цифры, что можно нажать. Бери приёмы, а не вид, тексты, картинки и цвета. Образца нет — ищи в словах человека: что здесь можно увидеть в разрезе, пройти, сравнить, выбрать, посчитать.",
     wishes(s.brief),
     "2. Придумай три разные главные сцены. Сцена — это сам предмет дела, с которым что-то происходит, а не картинка рядом с текстом. Выбери ту, где посетитель понимает или решает, а не просто смотрит.",
-    "3. Пройди путь посетителя, который здесь впервые: что это, подойдёт ли ему, сколько это стоит на самом деле, что нужно от него, как всё пройдёт, что будет, если не получится. Запиши в visitor вопросы, без ответа на которые он не решится, и чем закрыт каждый: раздел, вопрос хозяину или осознанно ничего. Раздел из фактов отвечает, только если ответ есть в словах человека прямо, а не угадывается."
+    "3. Пройди путь посетителя, который здесь впервые, от первого взгляда до действия, и запиши в visitor его вопросы по порядку, как он их задаёт сам себе, пока решается. Порядок у каждого дела свой, составь его заново. Поход: что это, справлюсь ли, как проходит день, сколько стоит и что входит, что взять, как записаться. Ремонт: возьмутся ли за мою вещь, сколько ждать, что будет, если не выйдет. Страница человека или приглашение: вопросов три-четыре, и этого достаточно.",
+    "Каждый вопрос закрой: раздел из слов человека, раздел из общих знаний, вопрос хозяину или осознанно ничего, с причиной. Раздел из фактов отвечает, только если ответ есть в словах человека прямо, а не угадывается."
       + (prices(s).length ? " Цены из брифа: " + prices(s).map(p => "«" + p + "»").join("; ") + ". Не сказано, за что цена, на скольких или что в неё входит, — это вопрос хозяину, а на сайте сумма стоит его словами, без догадки." : ""),
-    "4. Разложи факты по разделам, у каждого свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
-    "Факт человека — основа. Вопрос из visitor, на который ответит любой, кто знает предмет, закрой разделом из общих знаний: сравнение, как выбрать, порядок, непонятное слово. У такого раздела вместо facts — common, этот вопрос; facts можно добавить к нему. Очевидное не пересказывай, разделов ради числа не добавляй.",
+    "4. glance — что решает с первого взгляда: стоит на первом экране коротко, рядом с действием. Главный факт не прикован к одному месту: здесь — «от 120 ₽», в своём разделе — подробно, за что и что входит. Одними словами дважды не пиши.",
+    "Дальше разделы в порядке вопросов, каждый отвечает хотя бы на один; раздел, который не отвечает ни на что, не нужен. В одном разделе — всё, что человек рассказал об этом, а не одна строка. Там, где посетитель решился (выбрал, увидел цену, понял, что справится), впиши act." + (figures(s) ? " Если дело — занятие, покажи людей за ним и как всё проходит: со спины или издали, без лиц; не только пустые предметы." : ""),
+    "У каждого раздела свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
+    "Факт человека — основа. Вопрос из visitor, на который ответит любой, кто знает предмет, закрой разделом из общих знаний: сравнение, как выбрать, порядок, непонятное слово. У такого раздела вместо facts — common, этот вопрос; facts можно добавить к нему. Очевидное не пересказывай: повтор и раздел ради числа — ошибка, короткий сайт бывает лучшим.",
     "5. Страница — отдельный вопрос посетителя, на который есть не меньше трёх опор: факты человека, хотя бы один, и разделы из общих знаний. Или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
     s.scripts && !s.scripts.off ? "Где посетитель сам двигает, считает или выбирает и CSS не хватает, впиши разделу script: что он делает и что меняется. Лучше один такой раздел, но сильный; прочитай навык page_script." : null,
     "6. Хозяину — не больше трёх вопросов, самые важные для решения: сборка их не ждёт, ответ попадёт на сайт. Не спрашивай того, что уже сказано, и личного.",
@@ -141,12 +151,16 @@ export const ORDERS = {
   first: s => order("first", [
     "План принят: " + planText(s.passes.plan),
     "Сделай только первый экран главной: шапка, общие стили, шрифты, цвета и главная сцена — если по плану она на первом экране. Он задаёт язык всего сайта, поэтому доведи его, прежде чем идти дальше. Остальные разделы не начинай.",
+    glanceOf(s).length ? "- На нём коротко стоит то, что решает с первого взгляда: " + glanceOf(s).map(g => "«" + g.say + "»").join(", ") + ". Не заголовком и не плашками в ряд: строкой у главного действия." : null,
+    menuOf(s).length ? "- В шапке — меню: ссылки на главные разделы (" + menuOf(s).map(id => "#" + id).join(", ") + ", у раздела такой же id) и на другие страницы, словами посетителя. На телефоне оно тоже доступно." : null,
     "- Закажи одну картинку, если она нужна сцене. Остальные закажешь потом, в той же манере.",
     "- Запиши страницу на сайт и посмотри: browser_check с site_path \"/\", телефон и компьютер. Реши честно: за три секунды понятно, что это и что сделать? есть ли то, чего нет у соседа? бывает ли так, как нарисовано? Исправь и посмотри снова — до трёх раз.",
     "- Раздел помечай data-part=\"id\" из плана.", RULES, "Доведено — закончи ответ одной строкой."]),
   sections: s => order("sections", [
     "План: " + planText(s.passes.plan),
-    "Первый экран принят, его не переделывай. Собери остальное по плану: разделы главной, другие страницы, подвал.",
+    "Первый экран принят, его не переделывай. Собери остальное по плану: разделы главной, другие страницы, подвал. План говорит, на что отвечает раздел (visitor) и чем; сам раздел раскрой полностью: все подробности этих фактов из брифа, словами человека, чтобы вопрос был закрыт. Видишь, что ответа всё равно не хватает, а он есть в брифе, — добавь его.",
+    "- Не раздувай: одно и то же одними словами дважды и текст, который ни на что не отвечает, — ошибка.",
+    acts(s).length ? "- Действие стоит прямо в разделе, где посетитель решился: " + acts(s).map(part => part.id + " — «" + part.act + "»").join(", ") + ". Он что-то выбрал — подскажи рядом готовую фразу для звонка или сообщения из его выбора." : null,
     "- Закажи все остальные картинки одним вызовом, в той же манере, и верстай, не дожидаясь.",
     "- Раздел из общих знаний помечай ещё и data-common=\"вопрос из плана\".",
     "- Каждый раздел плана помечен data-part=\"id\". Приём из плана должен быть виден: не заменяй его карточками и таблицей.",
@@ -157,7 +171,7 @@ export const ORDERS = {
   polish: s => order("polish", [
     "Сайт посмотрел тот, кто видит его впервые, и назвал слабые места:", findingsText(s.passes.work),
     s.passes.unused ? "Ещё он заметил приём, которого на сайте нет: " + s.passes.unused : null,
-    "Доведи сайт. Исправляй находку целиком: если нужно, перестрой раздел заново, а не меняй отступы. Одну находку сделай сильным приёмом — таким, где посетитель что-то понимает или выбирает. Удачное не трогай. Картинку, на которой невозможное, закажи заново под новым именем в той же манере.",
+    "Доведи сайт. Исправляй находку целиком: если нужно, перестрой раздел заново, а не меняй отступы. Одну находку, не ответ, сделай сильным приёмом — таким, где посетитель что-то понимает или выбирает. Удачное не трогай. «Нет ответа» — это не правка, а новое: добавь строку или раздел там, где вопрос возникает, со своим приёмом и, если нужно, картинкой; место для него найди, другое ради него не выбрасывай. Картинку, на которой невозможное, закажи заново под новым именем в той же манере.",
     "Та же беда на других страницах и картинках — это та же находка: пройди весь сайт.",
     "Короткое имя из слов человека можно написать на самом предмете: lettering в site_pictures, буква в букву. Посмотри его крупно (browser_check с selector); хоть одна буква не та — закажи картинку без имени, а имя поставь вёрсткой.",
     "Находку, для которой не хватает слов человека, не выполняй. После правок посмотри сайт целиком на телефоне и компьютере, исправь то, что стало хуже, и проверь site_check. Прежний сайт и новый сравнят вслепую: хуже станет — вернётся прежний.", RULES,
@@ -200,10 +214,42 @@ async function unmade(s) {
     const still = s.scripts && !s.scripts.off ? page.sections.filter(part => part.script && !lost.includes(part) && !live(texts.filter(text => has(text, part.id)))) : [];
     if (still.length) lines.push("«" + page.name + "»: " + still.map(part => part.id + " (" + part.script.slice(0, 100) + ")").join(", ") + " — по плану посетитель делает это сам, а скрипта на странице нет (навык page_script). Не вышло — покажи приём на CSS");
     count += lost.length;
+    const idle = page.sections.filter(part => part.act && !lost.includes(part) && !texts.some(text => /<(a|button)\b/i.test(sectionOf(text, part.id))));
+    if (idle.length) lines.push("«" + page.name + "»: в разделе нет действия — " + idle.map(part => part.id + " («" + part.act.slice(0, 60) + "»)").join(", ") + ". Посетитель решается здесь: поставь кнопку рядом");
     if (lost.length) lines.push("«" + page.name + "»: на опубликованных страницах нет " + lost.map(part => part.id + " (" + part.move.slice(0, 80) + ")").join(", "));
   }
   return {lines, count};
 }
+
+/** The section with this mark and all until the next one. */
+const sectionOf = (text, id) => { const at = new RegExp("data-part\\s*=\\s*[\"']?" + id + "(?![a-z0-9-])").exec(text)?.index; return at === undefined ? "" : text.slice(at).split(/data-part\s*=/)[1] ?? ""; };
+
+/** What had to be seen at the first glance and is not on the main page: before the sections there is nothing else on it. */
+async function unseen(s) {
+  const wanted = glanceOf(s);
+  if (!wanted.length) return [];
+  const list = (await read(s, s.run.targets.site, "cms_tree_list", {limit: 100})).items ?? [], root = list.find(page => !page.pid && !page.parent_id)?.id;
+  const text = root ? plainText(String((await read(s, s.run.targets.site, "cms_tree_get", {id: root})).description_full ?? "").replace(/<(style|script)\b[\s\S]*?<\/\1\s*>|<[^>]*>/gi, " ")) : "";
+  const lost = text ? wanted.filter(g => shareOf(g.say, text) < 0.6) : [];
+  return lost.length ? ["на первом экране нет того, что решает с первого взгляда: " + lost.map(g => "«" + g.say + "»").join(", ") + ". Поставь коротко, строкой у главного действия"] : [];
+}
+
+/** The same said twice on one page by the same words: a fact may come back, a sentence may not. Contacts are the same everywhere. */
+export function repeated(told, contacts = "") {
+  const out = [];
+  for (const {page, shown = []} of told) {
+    const seen = [];
+    for (const line of shown) {
+      if (stemsOf(line).length < 4 || (contacts && shareOf(line, contacts) >= 0.6)) continue;
+      if (seen.some(one => alike(one, line))) out.push({page, line}); else seen.push(line);
+    }
+  }
+  return out.slice(0, 5);
+}
+const doubled = s => {
+  const f = s.brief?.fields ?? {}, contacts = Object.keys(f).filter(k => k.startsWith("contact.")).map(k => f[k]?.value).filter(v => typeof v === "string").join(" "), list = repeated(s.siteLast?.site?.told ?? [], contacts);
+  return list.length ? ["сказано дважды одними словами: " + list.map(r => "«" + r.line.slice(0, 100) + "»").join(", ") + ". Оставь там, где это решает, в другом месте скажи коротко или иначе"] : [];
+};
 
 const invented = s => { const news = unsaid(s); return news.length ? [UNSAID + " " + news.map(c => c.page + ": «" + c.text + "»").join("; ")] : []; };
 
@@ -280,7 +326,7 @@ export async function runPasses(s, kit, answer = "") {
         if (p.questions?.length && !p.asked) { p.asked = true; await run.bridge("agentBrief", {questions: p.questions}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.questions", {run: run.id, error}); }); }
         await pass(async again => {
           if (!s.siteChanged?.has("/")) return ["главная страница не записана на сайт"];
-          const now = await checked(s, ["/"], LATER), wrong = [...(now?.errors ?? []).map(said), ...(looked(s) ? [] : ["после последней правки ты не посмотрел первый экран на телефоне и компьютере (browser_check, site_path \"/\")"])];
+          const now = await checked(s, ["/"], LATER), wrong = [...(now?.errors ?? []).map(said), ...await unseen(s), ...(looked(s) ? [] : ["после последней правки ты не посмотрел первый экран на телефоне и компьютере (browser_check, site_path \"/\")"])];
           if (again || wrong.length || left(s) < PASS_LIMITS.seconds.review) return wrong;
           // A short look before everything else is built on it.
           run.event("Смотрю на первый экран свежим взглядом", "tool");
@@ -301,7 +347,7 @@ export async function runPasses(s, kit, answer = "") {
           const lost = await unmade(s);
           p.lost = lost.count;
           // Doubtful sentences alone are not worth a launch: the polish gets them (invented()).
-          const found = [...lost.lines, ...(now?.errors ?? []).map(said)];
+          const found = [...lost.lines, ...doubled(s), ...(now?.errors ?? []).map(said)];
           return again || !found.length ? found : [...found, ...invented(s)];
         });
         p.answer = told || p.answer;
@@ -324,11 +370,14 @@ export async function runPasses(s, kit, answer = "") {
         const {light} = levelOf(s);
         const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question), asked: p.questions ?? []}, kit.aside) : null; });
         // The first look is worked off whole; a later one is only for what the level takes, and never for trifles.
-        const {work, ask} = sift((seen?.items ?? []).filter(f => p.round === 1 || f.weight === "heavy" || (light && f.weight === "light")).slice(0, 12), s.brief);
-        p.reviews.push({round: p.round, items: seen?.items ?? [], unused: seen?.unused ?? ""});
+        // What he has not learned is worth a place of its own; every round could find one more, so only the first two may.
+        const gaps = p.round <= 2 ? gapsWork(seen?.decide ?? [], question => answerPlace(p, question)) : {work: [], ask: []};
+        const {work: faults, ask: asked} = sift((seen?.items ?? []).filter(f => p.round === 1 || f.weight === "heavy" || (light && f.weight === "light")).slice(0, 12), s.brief);
+        const work = [...gaps.work, ...faults], ask = [...gaps.ask, ...asked];
+        p.reviews.push({round: p.round, items: seen?.items ?? [], decide: seen?.decide ?? [], unused: seen?.unused ?? ""});
         Object.assign(p, {work, unused: seen?.unused ?? "", ask: [...new Set([...p.ask ?? [], ...ask])].slice(0, 3)});
         if (run.enough) { p.enough = true; await go("end"); break; }
-        await evidence(s, "krug-" + p.round + "/nahodki.md", "# Взгляд со стороны\n\n" + (seen ? findingsText(seen.items) + (seen.unused ? "\n\nНе использовано: " + seen.unused : "") : "Не сдан."));
+        await evidence(s, "krug-" + p.round + "/nahodki.md", "# Взгляд со стороны\n\n" + (seen ? (seen.decide?.length ? "Чего не хватило, чтобы решиться: " + seen.decide.map(g => g.question + " (" + ({words: "есть в словах хозяина", everyone: "общие знания", owner: "знает хозяин"})[g.known] + ")").join("; ") + "\n\n" : "") + findingsText(seen.items) + (seen.unused ? "\n\nНе использовано: " + seen.unused : "") : "Не сдан."));
         await go(work.length ? "polish" : "end");
         break;
       }
@@ -340,7 +389,7 @@ export async function runPasses(s, kit, answer = "") {
         let more = 0;
         p.pictured = s.pictures?.size ?? 0;
         const rev = s.siteRev ?? 0;
-        const {said: told, wrong} = await pass(async again => { const now = await checked(s, null); more = (now?.errors.length ?? 0) + (now?.broken.length ?? 0) * 100; return again || (now?.errors ?? []).length > least || now?.broken.length ? (now?.errors ?? []).map(said) : []; }, invented(s).map(line => "\n\n" + line).join(""));
+        const {said: told, wrong} = await pass(async again => { const now = await checked(s, null); more = (now?.errors.length ?? 0) + (now?.broken.length ?? 0) * 100; return again || (now?.errors ?? []).length > least || now?.broken.length ? (now?.errors ?? []).map(said) : []; }, [...invented(s), ...doubled(s)].map(line => "\n\n" + line).join(""));
         // «Хватит» in the middle of a round: it is not finished, the last good state stays.
         if (run.enough) { await undone(s, site, p, false); p.enough = true; await go("end"); break; }
         // Nothing was changed: there is nothing to choose from.
@@ -393,6 +442,15 @@ export async function runPasses(s, kit, answer = "") {
   }
 }
 
+/** A section of common knowledge other eyes have asked for: into the plan, or its words would pass for an invention (common.mjs). Returns its id. */
+function answerPlace(p, question) {
+  const taken = new Set((p.plan?.pages ?? []).flatMap(page => page.sections.map(part => part.id)));
+  let n = 1;
+  while (taken.has("otvet-" + n)) n++;
+  p.plan?.pages[0].sections.push({id: "otvet-" + n, common: question, move: "ответ на вопрос посетителя"});
+  return "otvet-" + n;
+}
+
 /** Names painted on things in the pictures of the site: other eyes read them letter by letter. */
 const lettersOf = s => [...new Set([...s.pictures?.values() ?? []].filter(x => x.url).flatMap(x => x.lettering ?? []))];
 
@@ -425,8 +483,8 @@ export function endLine(p) {
 // ---------- the evidence of the choice ----------
 
 /** What the plan has decided, for the studio: the sections and how every question of a visitor is closed. */
-const planNote = plan => "# План\n\nГлавная сцена: " + plan.ideas[plan.chosen - 1].idea + "\n\n" + plan.pages.map(page => "## " + page.name + "\n" + page.sections.map(part => "- " + part.id + ": " + part.move + (part.common ? " (общие знания: " + part.common + ")" : "")).join("\n")).join("\n\n") +
-  "\n\n## Вопросы посетителя\n" + (plan.visitor ?? []).map(v => "- " + v.question + " — " + (v.by === "section" ? "раздел " + v.section : v.by === "ask" ? "спросить хозяина: " + v.ask : "без ответа: " + v.why)).join("\n") + "\n";
+const planNote = plan => "# План\n\nГлавная сцена: " + plan.ideas[plan.chosen - 1].idea + "\n\n" + plan.pages.map(page => "## " + page.name + "\n" + page.sections.map(part => "- " + part.id + ": " + part.move + (part.act ? " [действие: " + part.act + "]" : "") + (part.common ? " (общие знания: " + part.common + ")" : "")).join("\n")).join("\n\n") +
+  "\n\n## С первого взгляда\n" + (plan.glance ?? []).map(g => "- " + g.say).join("\n") + "\n\n## Вопросы посетителя\n" + (plan.visitor ?? []).map(v => "- " + v.question + " — " + (v.by === "section" ? "раздел " + v.sections.join(", ") : v.by === "ask" ? "спросить хозяина: " + v.ask : "без ответа: " + v.why)).join("\n") + "\n";
 
 /** Files of the draft for the studio: what was found, both states and why one of them was taken. A client's folder gets none of it. */
 async function evidence(s, name, content) {

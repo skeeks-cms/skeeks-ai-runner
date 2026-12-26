@@ -13,6 +13,8 @@ export const PAGE_FACTS = 3;
 const PATIENCE = 3;
 /** Questions of a visitor a plan must have thought of. Sections have no such number: a question may be closed by a section there is already, by the owner or by nothing. */
 const VISITOR = 3;
+/** From so many sections a page needs the action beside the decision and a menu. */
+export const LONG = 4;
 /** Questions to the person at once. */
 const ASKS = 3;
 const ID = /^[a-z][a-z0-9-]{1,29}$/;
@@ -24,11 +26,13 @@ export const planSchema = object({
   chosen: {type: "integer", minimum: 1, maximum: 3}, why: text(400),
   pages: {type: "array", minItems: 1, maxItems: 12, items: object({name: text(100), question: {...text(200), description: "Вопрос посетителя, на который отвечает страница"},
     sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", maxItems: 20, items: text(60)}, common: {...text(200), description: "Раздел из общих знаний о предмете, а не со слов человека: вопрос посетителя, на который он отвечает"},
-      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, script: {...text(300), description: "Только если посетитель сам двигает, считает или выбирает и на CSS этого не сделать: что он делает и что меняется (навык page_script)"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "move"])}}, ["name", "question", "sections"])},
-  visitor: {type: "array", minItems: VISITOR, maxItems: 12, description: "Что посетитель спросит, прежде чем решиться, и чем каждый вопрос закрыт", items: object({question: {...text(200), description: "Вопрос его словами"},
+      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, script: {...text(300), description: "Только если посетитель сам двигает, считает или выбирает и на CSS этого не сделать: что он делает и что меняется (навык page_script)"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней; дело о занятии — люди за ним, со спины или издали"},
+      act: {...text(120), description: "Только там, где посетитель уже решился: какое действие стоит прямо в разделе («Позвонить и записаться»)"}}, ["id", "move"])}}, ["name", "question", "sections"])},
+  glance: {type: "array", minItems: 1, maxItems: 5, description: "Что решает с первого взгляда и видно на первом экране главной коротко; подробно — в своём разделе", items: object({fact: {...text(60), description: "id сцены или поле брифа"}, say: {...text(100), description: "как это сказано на экране, словами человека («от 120 ₽ за буханку»)"}}, ["fact", "say"])},
+  visitor: {type: "array", minItems: VISITOR, maxItems: 24, description: "Что посетитель спросит по порядку, пока решается, и чем каждый вопрос закрыт", items: object({question: {...text(200), description: "Вопрос его словами"},
     by: {enum: ["section", "ask", "nothing"], description: "section — отвечает раздел плана, из фактов или из общих знаний; ask — ответ знает только хозяин; nothing — осознанно без ответа"},
-    section: {...text(30), description: "section: id раздела"}, ask: {...text(200), description: "ask: вопрос хозяину, готовая фраза на «вы» со знаком вопроса. Он ответит, если захочет, сборка его не ждёт"}, why: {...text(200), description: "nothing: почему ответ не нужен"}}, ["question", "by"])},
-}, ["ideas", "chosen", "why", "pages", "visitor"]);
+    sections: {type: "array", maxItems: 4, items: text(30), description: "section: id разделов, где ответ"}, ask: {...text(200), description: "ask: вопрос хозяину, готовая фраза на «вы» со знаком вопроса. Он ответит, если захочет, сборка его не ждёт"}, why: {...text(200), description: "nothing: почему ответ не нужен"}}, ["question", "by"])},
+}, ["ideas", "chosen", "why", "pages", "glance", "visitor"]);
 
 const has = value => value !== null && value !== undefined && value !== "" && !(Array.isArray(value) && !value.length);
 /** What a section may stand on: {code: how many facts there are in it}. */
@@ -77,16 +81,27 @@ export function planTroubles(plan, b, words, scripts = true) {
       else if (count + shared < PAGE_FACTS) soft.push("страница " + name + " держится на " + (count + shared) + " опорах: это раздел, а не страница");
     }
   }
-  const asks = [];
+  const asks = [], answers = new Set();
   if (!Array.isArray(plan.visitor) || plan.visitor.length < VISITOR) hard.push("visitor — не меньше " + VISITOR + " вопросов, которые посетитель задаст, прежде чем решиться, и чем закрыт каждый");
   else for (const [i, v] of plan.visitor.entries()) {
     const at = "visitor, " + (i + 1) + "-й: ";
-    if (!filled(v?.question, 8)) hard.push(at + "question — вопрос посетителя");
-    else if (v.by === "section") { if (!ids.has(v.section)) hard.push(at + "раздела " + String(v.section ?? "").slice(0, 30) + " в плане нет"); }
+    if (!filled(v?.question, 4)) hard.push(at + "question — вопрос посетителя");
+    else if (v.by === "section") {
+      const where = Array.isArray(v.sections) ? v.sections.map(String) : [], lost = where.filter(id => !ids.has(id));
+      if (!where.length || lost.length) hard.push(at + (lost.length ? "раздела " + lost.map(id => id.slice(0, 30)).join(", ") + " в плане нет" : "sections — в каких разделах ответ"));
+      where.forEach(id => answers.add(id));
+    }
     else if (v.by === "ask") { if (questionOf(v)) asks.push(v); else hard.push(at + "ask — вопрос хозяину одной фразой, со знаком вопроса"); }
     else if (v.by !== "nothing") hard.push(at + "by — section, ask или nothing");
     else if (!filled(v.why, 12)) hard.push(at + "why — почему посетителю хватит и без ответа");
   }
+  // A section nobody has asked for is what makes a site long and says nothing.
+  const idle = [...ids].filter(id => !answers.has(id));
+  if (answers.size && idle.length) soft.push("на какой вопрос посетителя отвечают " + idle.slice(0, 6).join(", ") + ": добавь вопрос в visitor или убери раздел, а факт отдай соседнему");
+  if (!Array.isArray(plan.glance) || !plan.glance.length || !plan.glance.every(g => filled(g?.say, 2))) hard.push("glance — что с первого взгляда решает посетитель: от одного до пяти, у каждого fact и say");
+  else { const alien = plan.glance.filter(g => !known.has(String(g.fact))); if (alien.length) hard.push("glance: таких фактов в брифе нет — " + alien.map(g => String(g.fact).slice(0, 40)).join(", ")); }
+  // On a short site the one button is always near.
+  if (b.act !== "look") for (const page of plan.pages) if ((page?.sections?.length ?? 0) >= LONG && !page.sections.slice(1).some(part => filled(part?.act, 4))) soft.push("страница «" + String(page.name).slice(0, 60) + "»: действие только в начале. Где посетитель решается — впиши этому разделу act");
   if (asks.length > ASKS) soft.push("вопросов хозяину " + asks.length + ", а он ответит на " + ASKS + ": оставь те, без которых посетитель не решится");
   const forgotten = scenes.filter(f => !used.has(String(f.id)));
   if (forgotten.length) hard.push("в плане нет того, что рассказал человек: " + forgotten.slice(0, 8).map(f => f.id + " «" + String(f.fact).slice(0, 70) + "»").join("; "));
@@ -103,8 +118,10 @@ export function pricesOf(b) {
 /** Every question is closed by his own facts: it may be so, but it is what a plan says that has not looked. Asked once, the same plan is taken then. */
 const unasked = (plan, b) => {
   const common = new Set(plan.pages.flatMap(page => page.sections.filter(part => part.common).map(part => part.id)));
-  if (plan.visitor.some(v => v.by !== "section" || common.has(v.section))) return null;
+  if (plan.visitor.some(v => v.by !== "section" || v.sections.some(id => common.has(id)))) return null;
   const prices = pricesOf(b);
+  // A page of one person and an invitation are short, and should be.
+  if (["resume", "portfolio", "event"].includes(b.kind) && !prices.length) return null;
   return "По плану факты человека отвечают на всё. Проверь это глазами того, кто здесь впервые." + (prices.length ? " У каждой ли цены сказано, за что она и на скольких: " + prices.map(p => "«" + p + "»").join("; ") + "?" : "") +
     " Что он спросит, прежде чем решиться, а в словах человека ответа нет? Такой вопрос закрой: общеизвестное о предмете — раздел с common, знает только хозяин — by: ask, не нужно — by: nothing и why. Ничего не нашлось — пришли тот же план, он будет принят";
 };
@@ -118,11 +135,11 @@ export function sitePlan(s, plan, words, {note}) {
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   const missed = !soft.length && !p.planAsked ? unasked(plan, s.brief) : null;
   if (missed) { p.planAsked = true; return {refused: missed + "."}; }
-  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, pages: plan.pages, visitor: plan.visitor};
+  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
   p.questions = [...new Set(plan.visitor.filter(v => v.by === "ask").map(questionOf))].slice(0, ASKS);
   note("План готов: " + plan.pages.map(page => page.name.trim() + " — разделов " + page.sections.length).join(", ").slice(0, 300));
   return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};
 }
 
 /** The plan in words for the next passes. */
-export const planText = plan => plan ? JSON.stringify({scene: plan.ideas[plan.chosen - 1], why: plan.why, pages: plan.pages, ...(plan.sample?.length ? {sample: plan.sample} : {})}) : "Плана нет: иди от фактов брифа.";
+export const planText = plan => plan ? JSON.stringify({scene: plan.ideas[plan.chosen - 1], why: plan.why, ...(plan.glance ? {glance: plan.glance} : {}), pages: plan.pages, ...(plan.visitor ? {visitor: plan.visitor.filter(v => v.by === "section").map(v => ({question: v.question, sections: v.sections}))} : {}), ...(plan.sample?.length ? {sample: plan.sample} : {})}) : "Плана нет: иди от фактов брифа.";
