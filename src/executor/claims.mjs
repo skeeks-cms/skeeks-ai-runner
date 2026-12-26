@@ -26,6 +26,17 @@ const ACT = /(?:^|[^а-я])(привез[а-я]*|привозим|приедем
 /** «Можно позвонить» promises nothing. */
 const CALLING = /(можно|можете|сможете)\s+(?:нам\s+|мне\s+|просто\s+|также\s+)?(?:по|на)?(?:звон|пис)[а-я]*/g;
 const ORDERS = /^(?:позвоните|напишите|выберите|выбирайте|откройте|назовите|посмотрите|смотрите|приходите|заходите|приезжайте|узнайте|спросите|уточните|расскажите|звоните|пишите|оставьте|нажмите|вернитесь)(?![а-я])/;
+/**
+ * What a place is like is known to him alone, however common it sounds: «Идёте по течению» on the site of a man who has only said «назад грести не надо» (proba-27). A visitor plans by it. Short sentences
+ * count too, a section of common knowledge does not cover it; «если дует ветер» claims nothing.
+ */
+const SITE = /(?:^|[^а-я])((?<!в )течени(?:е|я|ю|ем|и)|глубин[а-я]*|мелководь[а-я]*|неглубок[а-я]*|перекат[а-я]*|дно|дна|парковк[а-я]*|парковаться|стоянк[а-я]*|остановк[а-я]*|автобус[а-я]*|электричк[а-я]*|метро|туалет[а-я]*|душ|душев[а-я]*|раздевалк[а-я]*|розетк[а-я]*|вай-?фай|wi-?fi|пляж[а-я]*|тенист[а-я]*|безлюдн[а-я]*|безопасн[а-я]*)(?![а-я])/, OPEN = /\?\s*$|(?:^|[^а-я])(?:если|бывает|уточн[а-я]*|спросите|узнайте|вдруг|возможно|обычно)(?![а-я])/;
+export function placeGuess(sentence, ground) {
+  const text = flat(sentence), word = OPEN.test(text) ? null : SITE.exec(text)?.[1];
+  // «В течение часа» is no word about a river.
+  const told = word && (word.startsWith("течени") ? /(?<!в )течени/.test(ground.given) : ground.stems.has(stem(word)) || ground.given.includes(word.slice(0, 5)));
+  return word && !told ? {kind: "fact", text: sentence, word, place: true} : null;
+}
 const MOOD = /пахн|аромат|запах|уют|тепл(?:о|ая|ый|ое)|тих(?:о|ая|ий|ое)|атмосфер|душевн|спокойн(?:ый|ая|ое|ые) (?:свет|мест|утр|вечер)|свет у окна|сует|пафос|напускн|важност|честн|настроен|неспешн|ладони|дышит/;
 const DOES = /(?:^|[^а-я])(?:мы|я|наш[а-я]*|у нас|мой|моя|мое|мои)(?![а-я])|[а-я]{2,}(?:аем|яем|уем|аю|яю|ирую|ашу)(?![а-я])|(?:вар|гото|готов|стро|дерз|держ|воз|уч|суш|шь|леп|пил)им(?![а-я])|печем|(?:сво|на)им (?:рук|сил)/;
 
@@ -54,6 +65,8 @@ export function claimIn(sentence, ground) {
   if (hard && !ground.given.includes(hard[1].replace(/^(?:без|в|вернем|возврат)\s+/, "").slice(0, 5))) return {kind: "promise", text: sentence, word: hard[1]};
   const act = ACT.exec(text);
   if (act && !ground.stems.has(stem(act[1]))) return {kind: "promise", text: sentence, word: act[1]};
+  const guess = placeGuess(sentence, ground);
+  if (guess) return guess;
   const soft = SOFT.exec(text);
   if (!soft && ORDERS.test(flat(sentence))) return null;
   // Half of a sentence may be his: every part is looked at by itself, and the whole one too.
@@ -77,7 +90,7 @@ export function claimsOf(pages, texts, chosen = []) {
     const claim = claimIn(sentence, ground);
     if (claim && !(claim.kind !== "promise" && mine.includes(key))) out.push({...claim, page, name});
   }
-  return out.sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  return out.sort((a, b) => RANK[a.kind] - RANK[b.kind] || !!b.place - !!a.place);
 }
 
 export const keyOf = text => flat(text).replace(/[^a-zа-я0-9]+/g, " ").trim();

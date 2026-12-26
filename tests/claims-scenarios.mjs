@@ -8,7 +8,7 @@
  */
 import {readFileSync} from "node:fs";
 import {checks, ok, rosa, mak, start, go, press, over, flag, MODE} from "./approval-bench.mjs";
-import {claimIn, claimsOf, groundOf, grounded} from "../src/executor/claims.mjs";
+import {claimIn, claimsOf, groundOf, grounded, placeGuess} from "../src/executor/claims.mjs";
 import {strike} from "../src/executor/strike.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
@@ -20,13 +20,15 @@ try {
     ok(find(20, "металлическим лотком") >= 0 && find(20, "пахнет свежим помолом") >= 0 && find(21, "соблюдением профиля") >= 0 && find(22, "выходят на воду вместе с гостями") >= 0 && find(22, "попросить конкретную лодку") >= 0, "the five inventions seen by eye are all found");
     ok(got[22][find(22, "попросить конкретную")].kind === "promise" && find(22, "попросить конкретную") === 0 && find(20, "пахнет") > find(20, "металлическим") && got[20][find(20, "пахнет")].kind === "mood", "a promise is the first, smells are the last");
     ok(Object.values(got).every(list => list.map(c => ["promise", "fact", "mood"].indexOf(c.kind)).every((k, i, all) => !i || all[i - 1] <= k)), "promises, then what he does and has, then the mood");
-    ok(Object.values(got).map(l => l.length).join() === "18,3,11" && Object.values(got).map(l => l.filter(c => c.kind === "promise").length).join() === "3,0,2", "how many of them, so that a change of the rule is seen: " + Object.values(got).map(l => l.length));
+    ok(Object.values(got).map(l => l.length).join() === "18,3,18" && Object.values(got).map(l => l.filter(c => c.kind === "promise").length).join() === "3,0,2", "how many of them, so that a change of the rule is seen: " + Object.values(got).map(l => l.length));
     ok(!got[21].some(c => /место для снимков/.test(c.text)), "a stub is told by its own rule, not twice");
     const river = groundOf([real[22].said]), kind = t => claimIn(t, river)?.kind ?? null;
     ok(["Мы с братом сами построили первые три байдарки, на них до сих пор можно пройти.", "Новичков учим грести на берегу минут пятнадцать.", "На финише забираем вас и лодку, назад грести не надо.", "Лодки двухместные, жилеты и гермомешок входят.", "Выезжаем каждый день с 9:00 до 19:00, с мая по сентябрь."].every(t => kind(t) === null), "his own words and their plain retelling are no claims");
     ok(["Позвоните и выберите удобное время старта.", "Можно позвонить и записаться.", "Назовите удобный день и маршрут."].every(t => kind(t) === null) && kind("Можно позвонить, если ищете парковку или хотите уточнить погоду.") !== "promise", "a word to the visitor claims nothing");
     ok(["Бесплатно переносим дату.", "Детям скидка на все маршруты.", "Гарантируем сухую погоду.", "Вернём деньги, если пойдёт дождь.", "Привезём лодку к вашему дому.", "Перезвоним за час."].every(t => kind(t) === "promise") && kind("Вернём вас и лодку к мельнице.") === null, "free, a discount, a guarantee, money back — a promise, however short");
     ok(claimIn("Доставка бесплатная", groundOf(["доставка бесплатная от трёх пачек"])) === null && claimIn("Даём скидку новичкам", groundOf(["новичкам даём скидку 10 %"])) === null && claimIn("Доставка по городу", groundOf(["Каталог, доставка и новости не нужны"]))?.kind === "promise", "said by him — no promise of ours");
+    ok(["Идёте по течению", "К мельнице против течения грести не придётся.", "Здесь неглубоко, и глубина ровная", "Рядом есть парковка"].every(t => kind(t) === "fact") && ["Маршрут в течение дня", "Если течение сильное, держитесь берега", "Уточните, есть ли парковка", "Назад грести не надо"].every(t => placeGuess(t, river) === null), "what the place is like only he knows, however short it is said");
+    ok(placeGuess("Идёте по течению", groundOf(["Сплавляемся по течению"])) === null && placeGuess("Идёте по течению", groundOf(["Открыты в течение дня"])) !== null, "his own word is no guess");
     ok(kind("Маршрут 25 км занимает 6 часов хода") === "fact" && kind("Маршрут 17 км занимает весь день") === null, "figures nobody has said count too");
     ok(claimsOf([{page: "/", name: "Г", lines: ["Утром река тёплая и зеркальная от тумана"]}], ["x"], ["Утром река тёплая и зеркальная от тумана"]).length === 0 && claimsOf([{page: "/", name: "Г", lines: ["Даём скидку каждому"]}], ["x"], ["Даём скидку каждому"]).length === 1, "the thought of the heading was asked of the engine; a promise in it was not");
     ok(claimsOf([{page: "/", name: "Г", lines: ["Лодки сделаны из кедровой рейки."]}, {page: "/a", name: "А", lines: ["Лодки сделаны из кедровой рейки"]}], [real[22].said]).length === 1, "one sentence on two pages is told once");
@@ -65,6 +67,12 @@ try {
     const main = more => "<div class=\"pg\"><h1>Вниз по реке</h1>" + OK_ + more + "</div>", all = main("<p>" + F + "</p><p>" + M + " " + P + "</p>");
     install(rosa); install(mak);
     await start();
+    // An edit of a site already made: only a guess about the place, and only what this run has added (proba-27).
+    const written = "<p>Идёте по течению.</p><p>Привезём обед на финиш.</p><p>Возьмите кепку и запас воды для прогулки.</p>", site = main("<p>Здесь тенистый берег.</p>");
+    rosa.pages.get(1).description_full = site;
+    const edited = await go("Допиши, как проходит день " + edit(1, site.replace("</div>", written + "</div>")), {site: "rosa", brief: brief({state: "made", look: LOOK}), onBrief});
+    ok(/этого не было в ваших сообщениях — «Идёте по течению\.» \(главная страница\)\./.test(edited.finish.text) && !/кепку/.test(edited.finish.text) && !/тенистый/.test(edited.finish.text), "guesses of an edit are told, what stood there before is not: " + edited.finish.text.slice(-400));
+    install(rosa);
     const unfixed = r => r.events.filter(e => /Исправляю ошибки/.test(e)).length;
     // An entry of the brief is no ground: half of it may be the engine's own words.
     const said = brief({}); said.fields["content.facts"] = field([{title: F}]);

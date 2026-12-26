@@ -1,4 +1,5 @@
 import {commonIdea} from "./brief.mjs";
+import {artSchema, artTroubles, cleanArt} from "./art.mjs";
 import {questionOf} from "./review.mjs";
 import {shareOf} from "./scene-rules.mjs";
 
@@ -23,7 +24,7 @@ const object = (properties, required) => ({type: "object", additionalProperties:
 export const planSchema = object({
   sample: {type: "array", maxItems: 8, items: text(200), description: "Есть образец — его приёмы словами («товар в разрезе, начинка переключается»), а не вид, тексты и цвета"},
   ideas: {type: "array", minItems: 3, maxItems: 3, items: object({idea: text(300), gives: text(300)}, ["idea", "gives"]), description: "Три главные сцены из дела человека: idea — что на экране, gives — что посетитель поймёт, выберет или сделает"},
-  chosen: {type: "integer", minimum: 1, maximum: 3}, why: text(400),
+  chosen: {type: "integer", minimum: 1, maximum: 3}, why: text(400), art: artSchema,
   pages: {type: "array", minItems: 1, maxItems: 12, items: object({name: text(100), question: {...text(200), description: "Вопрос посетителя, на который отвечает страница"},
     sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", maxItems: 20, items: text(60)}, common: {...text(200), description: "Раздел из общих знаний о предмете, а не со слов человека: вопрос посетителя, на который он отвечает"},
       move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, script: {...text(300), description: "Только если посетитель сам двигает, считает или выбирает и на CSS этого не сделать: что он делает и что меняется (навык page_script)"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней; дело о занятии — люди за ним, со спины или издали"},
@@ -54,6 +55,7 @@ export function planTroubles(plan, b, words, scripts = true) {
     else { const common = commonIdea(plan.ideas[plan.chosen - 1].idea, b.common ?? [], words); if (common) soft.push("главная сцена: " + common); }
   }
   if (!Array.isArray(plan?.pages) || !plan.pages.length) return {hard: [...hard, "pages — страницы с разделами, первая — главная"], soft};
+  hard.push(...artTroubles(plan.art, b));
   const listed = b.fields?.["pages.list"]?.from === "said" ? b.fields["pages.list"].value : [];
   for (const [number, page] of plan.pages.entries()) {
     const name = "«" + String(page?.name ?? number + 1).slice(0, 60) + "»";
@@ -115,15 +117,18 @@ export function pricesOf(b) {
   return [...new Set(out)].slice(0, 8);
 }
 
-/** Every question is closed by his own facts: it may be so, but it is what a plan says that has not looked. Asked once, the same plan is taken then. */
+/**
+ * Nothing but his own facts: it may be so, but it is what a plan says that has not looked (proba-27: the comparison of the routes, the course of the day, what to take came only when asked for, by an order
+ * of its own for 3.6 million units). Asked once, the same plan is taken then.
+ */
 const unasked = (plan, b) => {
   const common = new Set(plan.pages.flatMap(page => page.sections.filter(part => part.common).map(part => part.id)));
-  if (plan.visitor.some(v => v.by !== "section" || v.sections.some(id => common.has(id)))) return null;
+  if (common.size) return null;
   const prices = pricesOf(b);
   // A page of one person and an invitation are short, and should be.
   if (["resume", "portfolio", "event"].includes(b.kind) && !prices.length) return null;
-  return "По плану факты человека отвечают на всё. Проверь это глазами того, кто здесь впервые." + (prices.length ? " У каждой ли цены сказано, за что она и на скольких: " + prices.map(p => "«" + p + "»").join("; ") + "?" : "") +
-    " Что он спросит, прежде чем решиться, а в словах человека ответа нет? Такой вопрос закрой: общеизвестное о предмете — раздел с common, знает только хозяин — by: ask, не нужно — by: nothing и why. Ничего не нашлось — пришли тот же план, он будет принят";
+  return "В плане нет ни одного раздела из общих знаний: человеку, который здесь впервые, отвечают одни факты. Проверь план его глазами: чем варианты отличаются и какой ему; как всё проходит по шагам; что подготовить; чего он опасается и о чём постесняется спросить. Дело другое — и вопросы другие." + (prices.length ? " У каждой ли цены сказано, за что она и на скольких: " + prices.map(p => "«" + p + "»").join("; ") + "?" : "") +
+    " Что он спросит, прежде чем решиться, а в словах человека ответа нет? Такой вопрос закрой: общеизвестное о предмете — раздел с common, знает только хозяин — by: ask, не нужно — by: nothing и why. Правда ничего не нужно — пришли тот же план, он будет принят";
 };
 
 /** The tool: {text} or {refused}. The plan accepted is s.passes.plan. */
@@ -135,11 +140,11 @@ export function sitePlan(s, plan, words, {note}) {
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   const missed = !soft.length && !p.planAsked ? unasked(plan, s.brief) : null;
   if (missed) { p.planAsked = true; return {refused: missed + "."}; }
-  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
+  p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, art: s.brief.look?.manner ? cleanArt(plan.art) : null, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
   p.questions = [...new Set(plan.visitor.filter(v => v.by === "ask").map(questionOf))].slice(0, ASKS);
   note("План готов: " + plan.pages.map(page => page.name.trim() + " — разделов " + page.sections.length).join(", ").slice(0, 300));
   return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};
 }
 
 /** The plan in words for the next passes. */
-export const planText = plan => plan ? JSON.stringify({scene: plan.ideas[plan.chosen - 1], why: plan.why, ...(plan.glance ? {glance: plan.glance} : {}), pages: plan.pages, ...(plan.visitor ? {visitor: plan.visitor.filter(v => v.by === "section").map(v => ({question: v.question, sections: v.sections}))} : {}), ...(plan.sample?.length ? {sample: plan.sample} : {})}) : "Плана нет: иди от фактов брифа.";
+export const planText = plan => plan ? JSON.stringify({scene: plan.ideas[plan.chosen - 1], why: plan.why, ...(plan.art ? {art: plan.art} : {}), ...(plan.glance ? {glance: plan.glance} : {}), pages: plan.pages, ...(plan.visitor ? {visitor: plan.visitor.filter(v => v.by === "section").map(v => ({question: v.question, sections: v.sections}))} : {}), ...(plan.sample?.length ? {sample: plan.sample} : {})}) : "Плана нет: иди от фактов брифа.";

@@ -3,6 +3,7 @@ import {mkdir, readFile, rename, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {Stop} from "./run.mjs";
 import {read} from "./acts.mjs";
+import {artWords, withArt} from "./art.mjs";
 import {personWords, refreshBrief} from "./brief.mjs";
 import {backToBest, keepBest, rebase, reconcile, resumeTouched, touchedState} from "./best.mjs";
 import {calmly, chooseAll, findingsText, gapsWork, lookAt, lookAtAll, shotsOf, sift} from "./review.mjs";
@@ -129,7 +130,7 @@ const prices = s => pricesOf(s.brief), glanceOf = s => s.passes.plan?.glance ?? 
 const menuOf = s => home(s).length >= LONG ? home(s).slice(1).map(part => part.id) : [];
 const acts = s => (s.passes.plan?.pages ?? []).flatMap(page => page.sections.filter(part => part.act));
 /** People at work with the thing may be drawn: the same rule as of the pictures (site-pictures.mjs, forbidden). */
-const figures = s => s.brief?.look?.manner?.figures === true && !["resume", "portfolio"].includes(s.brief.kind);
+const figures = s => withArt(s.brief, s.passes?.plan)?.look?.manner?.figures === true && !["resume", "portfolio"].includes(s.brief.kind);
 const wishes = b => { const given = Object.keys(WISHES).filter(k => b?.fields?.[k]?.value?.length); return given.length ? "В брифе есть ещё материал, в facts раздела он не идёт: " + given.map(k => k + " — " + WISHES[k]).join("; ") + "." : null; };
 export const ORDERS = {
   plan: s => order("plan", [
@@ -137,13 +138,14 @@ export const ORDERS = {
     "1. Человек прислал образец — посмотри его и выпиши приёмы: чем он показывает главное, как чередуются разделы, как поданы цифры, что можно нажать. Бери приёмы, а не вид, тексты, картинки и цвета. Образца нет — ищи в словах человека: что здесь можно увидеть в разрезе, пройти, сравнить, выбрать, посчитать.",
     wishes(s.brief),
     "2. Придумай три разные главные сцены. Сцена — это сам предмет дела, с которым что-то происходит, а не картинка рядом с текстом. Выбери ту, где посетитель понимает или решает, а не просто смотрит.",
+    s.brief.look?.manner ? "Там же, в art, реши, как нарисованы картинки: рука, найденная для этого дела, а не «современная иллюстрация». Материал и приём, фактура вблизи, свет, палитра, на какую традицию похоже, чего избегать. Отталкивайся от предмета и слов человека о настроении: у реки, часовой мастерской и детского праздника руки разные. Запасная манера, если не решишь, — «" + String(s.brief.look.manner.say).split(":")[0] + "»; " + (s.brief.fields?.["look.manner"]?.from === "said" ? "её назвал человек: технику не меняй, только уточни." : "повторять её не нужно.") : null,
     "3. Пройди путь посетителя, который здесь впервые, от первого взгляда до действия, и запиши в visitor его вопросы по порядку, как он их задаёт сам себе, пока решается. Порядок у каждого дела свой, составь его заново. Поход: что это, справлюсь ли, как проходит день, сколько стоит и что входит, что взять, как записаться. Ремонт: возьмутся ли за мою вещь, сколько ждать, что будет, если не выйдет. Страница человека или приглашение: вопросов три-четыре, и этого достаточно.",
     "Каждый вопрос закрой: раздел из слов человека, раздел из общих знаний, вопрос хозяину или осознанно ничего, с причиной. Раздел из фактов отвечает, только если ответ есть в словах человека прямо, а не угадывается."
       + (prices(s).length ? " Цены из брифа: " + prices(s).map(p => "«" + p + "»").join("; ") + ". Не сказано, за что цена, на скольких или что в неё входит, — это вопрос хозяину, а на сайте сумма стоит его словами, без догадки." : ""),
     "4. glance — что решает с первого взгляда: стоит на первом экране коротко, рядом с действием. Главный факт не прикован к одному месту: здесь — «от 120 ₽», в своём разделе — подробно, за что и что входит. Одними словами дважды не пиши.",
     "Дальше разделы в порядке вопросов, каждый отвечает хотя бы на один; раздел, который не отвечает ни на что, не нужен. В одном разделе — всё, что человек рассказал об этом, а не одна строка. Там, где посетитель решился (выбрал, увидел цену, понял, что справится), впиши act." + (figures(s) ? " Если дело — занятие, покажи людей за ним и как всё проходит: со спины или издали, без лиц; не только пустые предметы." : ""),
     "У каждого раздела свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
-    "Факт человека — основа. Вопрос из visitor, на который ответит любой, кто знает предмет, закрой разделом из общих знаний: сравнение, как выбрать, порядок, непонятное слово. У такого раздела вместо facts — common, этот вопрос; facts можно добавить к нему. Очевидное не пересказывай: повтор и раздел ради числа — ошибка, короткий сайт бывает лучшим.",
+    "Факт человека — основа. Вопрос из visitor, на который ответит любой, кто знает предмет, закрой разделом из общих знаний: сравнение, как выбрать, порядок, непонятное слово. У такого раздела вместо facts — common, этот вопрос; facts можно добавить к нему. Делай его полезным: варианты рядом и кому какой; ход по шагам; что подготовить — предметами; короткие ответы новичку. Очевидное не пересказывай: повтор и раздел ради числа — ошибка, короткий сайт бывает лучшим.",
     "5. Страница — отдельный вопрос посетителя, на который есть не меньше трёх опор: факты человека, хотя бы один, и разделы из общих знаний. Или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
     s.scripts && !s.scripts.off ? "Где посетитель сам двигает, считает или выбирает и CSS не хватает, впиши разделу script: что он делает и что меняется. Лучше один такой раздел, но сильный; прочитай навык page_script." : null,
     "6. Хозяину — не больше трёх вопросов, самые важные для решения: сборка их не ждёт, ответ попадёт на сайт. Не спрашивай того, что уже сказано, и личного.",
@@ -153,6 +155,7 @@ export const ORDERS = {
     "Сделай только первый экран главной: шапка, общие стили, шрифты, цвета и главная сцена — если по плану она на первом экране. Он задаёт язык всего сайта, поэтому доведи его, прежде чем идти дальше. Остальные разделы не начинай.",
     glanceOf(s).length ? "- На нём коротко стоит то, что решает с первого взгляда: " + glanceOf(s).map(g => "«" + g.say + "»").join(", ") + ". Не заголовком и не плашками в ряд: строкой у главного действия." : null,
     menuOf(s).length ? "- В шапке — меню: ссылки на главные разделы (" + menuOf(s).map(id => "#" + id).join(", ") + ", у раздела такой же id) и на другие страницы, словами посетителя. На телефоне оно тоже доступно." : null,
+    "- Технику, свет и палитру из art программа добавит к каждой картинке сама, в subject пиши только предмет. Картинка вышла гладкой и общей — это ошибка, а не вкус.",
     "- Закажи одну картинку, если она нужна сцене. Остальные закажешь потом, в той же манере.",
     "- Запиши страницу на сайт и посмотри: browser_check с site_path \"/\", телефон и компьютер. Реши честно: за три секунды понятно, что это и что сделать? есть ли то, чего нет у соседа? бывает ли так, как нарисовано? Исправь и посмотри снова — до трёх раз.",
     "- Раздел помечай data-part=\"id\" из плана.", RULES, "Доведено — закончи ответ одной строкой."]),
@@ -318,6 +321,7 @@ export async function runPasses(s, kit, answer = "") {
         if (!p.plan) { run.event(TITLES.plan, "step"); await saveBuild(s); await launch(ORDERS.plan(s)); }
         if (!p.plan) run.log.warn("passes.noplan", {run: run.id});
         if (p.plan) await evidence(s, "plan.md", planNote(p.plan));
+        if (p.plan?.art) await run.bridge("agentBrief", {art: p.plan.art, pictures: 1}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.art", {run: run.id, error}); });
         await go("first");
         if (p.plan && await pause("first")) return paused();
         break;
@@ -330,7 +334,7 @@ export async function runPasses(s, kit, answer = "") {
           if (again || wrong.length || left(s) < PASS_LIMITS.seconds.review) return wrong;
           // A short look before everything else is built on it.
           run.event("Смотрю на первый экран свежим взглядом", "tool");
-          const seen = await calmly(s, async () => { const shots = await shotsOf(s, [{path: "/", name: "Главная"}]); return shots?.length ? lookAt(shots.map(firstOnly), await words(), {kind: "first", least: 0, letters: lettersOf(s)}, kit.aside) : null; });
+          const seen = await calmly(s, async () => { const shots = await shotsOf(s, [{path: "/", name: "Главная"}]); return shots?.length ? lookAt(shots.map(firstOnly), await words(), {kind: "first", least: 0, letters: lettersOf(s), art: artOf(s)}, kit.aside) : null; });
           const found = sift(seen?.items.filter(f => f.weight === "heavy") ?? [], s.brief).work;
           return found.length ? ["Кто видит этот экран впервые, заметил:\n" + findingsText(found)] : [];
         });
@@ -368,7 +372,7 @@ export async function runPasses(s, kit, answer = "") {
         if (p.enough || left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
         run.event(TITLES.review + (p.round > 1 ? ", круг " + p.round : ""), "step");
         const {light} = levelOf(s);
-        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question), asked: p.questions ?? []}, kit.aside) : null; });
+        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question), asked: p.questions ?? [], art: artOf(s)}, kit.aside) : null; });
         // The first look is worked off whole; a later one is only for what the level takes, and never for trifles.
         // What he has not learned is worth a place of its own; every round could find one more, so only the first two may.
         const gaps = p.round <= 2 ? gapsWork(seen?.decide ?? [], question => answerPlace(p, question)) : {work: [], ask: []};
@@ -451,6 +455,9 @@ function answerPlace(p, question) {
   return "otvet-" + n;
 }
 
+/** Only when there are pictures to look at. */
+const artOf = s => [...s.pictures?.values() ?? []].some(x => x.url) ? artWords(s.passes.plan?.art) : "";
+
 /** Names painted on things in the pictures of the site: other eyes read them letter by letter. */
 const lettersOf = s => [...new Set([...s.pictures?.values() ?? []].filter(x => x.url).flatMap(x => x.lettering ?? []))];
 
@@ -483,7 +490,7 @@ export function endLine(p) {
 // ---------- the evidence of the choice ----------
 
 /** What the plan has decided, for the studio: the sections and how every question of a visitor is closed. */
-const planNote = plan => "# План\n\nГлавная сцена: " + plan.ideas[plan.chosen - 1].idea + "\n\n" + plan.pages.map(page => "## " + page.name + "\n" + page.sections.map(part => "- " + part.id + ": " + part.move + (part.act ? " [действие: " + part.act + "]" : "") + (part.common ? " (общие знания: " + part.common + ")" : "")).join("\n")).join("\n\n") +
+const planNote = plan => "# План\n\nГлавная сцена: " + plan.ideas[plan.chosen - 1].idea + (plan.art ? "\n\n## Рисунки\n" + Object.values(plan.art).filter(v => typeof v === "string").map(v => "- " + v).join("\n") : "") + "\n\n" + plan.pages.map(page => "## " + page.name + "\n" + page.sections.map(part => "- " + part.id + ": " + part.move + (part.act ? " [действие: " + part.act + "]" : "") + (part.common ? " (общие знания: " + part.common + ")" : "")).join("\n")).join("\n\n") +
   "\n\n## С первого взгляда\n" + (plan.glance ?? []).map(g => "- " + g.say).join("\n") + "\n\n## Вопросы посетителя\n" + (plan.visitor ?? []).map(v => "- " + v.question + " — " + (v.by === "section" ? "раздел " + v.sections.join(", ") : v.by === "ask" ? "спросить хозяина: " + v.ask : "без ответа: " + v.why)).join("\n") + "\n";
 
 /** Files of the draft for the studio: what was found, both states and why one of them was taken. A client's folder gets none of it. */

@@ -10,7 +10,7 @@ import {foreignOn, judge, judgeBrief, judgeBriefSite, judgeSite, leavingLine, me
 import {expected, groundTexts, refreshBrief, saidText} from "./brief.mjs";
 import {unbounded} from "./passes.mjs";
 import {asleep, judgeScripts, liveScripts, resumeScripts, scriptsState, withoutScripts} from "./page-scripts.mjs";
-import {CLAIM_LIMITS, claimsOf, grounded, keyOf} from "./claims.mjs";
+import {CLAIM_LIMITS, claimsOf, grounded, groundOf, keyOf, placeGuess, sentences} from "./claims.mjs";
 import {judgeCommon} from "./common.mjs";
 
 /**
@@ -327,9 +327,16 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   // Whether something is missing on the whole site is told only when the whole site was looked at.
   const lacking = want && menuWanted && !missed.size ? judgeBriefSite(want, site.texts, site.scenes, site.pressed) : [];
   const whole = want?.building && menuWanted && !missed.size, ground = want?.building ? await groundTexts(s) : [], known = want?.building ? judgeCommon(site.common, s.passes?.plan, ground) : {parts: [], keys: new Set(), findings: []};
-  const claims = whole ? claimsOf(site.told.map(page => ({...page, lines: page.lines.filter(line => !known.keys.has(keyOf(line)))})), ground, [want.thought]) : null;
+  const said = groundOf(ground);
+  const claims = whole ? claimsOf(site.told.map(page => ({...page, lines: page.lines.flatMap(line => !known.keys.has(keyOf(line)) ? [line] : sentences(line).filter(one => placeGuess(one, said)))})), ground, [want.thought]) : null;
   if (whole) s.common = known.parts.map(({id, question, page, name}) => ({id, question, page, name}));
   if (claims) s.claims = claims.filter(c => c.kind === "promise" || !s.grounds?.has(keyOf(c.text)));
+  // An edit of a site already made: an edit is his own order and is not judged, but a guess of this run about his place is told.
+  if (want && !want.building && s.siteChanged?.size) {
+    const former = new Map([...s.siteChanged].map(([path, info]) => [path, info.created ? "" : s.siteFormer?.get(info.was)?.desktop ?? null])), old = path => keyOf(String(former.get(path)).replace(/<(style|script)\b[\s\S]*?<\/\1\s*>|<[^>]*>|&[a-z0-9#]+;/gi, " "));
+    const fresh = (site.told ?? []).filter(page => typeof former.get(page.page) === "string").map(page => { const was = old(page.page); return {...page, lines: page.lines.flatMap(sentences).filter(one => !was.includes(keyOf(one)))}; });
+    if (fresh.length) s.guesses = claimsOf(fresh, await groundTexts(s)).filter(c => c.place && !s.grounds?.has(keyOf(c.text)));
+  }
   return {findings: [...seen.findings, ...lacking, ...promised(s, claims ?? []), ...known.findings, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until, leaving, foreign: [...site.foreign].map(path => ({path, name: leaving.get(path)}))};
 }
 
@@ -339,23 +346,23 @@ const promised = (s, claims) => claims.filter(c => c.kind === "promise" && !s.gr
 const PROMISE = "бриф: обещание";
 /** Everything else he has not said, for the engine: once a build, and never an error — the program cannot tell a paraphrase from an invention. */
 export function unsaid(s) {
-  const list = s.claimsTold ? [] : (s.claims ?? []).filter(c => c.kind !== "promise").slice(0, CLAIM_LIMITS.given);
+  const list = s.claimsTold ? [] : (s.building ? (s.claims ?? []).filter(c => c.kind !== "promise") : s.guesses ?? []).slice(0, CLAIM_LIMITS.given);
   if (list.length) s.claimsTold = true;
   return list.map(c => ({page: c.name, text: c.text.slice(0, 200)}));
 }
 export const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Второй раз не назову, а что останется — покажу человеку.";
 /** The line of the answer: up to five sentences word for word, with the page. */
 export function claimsLine(s) {
-  const list = s.building ? s.claims ?? [] : [], page = c => " (" + (c.page === "/" ? "главная страница" : "страница «" + String(c.name).slice(0, 40) + "»") + ")";
+  const all = (s.building ? s.claims : s.guesses) ?? [], list = all.filter((c, i) => !c.place || all.findIndex(one => one.place && one.word.slice(0, 5) === c.word.slice(0, 5)) === i), page = c => " (" + (c.page === "/" ? "главная страница" : "страница «" + String(c.name).slice(0, 40) + "»") + ")";
   if (!list.length) return null;
   return "Проверьте на сайте: этого не было в ваших сообщениях — " + list.slice(0, CLAIM_LIMITS.told).map(c => "«" + (c.text.length > 130 ? c.text.slice(0, 127).trimEnd() + "…" : c.text) + "»" + page(c)).join("; ") + (list.length > CLAIM_LIMITS.told ? "; и ещё " + (list.length - CLAIM_LIMITS.told) : "") + "."
     + (s.claimsButton === "now" ? " Убрать их можно кнопкой ниже." : s.claimsButton === "after" ? " Кнопка «Убрать с сайта» появится после снятия старых разделов." : "");
 }
 /** Grounds named by the engine: [what was not taken]. */
 async function groundsGiven(s, grounds) {
-  const texts = await groundTexts(s), no = [];
+  const texts = await groundTexts(s), no = [], all = [...s.claims ?? [], ...s.guesses ?? []];
   for (const {text, quote} of grounds) {
-    const claim = (s.claims ?? []).find(c => keyOf(c.text) === keyOf(text)) ?? (s.claims ?? []).find(c => keyOf(text).length > 20 && keyOf(c.text).startsWith(keyOf(text).slice(0, 180)));
+    const claim = all.find(c => keyOf(c.text) === keyOf(text)) ?? all.find(c => keyOf(text).length > 20 && keyOf(c.text).startsWith(keyOf(text).slice(0, 180)));
     if (claim && grounded(claim, quote, texts)) (s.grounds ??= new Set()).add(keyOf(claim.text)); else no.push("«" + String(text).slice(0, 80) + "»: " + (claim ? "такого отрывка об этом в словах человека нет" : "этой фразы среди названных нет"));
   }
   return no;

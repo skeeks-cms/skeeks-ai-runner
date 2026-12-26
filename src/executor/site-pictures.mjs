@@ -11,6 +11,7 @@ import {commonIdea, personWords, saidText} from "./brief.mjs";
 import {pictureLimit} from "./passes.mjs";
 import {brief as short} from "../folder/index.mjs";
 import {human} from "./workspace/storage.mjs";
+import {withArt} from "./art.mjs";
 import {ASPECTS} from "../images/index.mjs";
 
 /**
@@ -111,7 +112,7 @@ export const picturesUnavailable = s => !s.options.images ? "создание к
 
 /** The tool. Returns {text} or {refused}. */
 export async function sitePictures(s, items, {note, colour}) {
-  const b = s.brief, kept = s.pictures ??= new Map(), images = s.options.images;
+  const b = withArt(s.brief, s.passes?.plan), kept = s.pictures ??= new Map(), images = s.options.images;
   if (!b?.look?.manner || (!s.building && b.state === "talk")) return {refused: b?.pictures === "drawn" ? "Для этого сайта картинки не создаются: нарисуй предмет кодом, <svg class=\"drawing\">." : b?.look ? "Для этого сайта картинки не создаются." : "Сначала site_brief с build: true: манеру картинок выбирает программа."};
   if (!Array.isArray(items) || !items.length) return {refused: "items — список картинок: place, subject, aspect, empty, alt."};
   const off = picturesUnavailable(s);

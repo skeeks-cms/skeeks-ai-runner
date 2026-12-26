@@ -130,7 +130,8 @@ async function nextStep(s, target, steps) {
 export async function claimsAsked(s) {
   if (!s.building || !s.run.targets.site) return;
   // «Подтверждать за меня» on a site being made (s.confirmAll): what stands here is done at once. Phrases nobody has said go; sections of common knowledge are allowed by the owner, so they are only named (commonLine).
-  const steps = stepsOf({remove: (s.claims ?? []).slice(0, 5).map(c => c.text), parts: s.confirmAll ? [] : s.common});
+  // A guess about the place stands beside his own words («3 часа по течению, 1 900 ₽»): it is told, never cut out with them.
+  const steps = stepsOf({remove: (s.claims ?? []).filter(c => !c.place).slice(0, 5).map(c => c.text), parts: s.confirmAll ? [] : s.common});
   if (!steps.length || (s.pending && s.pending.tool !== "site_sections_off")) return;
   try {
     const first = await nextStep(s, s.run.targets.site, steps);

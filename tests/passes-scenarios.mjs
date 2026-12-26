@@ -12,6 +12,7 @@ import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, pricesOf, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, badGaps, choose, chooseAll, findingsText, gapsWork, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
+import {artTroubles, withArt} from "../src/executor/art.mjs";
 import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, roomOf, unbounded, repeated} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
 import {claimsAsked} from "../src/executor/everywhere.mjs";
@@ -33,6 +34,7 @@ const PLAN = {ideas: [{idea: "Старая печь разгорается к с
   pages: [{name: "Главная", question: "Когда приходить за горячим хлебом?", sections: [{id: "pech", facts: ["f1", "f2"], move: "печь, огонь в которой растёт к утру"}, {id: "hleb", facts: ["content.goods"], move: "буханки в разрезе, крупно"}]}, {name: "Контакты", question: "Как вас найти утром?", sections: [{id: "kak-nayti", facts: ["contact.address", "contact.hours", "contact.phone"], move: "адрес крупной строкой, рядом часы"}]}],
   glance: [{fact: "contact.hours", say: "7:00–21:00"}],
   visitor: [{question: "Когда хлеб горячий?", by: "section", sections: ["pech"]}, {question: "Какой хлеб есть?", by: "section", sections: ["hleb"]}, {question: "Где вас найти?", by: "section", sections: ["kak-nayti"]}, {question: "Есть ли у вас торты?", by: "nothing", why: "пекарня печёт только хлеб"}]};
+const ART_ = {drawn: true, technique: "линогравюра в два оттиска", texture: "зерно бумаги, неровный край краски", light: "низкий утренний свет из окна", palette: "ржаной, уголь, белёная мука", like: "вывески старых пекарен", avoid: "гладкие заливки и мультяшный контур", why: "печь старая, хлеб пекут руками: рука должна быть видна"};
 const find = more => ({shot: "1-pc-1", place: "правая половина экрана", seen: "огонь в печи нарисован, а печь закрыта", harm: "выглядит ненастоящим", done: "печь открыта, огонь внутри", weight: "heavy", about: "layout", ...more});
 
 try {
@@ -64,13 +66,26 @@ try {
     ok(/покажи людей за ним/.test(ORDERS.plan(rich)) && !/покажи людей/.test(ORDERS.plan({brief: brief({kind: "resume", look: {manner: {figures: true}}}), passes: {}})) && !/покажи людей/.test(ORDERS.plan({brief: b, passes: {}})), "people at the thing only where they may be drawn");
     const page = (...shown) => [{page: "/", shown}], line = "Пока вы гуляете, хлеб успеет остыть до тёплого";
     ok(repeated(page(line, "Хлеб горячий с семи утра", line)).length === 1 && !repeated(page(line, "Горячий хлеб — с семи")).length && !repeated([...page(line), ...page(line)]).length && !repeated(page("Садовый переулок, дом 4, вход со двора", "Садовый переулок, дом 4, вход со двора"), "Садовый переулок, дом 4, вход со двора").length, "the same words twice on a page; a fact told anew and the contacts are not");
+    // The hand of the pictures (proba-27: nobody had decided it, and the pictures were smooth and from nowhere).
+    const MANNER = {code: "editorial", photo: false, figures: true, say: "редакционная иллюстрация: плоские крупные формы", prompt: "Contemporary flat editorial illustration. No text, letters, numbers, logos or watermarks."}, seen2 = brief({look: {palette: {say: "ягода"}, manner: MANNER}});
+    ok(/art — как нарисованы/.test(planTroubles(PLAN, seen2, words).hard.join()) && /art: скажи точнее — light \(свет\)/.test(artTroubles({...ART_, light: "да"}, seen2).join()) && /съёмка этому сайту не подходит/.test(artTroubles({...ART_, drawn: false}, seen2).join()) && !artTroubles(ART_, seen2).length && !artTroubles(undefined, b).length, "a site with pictures decides how they are made; one without them does not");
+    const made2 = {brief: seen2, passes: {now: "plan"}}; for (let i = 0; i < 2; i++) sitePlan(made2, {...PLAN, art: ART_}, words, {note() {}});
+    const series = ["печь ночью", "буханка на столе"].map(subject => requestFor({subject}, withArt(seen2, made2.passes.plan)));
+    ok(series.every(text => /Technique: линогравюра в два оттиска\. Texture: зерно бумаги.*Light: низкий утренний.*Palette of the series: ржаной.*Avoid: гладкие заливки/.test(text) && /No text, letters/.test(text) && /without faces/.test(text) && !/flat editorial/.test(text)), "it is in every request, the ready manner is not: " + series[0].slice(0, 200));
+    ok(/flat editorial/.test(requestFor({subject: "печь"}, withArt(seen2, null))) && /линогравюра/.test(requestFor({subject: "печь"}, withArt({...seen2, art: ART_}, null))), "no decision — the ready manner; one kept by the service — a picture of a later order too");
+    const told2 = brief({fields: {...FIELDS, "look.manner": field("editorial")}, look: {manner: MANNER}}), his = requestFor({subject: "печь"}, withArt(told2, {art: ART_}));
+    ok(/flat editorial/.test(his) && !/линогравюра/.test(his) && /Light: низкий/.test(his), "a manner he has named himself stays, only made exact");
+    const shot = brief({look: {manner: {...MANNER, photo: true, figures: false}}});
+    ok(withArt(shot, {art: {...ART_, drawn: false}}).look.manner.figures === false && withArt(shot, {art: ART_}).look.manner.figures === true && /Nobody in the picture/.test(requestFor({subject: "печь"}, withArt(shot, {art: {...ART_, drawn: false}}))), "a photo has nobody in it, a drawing may have small ones");
+    ok(/в art, реши/.test(ORDERS.plan({brief: seen2, passes: {}})) && !/в art, реши/.test(ORDERS.plan({brief: b, passes: {}})) && /видна ли эта рука[^\n]*мультяшная/.test(lookOrder("full", [], "слова", 3, [], [], [], "линогравюра.")) && !/мультяшная/.test(lookOrder("full", [], "слова")), "it is asked for in the plan and looked for by other eyes");
     // proba-27: «3 200 ₽» written as he has said it, and the plan was sure that everything had been told.
     const river = brief({fields: {...FIELDS, "content.services": field([{title: "Маршрут 17 км", price: "3 200 ₽"}, {title: "Маршрут 9 км", price: "2100"}]), "content.facts": field([{title: "Печём ночью в старой печи"}, {title: "Открываемся в 7:00"}])}}), sure = clone(p => p.visitor.pop());
     const s27 = {brief: river, passes: {now: "plan"}}, hand = p => sitePlan(s27, p, words, {note() {}}), first = hand(sure);
     ok(pricesOf(river).join("|") === "Маршрут 17 км — 3 200 ₽|Маршрут 9 км — 2100" && /Цены из брифа: «Маршрут 17 км — 3 200 ₽»/.test(ORDERS.plan(s27)) && !/Цены из брифа/.test(ORDERS.plan({brief: b, passes: {now: "plan"}})), "the plan is shown the prices as he has told them: " + pricesOf(river));
-    ok(/отвечают на всё.*на скольких: «Маршрут 17 км — 3 200 ₽»/.test(first.refused) && !s27.passes.plan && hand(sure).text && s27.passes.plan, "a plan that says everything has been told is asked once to look again, the same one is taken then: " + first.refused);
+    ok(/ни одного раздела из общих знаний.*на скольких: «Маршрут 17 км — 3 200 ₽»/.test(first.refused) && !s27.passes.plan && hand(sure).text && s27.passes.plan, "a plan that says everything has been told is asked once to look again, the same one is taken then: " + first.refused);
     const asks = {brief: river, passes: {now: "plan"}}, withCommon = clone(p => { p.pages[0].sections.push({id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}); p.visitor[3] = {question: "Чем ржаной лучше?", by: "section", sections: ["rzhanoy"]}; });
-    ok(sitePlan(asks, clone(p => p.visitor[3] = {question: "За что 3 200?", by: "ask", ask: "3 200 ₽ за 17 км — это за лодку или с человека?"}), words, {note() {}}).text && asks.passes.questions.join() === "3 200 ₽ за 17 км — это за лодку или с человека?" && sitePlan({brief: river, passes: {now: "plan"}}, withCommon, words, {note() {}}).text, "with a question to him, or with a section of common knowledge, it is taken at once");
+    const doubt = clone(p => p.visitor[3] = {question: "За что 3 200?", by: "ask", ask: "3 200 ₽ за 17 км — это за лодку или с человека?"});
+    ok(/ни одного раздела/.test(sitePlan(asks, doubt, words, {note() {}}).refused) && sitePlan(asks, doubt, words, {note() {}}).text && asks.passes.questions.join() === "3 200 ₽ за 17 км — это за лодку или с человека?" && sitePlan({brief: river, passes: {now: "plan"}}, withCommon, words, {note() {}}).text, "the question goes to him; with a section of common knowledge a plan is taken at once");
     ok(factsOf(b).get("content.goods") === 3 && !factsOf(b).has("pages.own"), "a list is as many facts as it has lines; the engine's own ideas are no facts");
     ok(/таких фактов в брифе нет — content\.reviews/.test(hard(clone(p => p.pages[0].sections[1].facts = ["content.reviews"]))), "a fact nobody has told is no ground for a section");
     ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
@@ -192,7 +207,7 @@ try {
   const on = (name, text) => "#on" + name + "=" + b64(text), found = (...items) => say("findings", {decide: [], items, unused: "огонь растёт при прокрутке"});
   const three = [find(), find({place: "низ страницы"}), find({about: "missing", done: "указано, кто печёт хлеб", ask: "Кто печёт хлеб?"})], WORDS = "Печём ночью в старой печи. Открываемся в семь утра. Хлеб ржаной, пшеничный, бородинский. ";
   /** A whole build; every piece may be replaced. */
-  const build = ({plan = say("site_plan", PLAN), first = edit(1, HTML()) + " " + look, sections = edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), polish = [], eyes = on("first", found()) + " " + on("full", found(...three)), choice = ""} = {}) =>
+  const build = ({plan = say("site_plan", PLAN) + " " + say("site_plan", PLAN), first = edit(1, HTML()) + " " + look, sections = edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), polish = [], eyes = on("first", found()) + " " + on("full", found(...three)), choice = ""} = {}) =>
     // The orders of other eyes come first: they are found in the person's words, and those are told only so far.
     WORDS + [eyes, choice && on("choice", choice), say("site_brief", {build: true}) + " " + plan, ...(Array.isArray(first) ? first : [pass("first", first)]), ...(Array.isArray(sections) ? sections : [pass("sections", sections)]), ...[polish].flat().map(t => pass("polish", t))].join(" ");
   /** A build has an hour and a half: with the ten minutes of the bench it would never come to the polish. */
@@ -427,14 +442,15 @@ try {
   if (want("ask")) {
     install(rosa);
     // Three questions at most; the answer reaches the next pass, and the build has not waited for it.
-    const asked = {...PLAN, visitor: [...PLAN.visitor, ...["Долго ли хлеб горячий?", "Успею ли к вечеру?"].map(question => ({question, by: "ask", ask: "Сколько печь держит жар?"}))]};
-    const r = order(build({plan: say("site_plan", asked), first: edit(1, HTML()) + " " + look + " #sleep=4", sections: "#promptdump=p.txt " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), eyes: ""}), options());
+    const drawnBy = (b, data) => { const next = onBrief(b, data); return next.look ? {...next, look: {...next.look, manner: {code: "editorial", photo: false, figures: true, say: "редакционная", prompt: "Flat."}}} : next; }, asked = {...PLAN, art: ART_, visitor: [...PLAN.visitor, ...["Долго ли хлеб горячий?", "Успею ли к вечеру?"].map(question => ({question, by: "ask", ask: "Сколько печь держит жар?"}))]};
+    const r = order(build({plan: say("site_plan", asked) + " " + say("site_plan", asked), first: edit(1, HTML()) + " " + look + " #sleep=4", sections: "#promptdump=p.txt " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), eyes: ""}), options({onBrief: drawnBy}));
     await deliver(r, TERM);
     await waitFor(() => r.briefs?.some(b => b.questions), PATIENCE, "the questions");
     ok(r.briefs.filter(b => b.questions).length === 1 && r.briefs.find(b => b.questions).questions.join() === "Сколько печь держит жар?", "asked once, the same question is not repeated: " + JSON.stringify(r.briefs.find(b => b.questions).questions));
     r.notes = ["Ответ на вопросы: жар держится до вечера"];
     await waitFor(() => r.finish, PATIENCE, "the end");
     ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)) && !/ответьте: Сколько печь/.test(r.finish.text), "the answer is in the order of the next pass, and he is not asked again");
+    ok(r.briefs.find(b => b.art)?.art.technique === ART_.technique && /## Рисунки\n- линогравюра/.test(readFileSync(join(folder(r), "plan.md"), "utf8")), "the hand of the pictures is kept by the service");
     ok(/Долго ли хлеб горячий\? — спросить хозяина: Сколько печь держит жар\?/.test(readFileSync(join(folder(r), "plan.md"), "utf8")) && /торты\? — без ответа: пекарня/.test(readFileSync(join(folder(r), "plan.md"), "utf8")), "how every question is closed is kept for the studio");
   }
 
@@ -444,7 +460,7 @@ try {
     // What decides at the first glance is asked for once; a question other eyes have found no answer to becomes a section, and it is no invention; the owner's one goes to him.
     install(rosa);
     const line = "Хлеб остаётся свежим, если хранить его в тканевом мешке.", answer = '<section data-part="otvet-1" data-common="Как хранить хлеб?"><h2>Как хранить хлеб</h2><p>' + line + "</p></section>", lacks = [{question: "Как хранить хлеб?", known: "everyone"}, {question: "Почём буханка?", known: "owner", ask: "Сколько стоит буханка ржаного?"}];
-    const poor = HTML().replace('<div class="own">7:00–21:00</div>', '<div class="own">Огонь к утру</div>'), deed = structuredClone(PLAN), r = (deed.pages[0].sections[1].act = "Позвонить и отложить", await go(build({plan: say("site_plan", deed), sections: [edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), "#promptdump=s.txt " + edit(1, HTML("", BREAD.replace("</p>", '</p><a href="tel:+74951112233">Позвонить и отложить</a>')))].map(t => pass("sections", t)), first: [edit(1, poor) + " " + look, "#promptdump=p.txt " + edit(1, HTML()) + " " + look].map(t => pass("first", t)), eyes: on("first", say("findings", {items: []})) + " " + on("full", say("findings", {decide: lacks, items: three, unused: ""})), polish: edit(1, HTML(TALL, BREAD + answer)), choice: "#choose=high"}), options()));
+    const poor = HTML().replace('<div class="own">7:00–21:00</div>', '<div class="own">Огонь к утру</div>'), deed = structuredClone(PLAN), r = (deed.pages[0].sections[1].act = "Позвонить и отложить", await go(build({plan: say("site_plan", deed) + " " + say("site_plan", deed), sections: [edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), "#promptdump=s.txt " + edit(1, HTML("", BREAD.replace("</p>", '</p><a href="tel:+74951112233">Позвонить и отложить</a>')))].map(t => pass("sections", t)), first: [edit(1, poor) + " " + look, "#promptdump=p.txt " + edit(1, HTML()) + " " + look].map(t => pass("first", t)), eyes: on("first", say("findings", {items: []})) + " " + on("full", say("findings", {decide: lacks, items: three, unused: ""})), polish: edit(1, HTML(TALL, BREAD + answer)), choice: "#choose=high"}), options()));
     ok(/на первом экране нет того, что решает с первого взгляда: «7:00–21:00»/.test(prompt(r)), "the few words of the first glance: " + prompt(r).slice(-400));
     ok(/в разделе нет действия — hleb \(«Позвонить и отложить»\)/.test(readFileSync(join(draft(r), "s.txt"), "utf8")), "the action is asked for where he makes up his mind");
     ok(text(1).includes(line) && /Чего не хватило, чтобы решиться: Как хранить хлеб\? \(общие знания\)/.test(readFileSync(join(folder(r), "krug-1", "nahodki.md"), "utf8")), "the polish has added what was missing");
