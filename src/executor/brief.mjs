@@ -146,6 +146,15 @@ async function sources(s) {
   return {words: words.map(String), heard: [...words, ...s.fileWords.texts, ...s.fileWords.site].map(String), files: s.fileWords.texts, pictures: s.fileWords.pictures};
 }
 
+/**
+ * What a claim of the site may rest on (claims.mjs): his words, his files, the contacts of his site and of the brief, what was read from his picture. Not the lists of the brief:
+ * half of an entry may be the engine's own words, and an invention would prove itself.
+ */
+export async function groundTexts(s) {
+  const {heard} = await sources(s);
+  return [...heard, ...Object.entries(s.brief?.fields ?? {}).filter(([field, f]) => f.from === "said" && (/^(contact\.|content\.date|about\.name)/.test(field) || /^прочитано с картинки/.test(f.check ?? ""))).map(([, f]) => typeof f.value === "string" ? f.value : JSON.stringify(f.value))];
+}
+
 /** Everything he has said, in the chat and into the brief: what a subject must come from. */
 export async function personWords(s) {
   const {words} = await sources(s);
@@ -168,7 +177,7 @@ const allowed = s => !!s.brief.build || (s.run.auto && !s.brief.button);
 /** «Без картинок» is a refusal; «фото нет» is not: then they are made. */
 const NO_PICTURES = /без (всяких |лишних |ваших |никаких )?(рисунк|картин|иллюстрац|фото|изображ)|(рисунк|картин|иллюстрац|изображени|фотограф)\S* не (надо|нужн|хо)|не (надо|нужн\S*|хочу) (рисунк|картин|иллюстрац|фото|изображ)|(только|одним|просто) текст/i;
 const LOOKS = [
-  {fields: ["look.mood", "look.avoid"], find: /тепл|уют|душев|пафос|спокой|тих[оаи]|ярк|смел|дерзк|громк|строг|сдержан|делов|солидн|лаконич|минимал|прост[оы]|воздуш|нежн|весел|игрив|легк|классич|старин|винтаж|современ|технич|модн|стильн|премиал|дорого(?![а-я])|роскош|скучн|шаблон/i},
+  {fields: ["look.mood", "look.avoid"], find: /тепл|уют|душев|пафос|спокой|свеж|прохлад|бодр|тих[оаи]|ярк|смел|дерзк|громк|строг|сдержан|делов|солидн|лаконич|минимал|прост[оы]|воздуш|нежн|весел|игрив|легк|классич|старин|винтаж|современ|технич|модн|стильн|премиал|дорого(?![а-я])|роскош|скучн|шаблон/i},
   {fields: ["look.tone", "look.colors", "look.hue"], find: /светл|темн|цвет[аео]|бел(ый|ое|ая)|черн(ый|ое|ая)|зелен|син(ий|ее|яя)|голуб|красн|желт|оранж|фиолет|розов|бежев|серы?й|пастел/i},
   {fields: ["look.font"], find: /шрифт|букв|с засечк/i},
   {fields: ["photos", "look.drawing"], find: NO_PICTURES},
@@ -186,6 +195,9 @@ export function wishes(words, has, known = null) {
   }
   return [...new Set(out)].slice(0, 5);
 }
+
+/** «Свежо» about the site, not fresh bread: sentences of the person. */
+export const freshWords = words => words.join("\n").split(/[.!?;\n]+/).map(s => s.trim()).filter(s => { const t = s.toLowerCase().replace(/ё/g, "е"); return /(^|[^а-я])свежо(?![а-я])/.test(t) || (WISH.test(t) && /свеж(?!\S*\s+(хлеб|выпеч|зерн|бул|ягод|рыб|овощ|фрукт|обжар|помол|цвет[ыо]))|прохлад|бодр/.test(t)); }).map(s => s.slice(0, 200)).slice(0, 3);
 
 const PLAIN = /^(один|одна|свой|своя|первый|первая|главн|крупн|больш|маленьк|интерактив|блок|сайт|страниц|посетител|гост|клиент|работ|проект|услуг|событ|врем|годам?|года|день|дням?|часам?|этапам?|истори|который|которая|чтобы|можно|через|между|вместо|когда|самого|одной|одним|после|нужн|видно|сразу)/;
 /** Why the idea is not one of its own, null — it is: it begins as every site of the kind has it, or nothing in it is from the words of the person. */
@@ -245,6 +257,9 @@ export async function siteBrief(s, args, {note}) {
   if (args.build) {
     const value = field => set.findLast(one => one.field === field)?.value ?? s.brief.fields?.[field]?.value, {words} = await sources(s);
     // Said once a run: the engine may know better, and a second word of the program would only cost a turn.
+    // «Свежо» has its colours, «спокойно» alone has others: both words go into the mood (cms-ai-service, SiteLook).
+    const fresh = !s.wishesTold && s.brief.moodsAll?.includes("fresh") && value("look.mood")?.length && !value("look.mood").includes("fresh") ? freshWords(words) : [];
+    if (fresh.length) { s.wishesTold = true; return {refused: "Человек сказал: " + fresh.map(t => "«" + t + "»").join("; ") + ". Добавь в look.mood настроение fresh (from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
     const missed = s.wishesTold ? [] : wishes(words, field => value(field) !== undefined && value(field) !== null, s.brief.fieldsAll);
     if (missed.length) { s.wishesTold = true; return {refused: "Вид ещё не выбран, а человек говорил о нём: " + missed.map(t => "«" + t + "»").join("; ") + ". Запиши это (look.mood, look.avoid, look.tone, look.colors, look.font" + (s.brief.pictures === undefined ? "" : ", photos, look.drawing") + "; from: \"said\") и вызови build снова. Это не о сайте — просто вызови build ещё раз."}; }
     // What is only his — the reason to make this very site — is not lost between the chat and the brief. Once a run, as the wishes.
@@ -289,6 +304,8 @@ export async function refreshBrief(s) {
 /** What the person has said himself, as one text: never taken for a factory value or an example (site-rules.mjs), whatever it looks like. */
 export const saidText = s => Object.values(s.brief?.fields ?? {}).filter(f => f.from === "said").map(f => typeof f.value === "string" ? f.value : JSON.stringify(f.value)).join("\n");
 
+const titled = (b, lists) => lists.flatMap(name => b.fields?.["content." + name]?.value ?? []).flatMap(i => plain(i) ? [i.title, i.place] : [i]).filter(t => typeof t === "string" && t);
+
 /** What of the brief the check compares the site with (site-rules.mjs, judgeBrief); null — there is no site made by it yet. */
 export function expected(s) {
   const b = s.brief;
@@ -296,5 +313,5 @@ export function expected(s) {
   const v = field => b.fields?.[field]?.value ?? null, on = rule => !b.off?.includes(rule);
   return {kind: b.kind, scenes: s.building && on("scenes") ? b.scenes ?? [] : [], thought: on("heading") ? v("pages.heading") : null, fonts: on("fonts") && !v("look.font") ? b.look.fonts : null, motion: on("motion") ? b.look.motion : null, hero: on("hero") ? b.look.hero : null, own: on("own") ? v("pages.own") : null,
     drawing: b.look.drawing ?? null, made: b.look.manner ? [...(s.pictures?.values() ?? [])].filter(p => p.url).map(p => ({url: p.url, width: p.width, height: p.height, focus: p.focus})) : null, bare: v("look.drawing") === "none", subject: v("pages.drawing"), figures: [...numbersIn(saidText(s)).all],
-    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), secrets: s.privateFacts ?? [], building: !!s.building};
+    name: on("heading") && !["resume", "portfolio", "event"].includes(b.kind) ? v("about.name") : null, phone: v("contact.phone"), email: v("contact.email"), messenger: v("contact.messenger"), act: b.act ?? null, action: b.action ?? null, address: v("contact.address"), hours: v("contact.hours"), date: v("content.date"), facts: JSON.stringify(Object.values(b.fields ?? {}).map(f => f.value)), names: [v("about.name"), v("contact.address"), v("contact.hours"), v("content.date"), ...titled(b, ["goods", "services", "works", "program", "experience", "education", "skills"])].filter(Boolean), goods: [...titled(b, ["goods"]), ...titled(b, ["services"])], secrets: s.privateFacts ?? [], building: !!s.building};
 }

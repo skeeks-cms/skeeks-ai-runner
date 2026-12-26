@@ -9,7 +9,8 @@ import {withoutFiles} from "./brief.mjs";
 import {drawnLine} from "./drawing.mjs";
 import {picturesLine, picturesOver} from "./site-pictures.mjs";
 import {briefLines, sectionsAsked} from "./brief-turn.mjs";
-import {checkState, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
+import {claimsAsked} from "./everywhere.mjs";
+import {checkState, claimsLine, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {keepLimits, troubleText} from "../folder/limits.mjs";
@@ -537,11 +538,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     await (s.acting ?? null);
     checked = s.siteChanged?.size ? await run.step(async () => finalCheck(s, {unavailable: await browserUnavailable(s.options.browser ?? {})}), 0) : null;
     if (run.notes.length && turns < 6 && !s.pending) continue;
-    if (!checked?.fresh.length || (s.siteContinued | 0) >= rounds() || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
+    if (!(checked?.fresh.length || checked?.unsaid?.length) || (s.siteContinued | 0) >= rounds() || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
     s.siteContinued = (s.siteContinued | 0) + 1;
     turns++;
-    run.event("Исправляю ошибки, которые нашла проверка сайта", "thinking");
-    const former = answer, text = run.hide(continuation(checked.engine, s.siteContinued >= rounds()));
+    run.event(checked.fresh.length ? "Исправляю ошибки, которые нашла проверка сайта" : "Убираю с сайта то, чего вы не говорили", "thinking");
+    const former = answer, text = run.hide(continuation(checked.engine ?? [], s.siteContinued >= rounds(), checked.unsaid));
     try { answer = await again(text, text); }
     catch (error) {
       // The work was done before this turn: a trouble of the engine here does not take its answer away.
@@ -552,8 +553,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   }
   picturesOver(s);
   await sectionsAsked(s);
+  await claimsAsked(s);
   if (s.building) answer = withoutFiles(answer);
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
-  const lines = [picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  const lines = [picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, claimsLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   return lines.length ? [answer.slice(0, 6000 - 1000 * lines.length), ...lines].join("\n\n") : answer.slice(0, 6000);
 }

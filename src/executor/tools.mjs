@@ -270,9 +270,9 @@ export function runTools(s) {
     ...(site ? [{
       name: "site_check",
       description: "Проверить сайт проекта программой, на телефоне и компьютере: прокрутка вбок, битые ссылки и картинки, ошибки скриптов, контраст, один h1, название и описание для поиска, временные тексты, меню, формы. " +
-        "Отвечает списком ошибок: страница, что не так, как исправить. Без параметров — изменённые страницы и страницы меню; pages — только эти пути (и неопубликованные); path — HTML-файл из рабочей папки до отправки на сайт. Исправь ошибки и проверь снова.",
-      inputSchema: object({pages: {type: "array", maxItems: 30, items: {type: "string"}}, path: {type: "string"}}),
-      async call({pages, path}) {
+        "Отвечает списком ошибок: страница, что не так, как исправить. Без параметров — изменённые страницы и страницы меню; pages — только эти пути (и неопубликованные); path — HTML-файл из рабочей папки до отправки на сайт. Исправь ошибки и проверь снова." + (s.brief ? " grounds — [{text — фраза сайта из ответа проверки, quote — дословные слова человека, из которых она следует}]." : ""),
+      inputSchema: object({pages: {type: "array", maxItems: 30, items: {type: "string"}}, path: {type: "string"}, ...(s.brief ? {grounds: {type: "array", maxItems: 12, items: {type: "object", additionalProperties: false, required: ["text", "quote"], properties: {text: {type: "string", maxLength: 600}, quote: {type: "string", maxLength: 600}}}}} : {})}),
+      async call({pages, path, grounds}) {
         if (!s.options.browser?.check) return refuse("Браузер на исполнителе не настроен: проверить сайт программой нельзя. Скажи в ответе, что проверка не выполнена.");
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить сайт сейчас нельзя. Скажи в ответе, что проверка не выполнена.");
@@ -280,7 +280,7 @@ export function runTools(s) {
         if (path && pages) return refuse("Укажи одно: pages или path.");
         const done = path ? await withDraft(s, cleanPath(path), local => siteCheck(s, {local})) : null;
         if (!path) note("Проверяю страницы сайта на телефоне и компьютере");
-        const {text, refused} = done ?? await siteCheck(s, {pages, compare: kit ? (html, at) => referencesOf(s, kit, html, at) : null});
+        const {text, refused} = done ?? await siteCheck(s, {pages, grounds: Array.isArray(grounds) ? grounds.filter(g => typeof g?.text === "string" && typeof g?.quote === "string") : [], compare: kit ? (html, at) => referencesOf(s, kit, html, at) : null});
         return refused ? refuse(refused) : text;
       },
     }] : []),

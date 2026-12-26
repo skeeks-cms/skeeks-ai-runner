@@ -7,7 +7,8 @@ import * as probe from "./page-probe.mjs";
 import {DRAWING_LIMITS} from "./drawing.mjs";
 import {picturesState, resumePictures} from "./site-pictures.mjs";
 import {foreignOn, judge, judgeBrief, judgeBriefSite, judgeSite, leavingLine, merge, pageError, report, verdict} from "./site-rules.mjs";
-import {expected, refreshBrief, saidText} from "./brief.mjs";
+import {expected, groundTexts, refreshBrief, saidText} from "./brief.mjs";
+import {CLAIM_LIMITS, claimsOf, grounded, keyOf} from "./claims.mjs";
 
 /**
  * The check of the project's site by a program (README, «Проверка сайта»; owner's decision 24.12.2026): its pages are opened as a
@@ -77,12 +78,14 @@ export function pageChanged(s, {tool, path, former = []}) {
 }
 
 /** For the checkpoint: a run that goes on after a restart knows what it has changed, though not how it looked. */
-export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, pictures: picturesState(s), colour: s.pictureColour, changed: [...(s.siteChanged ?? [])].slice(0, 60), checks: s.siteChecks ?? 0, continued: s.siteContinued | 0} : undefined;
+export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, pictures: picturesState(s), colour: s.pictureColour, changed: [...(s.siteChanged ?? [])].slice(0, 60), claims: s.claimsTold || undefined, grounds: s.grounds?.size ? [...s.grounds].slice(0, 40) : undefined, checks: s.siteChecks ?? 0, continued: s.siteContinued | 0} : undefined;
 export function resumeCheck(s, state) {
   if (!state || typeof state !== "object") return;
   s.siteChanged = new Map((Array.isArray(state.changed) ? state.changed : []).filter(item => Array.isArray(item) && pathGiven(item[0])).map(([path, info]) => [path, {created: info?.created === true, was: pathGiven(info?.was) ? info.was : path}]));
   s.siteChecks = Number(state.checks) | 0;
   s.siteContinued = Number(state.continued) | 0;
+  s.claimsTold = state.claims === true;
+  if (Array.isArray(state.grounds)) s.grounds = new Set(state.grounds.map(String).slice(0, 40));
   s.building = state.building === true && !!s.brief;
   resumePictures(s, state.pictures);
   if (["full", "accent"].includes(state.colour)) s.pictureColour = state.colour;
@@ -136,7 +139,7 @@ async function look(s, jobs, {site, signal, until, local = null}) {
         if (job.leaving) { if (facts.brief && foreignOn(site.brief, facts, facts.brief, {page: job.path, view: job.view})) site.foreign.add(job.path); continue; }
         facts.gone = job.gone ?? [];
         findings.push(...judge(facts, {page: job.path, view: job.view, site: {...site, own}, file: !!local}));
-        if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); if (job.view === "desktop") { site.scenes?.push(...facts.brief.scenes); site.pressed?.push(...facts.brief.pressed ?? []); } }
+        if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); if (job.view === "desktop") { site.scenes?.push(...facts.brief.scenes); site.pressed?.push(...facts.brief.pressed ?? []); site.told?.push({page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path, lines: [...facts.lines, ...facts.aside]}); } }
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         const heavy = guard?.over();
@@ -290,13 +293,43 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   if (compare) for (const job of jobs) if (job.view === "desktop" && job.html) Object.assign(job, await compare(job.html, job.path).catch(error => { if (error instanceof Stop) throw error; return {}; }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
-  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, scenes: want ? [] : null, pressed: want ? [] : null, foreign: new Set(), said: saidText(s)};
+  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, scenes: want ? [] : null, pressed: want ? [] : null, foreign: new Set(), said: saidText(s), told: [], names: around.names};
   const seen = await look(s, jobs, {site, signal, until});
   for (const [path, why] of seen.missed) if (!leaving.has(path)) missed.set(path, why);
   s.run.log.info("site.check", {run: s.run.id, pages: pages.length, missed: missed.size || undefined, seconds: Math.round((Date.now() - started) / 100) / 10, memoryMb: seen.peak || undefined});
   // Whether something is missing on the whole site is told only when the whole site was looked at.
   const lacking = want && menuWanted && !missed.size ? judgeBriefSite(want, site.texts, site.scenes, site.pressed) : [];
-  return {findings: [...seen.findings, ...lacking, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until, leaving, foreign: [...site.foreign].map(path => leaving.get(path))};
+  const claims = want?.building && menuWanted && !missed.size ? claimsOf(site.told, await groundTexts(s), [want.thought]) : null;
+  if (claims) s.claims = claims.filter(c => c.kind === "promise" || !s.grounds?.has(keyOf(c.text)));
+  return {findings: [...seen.findings, ...lacking, ...promised(s, claims ?? []), ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until, leaving, foreign: [...site.foreign].map(path => leaving.get(path))};
+}
+
+/** A promise he has not given is an error: a visitor comes and asks for it. With its ground named by the engine it is an error no more, the person is still told of it. */
+const promised = (s, claims) => claims.filter(c => c.kind === "promise" && !s.grounds?.has(keyOf(c.text))).slice(0, CLAIM_LIMITS.errors).map(c => ({id: "promise " + keyOf(c.text), level: "error", rule: PROMISE, page: c.page, view: null, common: false, brief: true,
+  what: "обещание, которого человек не давал: «" + c.text.slice(0, 200) + "»", fix: "убери обещание или скажи только то, что он сказал сам; если он это говорил другими словами — site_check с grounds: [{text, quote — его дословный отрывок}]"}));
+const PROMISE = "бриф: обещание";
+/** Everything else he has not said, for the engine: once a build, and never an error — the program cannot tell a paraphrase from an invention. */
+function unsaid(s) {
+  const list = s.claimsTold ? [] : (s.claims ?? []).filter(c => c.kind !== "promise").slice(0, CLAIM_LIMITS.given);
+  if (list.length) s.claimsTold = true;
+  return list.map(c => ({page: c.name, text: c.text.slice(0, 200)}));
+}
+const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Второй раз не назову, а что останется — покажу человеку.";
+/** The line of the answer: up to five sentences word for word, with the page. */
+export function claimsLine(s) {
+  const list = s.building ? s.claims ?? [] : [], page = c => " (" + (c.page === "/" ? "главная страница" : "страница «" + String(c.name).slice(0, 40) + "»") + ")";
+  if (!list.length) return null;
+  return "Проверьте на сайте: этого не было в ваших сообщениях — " + list.slice(0, CLAIM_LIMITS.told).map(c => "«" + (c.text.length > 130 ? c.text.slice(0, 127).trimEnd() + "…" : c.text) + "»" + page(c)).join("; ") + (list.length > CLAIM_LIMITS.told ? "; и ещё " + (list.length - CLAIM_LIMITS.told) : "") + "."
+    + (s.claimsButton === "now" ? " Убрать их можно кнопкой ниже." : s.claimsButton === "after" ? " Кнопка «Убрать с сайта» появится после снятия старых разделов." : "");
+}
+/** Grounds named by the engine: [what was not taken]. */
+async function groundsGiven(s, grounds) {
+  const texts = await groundTexts(s), no = [];
+  for (const {text, quote} of grounds) {
+    const claim = (s.claims ?? []).find(c => keyOf(c.text) === keyOf(text)) ?? (s.claims ?? []).find(c => keyOf(text).length > 20 && keyOf(c.text).startsWith(keyOf(text).slice(0, 180)));
+    if (claim && grounded(claim, quote, texts)) (s.grounds ??= new Set()).add(keyOf(claim.text)); else no.push("«" + String(text).slice(0, 80) + "»: " + (claim ? "такого отрывка об этом в словах человека нет" : "этой фразы среди названных нет"));
+  }
+  return no;
 }
 
 /** One check at a time on the machine. null — too many are waiting. */
@@ -318,11 +351,12 @@ function tired(s, merged) {
 }
 
 /** The tool: {pages?: [paths], path?: an HTML file of the draft}. Returns {text} or {refused}. `local` serves the file (tools.mjs). */
-export async function siteCheck(s, {pages, local, compare = null}) {
+export async function siteCheck(s, {pages, local, compare = null, grounds = []}) {
   const check = s.options.browser.check;
   if ((s.siteChecks ?? 0) >= check.perRun) return {refused: "За одно поручение можно проверить сайт не больше " + check.perRun + " раз. Закончи работу и честно скажи, какие ошибки остались: последнюю проверку сделает программа."};
   s.siteChecks = (s.siteChecks ?? 0) + 1;
   const signal = s.run.stepAbort?.signal, left = check.perRun - s.siteChecks, rev = s.siteRev ?? 0;
+  const refusedGrounds = grounds.length ? await groundsGiven(s, grounds) : [];
   const done = await inLine(s, async () => {
     if (!local) return run(s, pages?.length ? pages : [...(s.siteChanged?.keys() ?? [])], {signal, must: pages ?? [], menuWanted: !pages?.length, compare});
     const seen = await look(s, ["phone", "desktop"].map(view => ({path: local.name, view, html: local.html})), {site: {menu: false, said: saidText(s)}, signal, until: Date.now() + check.timeoutSeconds * 1000, local});
@@ -331,7 +365,8 @@ export async function siteCheck(s, {pages, local, compare = null}) {
   if (!done) { s.siteChecks--; return {refused: "Проверка сайта сейчас занята другими поручениями: повтори через минуту."}; }
   if (!local) s.siteLast = {rev, ...done};
   const {remarks, ...rest} = report(tired(s, merge(done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine(done.foreign ?? []);
-  return {text: JSON.stringify({...rest, remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
+  const news = local ? [] : unsaid(s);
+  return {text: JSON.stringify({...rest, ...(news.length ? {unsaid: {about: UNSAID, list: news}} : {}), ...(refusedGrounds.length ? {groundsNotTaken: refusedGrounds} : {}), remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
 }
 
 /**
@@ -369,7 +404,8 @@ export async function finalCheck(s, {unavailable = null} = {}) {
       const label = page => { const name = now.names.get(page); return name ? "«" + name.slice(0, 40) + "»" : page; };
       const missed = changed.filter(path => now.missed.has(path)), told = {fresh: merge(fresh, label), old: merge(old.filter(f => !fresh.some(n => n.id === f.id)), label)};
       if (!changed.length && !now.pages.length) return {line: going, fresh: []};
-      return {line: [verdict({...told, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), going].filter(Boolean).join(" "), fresh: told.fresh, engine: merge(fresh)};
+      const mine = told.fresh.filter(f => f.rule !== PROMISE);
+      return {line: [verdict({...told, fresh: mine, aside: told.fresh.length - mine.length, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), going].filter(Boolean).join(" "), fresh: told.fresh, engine: merge(fresh), unsaid: s.building ? unsaid(s) : []};
     });
     return result ?? {line: verdict({failed: "сейчас проверяются другие сайты"}), fresh: []};
   } catch (error) {
@@ -380,6 +416,7 @@ export async function finalCheck(s, {unavailable = null} = {}) {
 }
 
 /** The order of the one more turn. */
-export const continuation = (found, last = true) => "## Проверка сайта после твоей работы\nПрограмма проверила страницы, которые ты изменил, и нашла ошибки, которых до этого поручения не было:\n" +
+export const continuation = (found, last = true, news = []) => "## Проверка сайта после твоей работы\n" + (found.length ? "Программа проверила страницы, которые ты изменил, и нашла ошибки, которых до этого поручения не было:\n" : "Ошибок программа не нашла.") +
   found.slice(0, 12).map(f => "- " + f.where + ": " + f.what + ". Как исправить: " + f.fix + ".").join("\n") +
-  "\nИсправь только эти ошибки, остальное не меняй. " + (last ? "Это последний заход: после него программа проверит страницы ещё раз и сама напишет человеку, что осталось." : "После этого программа проверит страницы ещё раз.") + " Не исправить — скажи почему. Закончи итогом по всему поручению; о самой проверке не пиши.";
+  (news.length ? "\n\n" + UNSAID + "\n" + news.map(c => "- " + c.page + ": «" + c.text + "»").join("\n") + "\n" : "") +
+  "\nИсправь только " + (found.length ? "эти ошибки" + (news.length ? " и эти фразы" : "") : "эти фразы") + ", остальное не меняй. " + (last ? "Это последний заход: после него программа проверит страницы ещё раз и сама напишет человеку, что осталось." : "После этого программа проверит страницы ещё раз.") + " Не исправить — скажи почему. Закончи итогом по всему поручению; о самой проверке не пиши.";
