@@ -89,6 +89,16 @@ export async function keepBest(s, target) {
   return key;
 }
 
+/** The person has seen the site and may have had it changed meanwhile: as it is now, it is the state to go from. */
+export async function rebase(s, target) {
+  for (const kept of s.touched?.values() ?? []) {
+    const record = await read(s, target, kept.family + "_get", {id: kept.id});
+    for (const field of Object.keys(kept.wrote)) kept.wrote[field] = print(fieldOf(record, field));
+    kept.meant = {};
+  }
+  return keepBest(s, target);
+}
+
 /**
  * Puts it back. `closing` — the run is being stopped: the service lets only this through. Returns {done: records put back, left: [what could not be]}.
  */

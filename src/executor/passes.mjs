@@ -4,8 +4,8 @@ import {join} from "node:path";
 import {Stop} from "./run.mjs";
 import {read} from "./acts.mjs";
 import {personWords, refreshBrief} from "./brief.mjs";
-import {backToBest, keepBest, reconcile, resumeTouched, touchedState} from "./best.mjs";
-import {calmly, choose, findingsText, lookAt, shotsOf, sift} from "./review.mjs";
+import {backToBest, keepBest, rebase, reconcile, resumeTouched, touchedState} from "./best.mjs";
+import {calmly, chooseAll, findingsText, lookAt, lookAtAll, shotsOf, sift} from "./review.mjs";
 import {checkState, errorsNow, pageChanged, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
 import {planText} from "./site-plan.mjs";
 
@@ -22,8 +22,15 @@ import {planText} from "./site-plan.mjs";
  *
  * On only when the service says so (agentStart.brief.passes), for a site not made yet, in a run that changes the site by itself.
  */
+/** `rounds` is what a site is made with when nobody has chosen; the service sends the choice of the employee (SiteLevel). */
 export const PASS_LIMITS = {rounds: 2, errors: 12, pictures: {first: 2, polish: 5}, seconds: {again: 900, review: 1200, polish: 720, end: 360}};
 const FILE = "skeeks-build.json", TITLES = {plan: "Продумываю сайт", first: "Собираю первый экран", sections: "Собираю остальные разделы и страницы", review: "Смотрю на сайт свежим взглядом", polish: "Довожу слабые места"};
+/** {rounds, light — a round is worth more than the bad ones, watch — every pass is shown and waited for}. */
+export const levelOf = s => { const given = s.brief?.passes ?? {}, rounds = Number(given.rounds); return {rounds: Number.isInteger(rounds) && rounds >= 0 && rounds <= 8 ? rounds : PASS_LIMITS.rounds, light: given.light === true, watch: given.watch === true}; };
+/** The studio's own build: nothing is counted but the time, the memory and whether a round has helped (the owner, 26.12.2026). */
+export const unbounded = s => s.brief?.unbounded === true && (!!s.building || !!s.brief.build);
+/** How many pictures a build may have in all. */
+export const pictureLimit = s => { const own = s.brief?.passes?.pictures; return Number.isInteger(own) && own >= 0 ? own : unbounded(s) ? Infinity : (Number(s.brief?.pictureLimit) || 8) + pictureRoom(s); };
 const left = s => (s.run.deadlineAt - Date.now()) / 1000;
 
 const able = s => !!s.brief?.passes && s.run.auto && !!s.run.targets.site && !!s.blobs && !!s.options.browser?.check;
@@ -45,7 +52,8 @@ export async function openBuild(s, home, messageId) {
   try { kept = JSON.parse(await readFile(s.buildFile, "utf8")); } catch {}
   if (kept?.version !== 1 || !kept.passes || kept.site !== s.run.targets.site.origin || kept.passes.now === "end") return false;
   s.buildKept = kept;
-  if (kept.order !== messageId) return false;
+  // Shown to the person and waiting: his button goes on, whatever order it is.
+  if (kept.order !== messageId && !(kept.passes.paused && s.brief.build)) return false;
   resume(s, kept);
   // The usage of a delivery that crashed: its checkpoint was never written.
   return {usage: kept.run === s.run.id ? kept.usage : null};
@@ -91,7 +99,7 @@ export function passRefusal(s, what, args = {}) {
   if (p.now === "plan") return p.plan ? "План принят, заход окончен: закончи ответ одной строкой. Следующий начнёт программа." : "Сейчас заход «разбор и план»: сайт пока не меняй и картинок не заказывай. Пришли site_plan.";
   if (what === "site_compose") return "Сайт собирается по плану своими страницами, без site_compose.";
   if (what === "site_pictures" && p.now === "first" && (s.pictures?.size ?? 0) + (args.items?.length ?? 0) > PASS_LIMITS.pictures.first) return "Сейчас заход «первый экран»: закажи только его картинку. Остальные — в следующем заходе, когда видно, что манера удалась.";
-  if (what === "site_pictures" && p.now === "polish" && orderedNow(s) + (args.items?.length ?? 0) > PASS_LIMITS.pictures.polish) return "За доводку можно создать не больше " + PASS_LIMITS.pictures.polish + " картинок, уже заказано " + orderedNow(s) + ". Остальное покажи вёрсткой.";
+  if (what === "site_pictures" && p.now === "polish" && !unbounded(s) && orderedNow(s) + (args.items?.length ?? 0) > PASS_LIMITS.pictures.polish) return "За доводку можно создать не больше " + PASS_LIMITS.pictures.polish + " картинок, уже заказано " + orderedNow(s) + ". Остальное покажи вёрсткой.";
   return null;
 }
 const orderedNow = s => Math.max(0, (s.pictures?.size ?? 0) - (s.passes.pictured ?? 0));
@@ -105,14 +113,15 @@ const looked = s => ["phone", "desktop"].every(view => s.passSeen?.get("/|" + vi
 
 const HEAD = {plan: "разбор и план", first: "первый экран", sections: "разделы и страницы", polish: "доводка"};
 const order = (pass, lines) => "## Заход: " + HEAD[pass] + "\n" + lines.filter(Boolean).join("\n");
-const RULES = "Правило правды прежнее: цены, отзывы, сроки, места, люди и работы — только из слов человека. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
+const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цифр, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
 const ORDERS = {
   plan: s => order("plan", [
     "Сайт пока не меняй, картинок не заказывай. Подумай, чем это дело можно показать так, чтобы посетитель удивился и понял.",
     "1. Человек прислал образец — посмотри его и выпиши приёмы: чем он показывает главное, как чередуются разделы, как поданы цифры, что можно нажать. Бери приёмы, а не вид, тексты, картинки и цвета. Образца нет — ищи в словах человека: что здесь можно увидеть в разрезе, пройти, сравнить, выбрать, посчитать.",
     "2. Придумай три разные главные сцены. Сцена — это сам предмет дела, с которым что-то происходит, а не картинка рядом с текстом. Выбери ту, где посетитель понимает или решает, а не просто смотрит.",
     "3. Разложи факты по разделам, у каждого свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
-    "4. Страница — отдельный вопрос посетителя, на который у человека есть хотя бы три своих факта, или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
+    "Факт человека — основа. Где его мало, чтобы посетитель решился, добавь раздел из общих знаний о предмете: сравнение, как выбрать, частый вопрос, порядок, непонятное слово. У такого раздела вместо facts — common, вопрос посетителя; facts можно добавить к нему. Не пересказывай очевидное: раздел нужен, если без него труднее решиться.",
+    "4. Страница — отдельный вопрос посетителя, на который есть не меньше трёх опор: факты человека, хотя бы один, и разделы из общих знаний. Или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
     "5. Чего не хватает, чтобы посетитель решился (сколько ехать, кому подойдёт, чем отличается), — до трёх коротких вопросов в ask. Не спрашивай того, что уже сказано, и личного.",
     "Навыки о виде прочитай сейчас: они понадобятся во всех заходах. Затем пришли site_plan и закончи ответ одной строкой."]),
   first: s => order("first", [
@@ -125,6 +134,7 @@ const ORDERS = {
     "План: " + planText(s.passes.plan),
     "Первый экран принят, его не переделывай. Собери остальное по плану: разделы главной, другие страницы, подвал.",
     "- Закажи все остальные картинки одним вызовом, в той же манере, и верстай, не дожидаясь.",
+    "- Раздел из общих знаний помечай ещё и data-common=\"вопрос из плана\".",
     "- Каждый раздел плана помечен data-part=\"id\". Приём из плана должен быть виден: не заменяй его карточками и таблицей.",
     "- Посмотри каждую страницу целиком на телефоне и компьютере, исправь. Затем site_check.",
     "- Ненужные старые разделы — site_sections_off, один раз.", RULES,
@@ -207,7 +217,7 @@ export async function runPasses(s, kit, answer = "") {
   };
   /** The pass, and once more with what the program has found. Returns what is left. */
   const pass = async (gate, more = "") => {
-    run.event(TITLES[p.now] + (p.now === "polish" && p.round > 1 ? ": второй круг" : ""), "step");
+    run.event(TITLES[p.now] + (p.now === "polish" && p.round > 1 ? ", круг " + p.round : ""), "step");
     p.begun = true;
     await saveBuild(s);
     let said = await launch(ORDERS[p.now](s) + more), wrong = await gate();
@@ -220,13 +230,30 @@ export async function runPasses(s, kit, answer = "") {
   };
   const words = async () => (await personWords(s)).join("\n").slice(0, 7000);
 
+  /** «Покажи и жди меня»: the run is over and its place on the machine is free; the button goes on from the file, and what he has had changed in the chat meanwhile is the new ground. */
+  const pause = async next => {
+    if (!levelOf(s).watch) return false;
+    p.paused = true;
+    await saveBuild(s);
+    await run.bridge("agentBrief", {paused: next});
+    run.log.info("passes.paused", {run: run.id, next});
+    return true;
+  };
+  const paused = () => ({answer: shown(s, p, s.site?.url || site.origin), line: null, paused: true});
+
   try {
+    if (p.paused) {
+      p.paused = false;
+      if (p.ready) p.best = await rebase(s, site);
+      await run.bridge("agentBrief", {paused: null});
+    }
     await reconcile(s, site, pageChanged);
     for (;;) switch (p.now) {
       case "plan":
         if (!p.plan) { run.event(TITLES.plan, "step"); await saveBuild(s); await launch(ORDERS.plan(s)); }
         if (!p.plan) run.log.warn("passes.noplan", {run: run.id});
         await go("first");
+        if (p.plan && await pause("first")) return paused();
         break;
       case "first": {
         // Asked while the site is being made: nobody waits for the answer, it is taken at the border of a pass (notes).
@@ -243,6 +270,7 @@ export async function runPasses(s, kit, answer = "") {
         });
         if (s.siteChanged?.has("/")) run.event("Первый экран готов. Сайт уже можно открыть: " + (s.site?.url || site.origin) + " — он ещё меняется", "step");
         await go(s.pending ? "end" : "sections");
+        if (p.now === "sections" && await pause("sections")) return paused();
         break;
       }
       case "sections": {
@@ -265,24 +293,27 @@ export async function runPasses(s, kit, answer = "") {
         await run.bridge("agentBrief", {made: true}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("brief.made", {run: run.id, error}); });
         run.event("Сайт готов: " + (s.site?.url || site.origin) + ". Теперь довожу его", "step");
         await go("review");
+        if (levelOf(s).rounds && await pause("review")) return paused();
         break;
       }
       case "review": {
-        if (left(s) < PASS_LIMITS.seconds.review) { await go("end"); break; }
-        run.event(TITLES.review, "step");
-        p.round = 1;
-        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s)); return s.passShots?.length ? lookAt(s.passShots, await words(), {kind: "full", letters: lettersOf(s)}, kit.aside) : null; });
-        const {work, ask} = sift(seen?.items ?? [], s.brief);
-        p.reviews.push({round: 1, items: seen?.items ?? [], unused: seen?.unused ?? ""});
-        Object.assign(p, {work, unused: seen?.unused ?? "", ask: [...new Set(ask)].slice(0, 3)});
-        await evidence(s, "krug-1/nahodki.md", "# Взгляд со стороны\n\n" + (seen ? findingsText(seen.items) + (seen.unused ? "\n\nНе использовано: " + seen.unused : "") : "Не сдан."));
+        p.round ||= 1;
+        if (left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
+        run.event(TITLES.review + (p.round > 1 ? ", круг " + p.round : ""), "step");
+        const {light} = levelOf(s);
+        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question)}, kit.aside) : null; });
+        // The first look is worked off whole; a later one is only for what the level takes, and never for trifles.
+        const {work, ask} = sift((seen?.items ?? []).filter(f => p.round === 1 || f.weight === "heavy" || (light && f.weight === "light")).slice(0, 12), s.brief);
+        p.reviews.push({round: p.round, items: seen?.items ?? [], unused: seen?.unused ?? ""});
+        Object.assign(p, {work, unused: seen?.unused ?? "", ask: [...new Set([...p.ask ?? [], ...ask])].slice(0, 3)});
+        await evidence(s, "krug-" + p.round + "/nahodki.md", "# Взгляд со стороны\n\n" + (seen ? findingsText(seen.items) + (seen.unused ? "\n\nНе использовано: " + seen.unused : "") : "Не сдан."));
         await go(work.length ? "polish" : "end");
         break;
       }
       case "polish": {
         if (left(s) < PASS_LIMITS.seconds.polish) { await go("end"); break; }
         if (p.cutOff) await backToBest(s, site, p.best);
-        const before = s.passShots?.length ? s.passShots : await calmly(s, () => shotsOf(s, pagesOf(s))), least = p.errors ?? 0;
+        const before = s.passShots?.length ? s.passShots : await calmly(s, () => shotsOf(s, pagesOf(s), {all: unbounded(s)})), least = p.errors ?? 0;
         let more = 0;
         p.pictured = s.pictures?.size ?? 0;
         const rev = s.siteRev ?? 0;
@@ -290,7 +321,7 @@ export async function runPasses(s, kit, answer = "") {
         // Nothing was changed: there is nothing to choose from.
         if ((s.siteRev ?? 0) === rev) { await go("end"); break; }
         let after = null, choice = null;
-        if (more <= least) choice = await calmly(s, async () => { after = await shotsOf(s, pagesOf(s)); return before?.length && after?.length ? (run.event("Сравниваю прежний сайт и новый", "tool"), choose(before, after, await words(), kit.aside, undefined, lettersOf(s))) : null; });
+        if (more <= least) choice = await calmly(s, async () => { after = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return before?.length && after?.length ? (run.event("Сравниваю прежний сайт и новый", "tool"), chooseAll(before, after, await words(), kit.aside, lettersOf(s))) : null; });
         // Worse by the program or by other eyes — the former site; nobody could compare — the one without new errors stays.
         const keep = more <= least && choice?.better !== "before";
         p.choices.push({round: p.round, better: choice?.better ?? null, why: choice?.why ?? "", letter: choice?.letter ?? null, errors: [least, more], kept: keep ? "after" : "before"});
@@ -298,8 +329,11 @@ export async function runPasses(s, kit, answer = "") {
         run.log.info("passes.choice", {run: run.id, round: p.round, better: choice?.better ?? "none", kept: keep ? "after" : "before", errorsBefore: least, errorsAfter: more});
         if (keep) { p.answer = told || p.answer; p.errors = more; p.best = await keepBest(s, site); s.passShots = after; }
         else { run.event("Оставляю прежний вид: он лучше", "tool"); await backToBest(s, site, p.best); }
-        const rest = keep ? sift((choice?.left ?? []).filter(f => f.weight === "heavy"), s.brief).work : [];
-        if (rest.length && p.round < PASS_LIMITS.rounds && left(s) > PASS_LIMITS.seconds.review) { p.round++; Object.assign(p, {work: rest, unused: ""}); await go("polish"); break; }
+        // A round that has not made the site better is the last one, whatever is left: the next would only move things about.
+        const {rounds, light} = levelOf(s), helped = keep && choice?.better === "after", room = p.round < rounds && left(s) > PASS_LIMITS.seconds.review;
+        if (helped && room && light) { p.round++; await go("review"); if (await pause("review")) return paused(); break; }
+        const rest = helped ? sift((choice?.left ?? []).filter(f => f.weight === "heavy"), s.brief).work : [];
+        if (rest.length && room) { p.round++; Object.assign(p, {work: rest, unused: ""}); await go("polish"); if (await pause("polish")) return paused(); break; }
         await go("end");
         break;
       }
@@ -337,6 +371,14 @@ const firstOnly = page => ({...page, views: Object.fromEntries(Object.entries(pa
 async function undone(s, site, p, closing) {
   try { await (s.acting ?? null); return !(await backToBest(s, site, p.best, {closing})).left.length; }
   catch (error) { s.run.log.warn("passes.back.failed", {run: s.run.id, error: String(error?.message ?? error).slice(0, 300)}); return false; }
+}
+
+const NEXT = {first: "первый экран", sections: "остальные разделы и страницы", review: "взгляд со стороны и доводка", polish: "ещё один круг доводки"};
+/** What is shown while the build waits for the person. */
+function shown(s, p, url) {
+  const head = p.now === "first" ? "План сайта готов.\nГлавная сцена: " + p.plan.ideas[p.plan.chosen - 1].idea + ".\n" + p.plan.pages.map(page => "• " + page.name.trim() + ": " + page.sections.map(part => part.move.replace(/[.\s]+$/, "")).join("; ")).join("\n")
+    : p.now === "sections" ? "Первый экран готов: " + url : (p.answer || "Сайт готов: " + url).slice(0, 4500);
+  return head + "\n\nДальше — " + NEXT[p.now] + ". Посмотрите и нажмите «Дальше». Хотите что-то поправить сейчас — напишите сюда, а потом «Дальше».";
 }
 
 /** What the program tells the person beside the answer; null — nothing. */

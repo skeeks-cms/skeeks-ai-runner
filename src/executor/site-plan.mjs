@@ -4,7 +4,8 @@ import {shareOf} from "./scene-rules.mjs";
 /**
  * The plan of a site made in passes (README, «Сборка в заходах»): data, not a text. The engine writes it before the first change of the site, the program
  * takes it only when it stands on what the person has told: every section names its facts — a scene of the brief by its id or a field of the brief by its name —, no
- * scene is forgotten, neighbours are not made the same way, a page of its own has at least PAGE_FACTS facts. The number of sections and pages is nobody's aim.
+ * scene is forgotten, neighbours are not made the same way, a page of its own has at least PAGE_FACTS grounds, one of them his. A section may stand on what is known to everybody about the thing
+ * instead (common.mjs): then it names the question it answers. The number of sections and pages is nobody's aim.
  */
 export const PAGE_FACTS = 3;
 /** What is only a matter of quality is asked for this many times: an engine that cannot do better must not lose the site over it. */
@@ -17,8 +18,8 @@ export const planSchema = object({
   ideas: {type: "array", minItems: 3, maxItems: 3, items: object({idea: text(300), gives: text(300)}, ["idea", "gives"]), description: "Три главные сцены из дела человека: idea — что на экране, gives — что посетитель поймёт, выберет или сделает"},
   chosen: {type: "integer", minimum: 1, maximum: 3}, why: text(400),
   pages: {type: "array", minItems: 1, maxItems: 12, items: object({name: text(100), question: {...text(200), description: "Вопрос посетителя, на который отвечает страница"},
-    sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", minItems: 1, maxItems: 20, items: text(60)},
-      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "facts", "move"])}}, ["name", "question", "sections"])},
+    sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", maxItems: 20, items: text(60)}, common: {...text(200), description: "Раздел из общих знаний о предмете, а не со слов человека: вопрос посетителя, на который он отвечает"},
+      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "move"])}}, ["name", "question", "sections"])},
   ask: {type: "array", maxItems: 3, items: text(200), description: "До трёх вопросов человеку: чего не хватает, чтобы сайт убедил. Он ответит, если захочет, сборка его не ждёт"},
 }, ["ideas", "chosen", "why", "pages"]);
 
@@ -33,7 +34,7 @@ export function factsOf(b) {
 const alike = (a, b) => shareOf(a, b) >= 0.8 && shareOf(b, a) >= 0.8;
 /** {hard: [what makes it no plan], soft: [what could be better]}. `words` — of the person. */
 export function planTroubles(plan, b, words) {
-  const hard = [], soft = [], known = factsOf(b), used = new Set(), ids = new Set(), scenes = b.off?.includes("scenes") ? [] : b.scenes ?? [];
+  const hard = [], soft = [], questions = [], known = factsOf(b), used = new Set(), ids = new Set(), scenes = b.off?.includes("scenes") ? [] : b.scenes ?? [];
   const filled = (value, least) => typeof value === "string" && value.trim().length >= least;
   if (!plan || !Array.isArray(plan.ideas) || plan.ideas.length !== 3 || !plan.ideas.every(i => filled(i?.idea, 12) && filled(i?.gives, 8))) hard.push("ideas — ровно три сцены, у каждой idea и gives");
   else {
@@ -47,19 +48,25 @@ export function planTroubles(plan, b, words) {
     const name = "«" + String(page?.name ?? number + 1).slice(0, 60) + "»";
     if (!filled(page?.name, 2) || !filled(page?.question, 8) || !Array.isArray(page?.sections) || !page.sections.length) { hard.push("страница " + name + ": нужны name, question и sections"); continue; }
     const own = new Set();
+    let shared = 0;
     for (const [i, part] of page.sections.entries()) {
       if (!ID.test(part?.id ?? "")) { hard.push(name + ": id раздела — латинские буквы, цифры и дефис"); continue; }
       if (ids.has(part.id)) hard.push("раздел " + part.id + " назван дважды");
       ids.add(part.id);
       if (!filled(part.move, 10)) hard.push(part.id + ": move — приём раздела одной фразой");
       const facts = Array.isArray(part.facts) ? part.facts.map(String) : [], alien = facts.filter(f => !known.has(f));
-      if (!facts.length) hard.push(part.id + ": не сказано, на каких фактах он стоит");
+      if (part.common !== undefined && !filled(part.common, 12)) hard.push(part.id + ": common — вопрос посетителя, на который отвечает раздел");
+      else if (part.common) { shared++; if (questions.some(q => alike(q, part.common))) soft.push(part.id + ": на этот вопрос уже отвечает другой раздел"); questions.push(part.common); }
+      if (!facts.length && !part.common) hard.push(part.id + ": не сказано, на каких фактах он стоит (facts), или на какой вопрос отвечает из общих знаний (common)");
       if (alien.length) hard.push(part.id + ": таких фактов в брифе нет — " + alien.slice(0, 5).join(", "));
       for (const f of facts) if (known.has(f)) { used.add(f); own.add(f); }
       if (i && typeof part.move === "string" && alike(part.move, String(page.sections[i - 1].move ?? ""))) soft.push("соседние разделы " + page.sections[i - 1].id + " и " + part.id + " показаны одним приёмом");
     }
     const count = [...own].reduce((sum, f) => sum + known.get(f), 0);
-    if (number && count < PAGE_FACTS && !listed.some(l => String(l).toLowerCase() === page.name.trim().toLowerCase())) soft.push("страница " + name + " держится на " + count + " фактах: это раздел, а не страница");
+    if (number && !listed.some(l => String(l).toLowerCase() === page.name.trim().toLowerCase())) {
+      if (!count) soft.push("страница " + name + " вся из общих знаний, а человек её не просил: дай ей хотя бы один его факт или сделай разделом");
+      else if (count + shared < PAGE_FACTS) soft.push("страница " + name + " держится на " + (count + shared) + " опорах: это раздел, а не страница");
+    }
   }
   const forgotten = scenes.filter(f => !used.has(String(f.id)));
   if (forgotten.length) hard.push("в плане нет того, что рассказал человек: " + forgotten.slice(0, 8).map(f => f.id + " «" + String(f.fact).slice(0, 70) + "»").join("; "));

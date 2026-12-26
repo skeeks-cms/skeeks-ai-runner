@@ -8,7 +8,7 @@ import {uploading} from "./site.mjs";
 import {forSite} from "./pictures.mjs";
 import {drawingRules} from "./drawing.mjs";
 import {commonIdea, personWords, saidText} from "./brief.mjs";
-import {pictureRoom} from "./passes.mjs";
+import {pictureLimit} from "./passes.mjs";
 import {brief as short} from "../folder/index.mjs";
 import {human} from "./workspace/storage.mjs";
 import {ASPECTS} from "../images/index.mjs";
@@ -116,7 +116,7 @@ export async function sitePictures(s, items, {note, colour}) {
   if (!Array.isArray(items) || !items.length) return {refused: "items — список картинок: place, subject, aspect, empty, alt."};
   const off = picturesUnavailable(s);
   if (off) return {refused: await fallback(s, off)};
-  const limit = (Number(b.pictureLimit) || 8) + pictureRoom(s), wrong = [], fresh = [], words = await personWords(s);
+  const limit = pictureLimit(s), wrong = [], fresh = [], words = await personWords(s);
   for (const item of items) {
     const at = item?.place;
     if (typeof at !== "string" || !PLACE.test(at)) { wrong.push("place — латинские буквы, цифры и дефис: hero, about, menu"); continue; }

@@ -615,7 +615,7 @@ async function steps(s, run, job, options, folder) {
       return run.finish({text: "Действие не выполнено, ничего не изменено: у поручения нет доступа к сайту, для которого оно подтверждено.", failed: true});
     }
     let result;
-    try { result = p.tool === "site_sections_off" ? await sectionsOff(s, run.targets.site, p).then(async r => ({finish: await afterSections(s, run.targets.site, {messageId: job.messageId, ...p}, r.finish)})) : p.tool === "site_replace" ? await replaceConfirmed(s, run.targets.site, p) : await confirmedAct(s, run.targets.site, p); }
+    try { result = p.tool === "site_sections_off" ? await sectionsOff(s, run.targets.site, p).then(async r => ({finish: await afterSections(s, run.targets.site, {messageId: job.messageId, ...p}, r.finish)})) : p.tool === "site_replace" ? await replaceConfirmed(s, run.targets.site, p).then(async r => ({finish: await afterSections(s, run.targets.site, {messageId: job.messageId, ...p}, r.finish)})) : await confirmedAct(s, run.targets.site, p); }
     catch (error) {
       if (!(error instanceof Stop) || error.reason !== "cancel") throw error;
       return run.finish({text: "Поручение остановлено до изменения.", canceled: true});

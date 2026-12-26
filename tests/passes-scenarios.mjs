@@ -2,17 +2,20 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
 import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
-import {checks, ok, rosa, start, order, deliver, go as short, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
+import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {endLine, passRefusal, pictureRoom} from "../src/executor/passes.mjs";
+import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
+import {groundOf} from "../src/executor/claims.mjs";
+import {cutPart} from "../src/executor/strike.mjs";
 import {badNames, requestFor, sitePictures} from "../src/executor/site-pictures.mjs";
 
 /** How long a scenario waits for a step of a build: a loaded machine opens a page for half a minute, and that is no failure of the build. */
@@ -37,7 +40,12 @@ try {
     ok(/таких фактов в брифе нет — content\.reviews/.test(hard(clone(p => p.pages[0].sections[1].facts = ["content.reviews"]))), "a fact nobody has told is no ground for a section");
     ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
     ok(/показаны одним приёмом/.test(soft(clone(p => p.pages[0].sections[1].move = "печь, огонь в которой растёт к утру"))), "neighbours made the same way");
-    ok(/держится на 1 фактах/.test(soft(clone(p => p.pages[1].sections[0].facts = ["contact.address"]))) && soft(clone(p => p.pages[1].sections[0].facts = ["content.goods"])) === "", "a page of one fact is a section, three goods are enough for a page");
+    ok(/держится на 1 опорах/.test(soft(clone(p => p.pages[1].sections[0].facts = ["contact.address"]))) && soft(clone(p => p.pages[1].sections[0].facts = ["content.goods"])) === "", "a page of one fact is a section, three goods are enough for a page");
+    // What is known to everybody: a ground of its own, with the question it answers.
+    const shared = {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}, more = {id: "hranit", common: "Как хранить хлеб, чтобы он не черствел?", move: "хлебница в разрезе"};
+    ok(hard(clone(p => p.pages[0].sections.push(shared))) === "" && soft(clone(p => p.pages[0].sections.push(shared))) === "", "a section of common knowledge stands on the question it answers");
+    ok(soft(clone(p => { p.pages[1].sections = [{...p.pages[1].sections[0], facts: ["contact.address"]}, shared, more]; })) === "" && /вся из общих знаний/.test(soft(clone(p => p.pages.push({name: "Советы", question: "Как выбрать хлеб?", sections: [shared, more, {...shared, id: "tretiy", common: "Почему корка трескается при выпечке?"}]})))), "a page may stand on both, but not on common knowledge alone when nobody has asked for it");
+    ok(/common — вопрос посетителя/.test(hard(clone(p => p.pages[0].sections.push({...shared, common: "хлеб"})))) && /уже отвечает другой раздел/.test(soft(clone(p => p.pages[0].sections.push(shared, {...shared, id: "esche"})))) && /или на какой вопрос/.test(hard(clone(p => p.pages[0].sections.push({id: "pusto", move: "красивый раздел"})))), "without a question, twice the same one, neither a fact nor a question");
     ok(planTroubles(clone(p => p.pages[1].sections[0].facts = ["contact.address"]), brief({fields: {...FIELDS, "pages.list": field(["Главная", "Контакты"])}}), words).soft.length === 0, "a page the person has asked for needs no count");
     ok(/ровно три сцены/.test(hard(clone(p => p.ideas.pop()))) && /одна и та же мысль/.test(soft(clone(p => p.ideas[1] = p.ideas[0]))) && /ничего из слов/.test(soft(clone(p => p.ideas[0].idea = "Красивый эффект волны"))), "three scenes, all different, the chosen one of his own thing");
     ok(/назван дважды/.test(hard(clone(p => p.pages[1].sections[0].id = "pech"))) && /id раздела/.test(hard(clone(p => p.pages[0].sections[0].id = "Печь"))) && hard(null) && hard({}) && hard({ideas: 1, pages: [null]}), "ids, and what is no plan at all");
@@ -51,6 +59,20 @@ try {
     const polish = {passes: {now: "polish", round: 1, pictured: 6}, pictures: new Map(Array.from({length: 9}, (_, i) => ["p" + i, {}]))};
     ok(passRefusal(polish, "site_pictures", {items: [1, 2]}) === null && /не больше 5 картинок, уже заказано 3/.test(passRefusal(polish, "site_pictures", {items: [1, 2, 3]})) && pictureRoom(polish) === 5 && pictureRoom(at("sections")) === 0, "a polish may order five pictures of its own, whatever the build has ordered");
     ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /расскажите: откуда зерно; кто печёт\.$/.test(endLine({ask: ["откуда зерно.", "кто печёт"]})), "what the person is told beside the answer");
+  }
+
+  if (want("common")) {
+    const ground = groundOf(["Печём хлеб ночью. Ржаной 120 ₽"]), why = text => commonTrouble(text, ground);
+    ok(["Ржаной хлеб плотнее пшеничного и дольше остаётся мягким", "Хлеб хранят в тканевом мешке, в холодильнике он черствеет быстрее", "Закваска — это мука и вода, в которых живут дрожжи", "Выбирайте ржаной, если любите кислинку", "Печём хлеб ночью"].every(t => why(t) === null), "what everybody knows, and his own words beside it, are no trouble");
+    ok(/от имени хозяина/.test(why("Мы замешиваем тесто вручную на старинной закваске")) && /цифра «36»/.test(why("Тесто на закваске поднимается 36 часов")) && /обещание/.test(why("Бесплатная доставка тёплого хлеба по всему району")) && /здоровье/.test(why("Ржаной хлеб лечит желудок и снижает давление")), "speaking for him, a figure, a promise and advice on health are");
+    const part = (id, lines, question = "Чем ржаной хлеб отличается от пшеничного?") => ({id, question, lines, page: "/", name: "Главная"}), plan = {pages: [{sections: [{id: "rzhanoy", common: "Чем отличается?"}, {id: "pech", facts: ["f1"]}]}]}, line = "Окошко с металлическим лотком сохранилось с тех времён";
+    const mine = judgeCommon([part("rzhanoy", ["Ржаной хлеб плотнее"]), part("pech", [line])], plan, ["Печём хлеб"]);
+    ok(mine.parts.map(p => p.id).join() === "rzhanoy" && mine.keys.size === 1, "a mark on a section the plan has as his own lets nothing through");
+    ok(judgeCommon([part("pech", [line])], null, ["Печём хлеб"]).parts.length === 1 && !judgeCommon([part("", [line]), part("a1", [line], "Хлеб")], null, []).parts.length, "without a plan the mark is enough, with an id and a question");
+    ok(cutPart('<div><section class="x" data-part="ab" id="t"><section><p>в</p></section><img src="a>b"></section><section data-part="a">я</section></div>', "ab").text === '<div><section data-part="a">я</section></div>' && cutPart('<section data-part="a"><p>', "a").count === 0 && cutPart("<div data-part='a'>x</div>", "a").text === "", "a section goes whole, with what is inside; a broken one stays");
+    ok(/не с ваших слов, это общие сведения: «Чем\?» \(главная страница\)/.test(commonLine({building: true, common: [{question: "Чем?", page: "/"}]})) && commonLine({building: false, common: [{question: "Чем?", page: "/"}]}) === null, "the person is told of them");
+    const shots = [{path: "/", name: "Главная", views: {desktop: {screens: ["d"], sheet: "s"}}}];
+    ok(/не со слов хозяина, а из общих знаний[^\n]*«Чем отличается\?»[^\n]*грубая находка/.test(lookOrder("full", album(shots).list, "слова", 3, [], ["Чем отличается?"])) && !/общих знаний/.test(lookOrder("full", album(shots).list, "слова")), "other eyes look for what is wrong and empty there");
   }
 
   if (want("eyes")) {
@@ -132,7 +154,7 @@ try {
     const second = b64(JSON.stringify([find({place: "огонь мелкий"})]));
     // The first polish wins and leaves one bad thing, the second wins too: two rounds and no more.
     const r = await go(build({polish: [edit(1, HTML(TALL, BREAD)), edit(1, HTML(TALL + TALL, BREAD)), edit(1, HTML(TALL + TALL + TALL, BREAD))], choice: "#choose=high:" + second}), options());
-    ok(titles(r) === "Продумываю сайт".slice(0, 0) + "Собираю первый экран|Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом|Довожу слабые места|Довожу слабые места: второй круг", "the passes go in their order: " + titles(r));
+    ok(titles(r) === "Продумываю сайт".slice(0, 0) + "Собираю первый экран|Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом|Довожу слабые места|Довожу слабые места, круг 2", "the passes go in their order: " + titles(r));
     ok(text(1) === HTML(TALL + TALL, BREAD) && logged(r, "passes.choice").length === 2, "what has won twice stays, a third round is not begun though something is left");
     ok(r.briefs.filter(b => b.made).length >= 1 && r.ops.indexOf("agentBrief") >= 0 && r.events.findIndex(e => /^Сайт готов/.test(e)) < r.events.findIndex(e => /^Довожу/.test(e)), "the service is told that the site is ready before the polish");
     ok(r.events.some(e => /Сайт уже можно открыть: https:\/\/rosa\.example/.test(e)), "the person may open the site after the first screen");
@@ -335,6 +357,40 @@ try {
     r.notes = ["Ответ на вопросы: жар держится до вечера"];
     await waitFor(() => r.finish, PATIENCE, "the end");
     ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)), "the answer is in the order of the next pass");
+  }
+
+  const SHARED = '<section data-part="rzhanoy" data-common="Чем ржаной хлеб отличается от пшеничного?" id="rzhanoy"><h2>Ржаной и пшеничный</h2><p>Ржаной хлеб плотнее и дольше остаётся мягким.</p><p>Пшеничный пышнее, но черствеет быстрее.</p></section>';
+  const PLAN2 = {...PLAN, pages: [{...PLAN.pages[0], sections: [...PLAN.pages[0].sections, {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}]}, PLAN.pages[1]]};
+  if (want("common-off")) {
+    install(rosa);
+    // The whole way: no invention, told to the person, the button takes the section out and nothing else.
+    const r = await go(build({plan: say("site_plan", PLAN2), sections: edit(1, HTML("", BREAD + SHARED)) + " " + edit(4, CONTACTS), eyes: ""}), options());
+    ok(/общие сведения: «Чем ржаной хлеб отличается от пшеничного\?» \(главная страница\)/.test(r.finish.text) && !/этого не было в ваших сообщениях/.test(r.finish.text) && !r.events.some(e => /Возвращаюсь и исправляю/.test(e)), "it is not taken for an invention, and it is told: " + r.finish.text.slice(-400));
+    ok(r.finish.pending?.tool === "site_replace" && r.finish.pending.args.parts[0].id === "rzhanoy" && /кнопкой ниже/.test(r.finish.text), "with a button of its own");
+    const off = await press(r);
+    ok(text(1) === HTML("", BREAD) && text(4) === CONTACTS && /Убраны разделы из общих сведений: «Чем ржаной/.test(off.finish.text), "the section is gone whole, all the rest is as it was: " + off.finish.text);
+  }
+  if (want("max")) {
+    install(rosa);
+    // «Максимум»: new eyes after every round, light findings too; a round that has not helped is the last.
+    const more = on("full", found(find({weight: "light"}), find({weight: "light", place: "низ"}), find({weight: "light", place: "верх"})));
+    const r = await go(build({polish: [1, 2, 3].map(n => edit(1, HTML(TALL.repeat(n), BREAD))).concat(edit(1, HTML(TALL, BREAD)), edit(1, HTML(TALL.repeat(5), BREAD))), eyes: more, choice: "#choose=high"}), options({brief: brief({passes: {rounds: 5, light: true}, unbounded: true})}));
+    ok(logged(r, "passes.choice").map(c => c.kept).join() === "after,after,after,before" && text(1) === HTML(TALL.repeat(3), BREAD), "goes on while it helps, stops at the first round that does not, of five: " + logged(r, "passes.choice").map(c => c.kept));
+    ok(r.events.filter(e => /^Смотрю на сайт свежим взглядом/.test(e)).length === 4 && existsSync(join(folder(r), "krug-3", "nahodki.md")), "every round begins with new eyes");
+  }
+  if (want("watch")) {
+    install(rosa);
+    // «Покажи и жди меня»: the run ends, the machine is free, the button goes on; what he has changed in the chat stays.
+    const level = {passes: {rounds: 1, watch: true}}, first = await go(build({polish: edit(1, HTML(TALL, BREAD)), choice: "#choose=low"}), options({brief: brief(level)}));
+    ok(/План сайта готов[\s\S]*Дальше — первый экран/.test(first.finish.text) && !first.acts.length && !first.finish.failed && first.briefs.at(-1).paused === "first", "the plan is shown and nothing is made yet: " + first.finish.text.slice(0, 200));
+    const next = (b = {}) => go("Собери сайт по брифу.", options({chat: first.chat, brief: brief({...level, state: "build", build: "auto", look: LOOK, ...b})}));
+    const second = await next();
+    ok(titles(second) === "Собираю первый экран" && text(1) === HTML() && /Первый экран готов: https:\/\/rosa\.example/.test(second.finish.text) && second.briefs[0].paused === null, "the button goes on with the next pass only: " + titles(second));
+    const third = await next();
+    ok(titles(third) === "Собираю остальные разделы и страницы" && third.briefs.some(b => b.made) && third.briefs.at(-1).paused === "review", "then the sections; the site is ready");
+    const HIS = HTML("<p>Поправил сам</p>", BREAD); rosa.pages.get(1).description_full = HIS;
+    const last = await next({first: false, state: "made"});
+    ok(titles(last) === "Смотрю на сайт свежим взглядом|Довожу слабые места" && text(1) === HIS && !logged(last, "passes.back.partial").length, "a polish that has lost goes back to the site with his change in it: " + titles(last));
   }
 
   if (want("wait")) {

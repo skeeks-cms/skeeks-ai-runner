@@ -17,7 +17,7 @@ import {ownPath, pathGiven, siteCheck} from "./site-check.mjs";
 import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
 import {briefSchema, siteBrief, tooEarly, personWords} from "./brief.mjs";
-import {passRefusal, passesOffered, seenPage} from "./passes.mjs";
+import {passRefusal, passesOffered, seenPage, unbounded} from "./passes.mjs";
 import {planSchema, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
@@ -251,7 +251,7 @@ export function runTools(s) {
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
         const {path, attach, ...rest} = args, looks = s.options.browser.check?.looks ?? 30;
-        if ((s.looks ?? 0) >= looks) return refuse("За одно поручение можно посмотреть страницы не больше " + looks + " раз: этот просмотр не выполнен." + (site ? " Ошибки найдёт site_check." : ""));
+        if ((s.looks ?? 0) >= looks && !unbounded(s)) return refuse("За одно поручение можно посмотреть страницы не больше " + looks + " раз: этот просмотр не выполнен." + (site ? " Ошибки найдёт site_check." : ""));
         s.looks = (s.looks ?? 0) + 1;
         let shot;
         if ([path || undefined, args.tree_id, args.site_path].filter(v => v !== undefined).length > 1) return refuse("Укажи одно: " + (site ? "site_path, " : "") + (run.target ? "tree_id или " : "") + "path.");
@@ -303,7 +303,7 @@ export function runTools(s) {
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): открыть страницу сейчас нельзя. Скажи об этом сотруднику.");
         s.webViews = (s.webViews ?? 0) + 1;
-        if (s.webViews > webView.limits.perRun) return refuse("В одном поручении можно открыть не больше " + webView.limits.perRun + " страниц: остальные не открыты.");
+        if (s.webViews > webView.limits.perRun && !unbounded(s)) return refuse("В одном поручении можно открыть не больше " + webView.limits.perRun + " страниц: остальные не открыты.");
         // The address is shown in the run's progress: what leaves the machine is seen by the person.
         note("Открываю страницу: " + String(args.url ?? "").slice(0, 300));
         const shot = await webView.view(args, {run: run.id, crm: !!run.target});
