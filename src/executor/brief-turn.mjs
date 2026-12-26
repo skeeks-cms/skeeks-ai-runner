@@ -84,10 +84,11 @@ export async function sectionsOff(s, target, p) {
     catch (error) { if (error instanceof Stop) throw error; left.push(label + " — " + (error.reason || error.message).replace(/\.$/, "")); continue; }
     // Its address before the change: afterwards the site names the one it leads to.
     const path = away(now) ? null : pathOf("cms_tree_update", now);
-    if (gone(now)) { done.push(label); continue; }
+    const taken = () => { done.push(label); for (const key of [path, p.args.names?.[i]]) if (key) (s.takenOff ??= new Set()).add(key); };
+    if (gone(now)) { taken(); continue; }
     const attributes = away(now) ? null : {redirect_tree_id: root, ...(Number(now.redirect_code) === 301 ? {} : {redirect_code: 301})};
     const made = await act(s, target, {tool: "cms_tree_update", args: {id, publish: false, ...(attributes ? {attributes} : {})}, confirm: p.id, part: i});
-    if (made.state === "done") { done.push(label); if (path && path !== "/") checked.push({label, path}); }
+    if (made.state === "done") { taken(); if (path && path !== "/") checked.push({label, path}); }
     else left.push(label + " — " + String(made.reason ?? "сайт не ответил").replace(/\.$/, "").slice(0, 200));
   }
   const map = checked.length ? await mapOf(s, target) : null, open = [], listed = [];

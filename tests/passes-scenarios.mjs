@@ -71,7 +71,9 @@ try {
     const studio = build({}, {unbounded: true});
     ok(pictureLimit(studio) === Infinity && pictureLimit(build({pictures: 20}, {unbounded: true})) === 20 && pictureLimit(build({})) === 21 && passRefusal(studio, "site_pictures", {items: Array(9)}) === null && passRefusal(build({}), "site_pictures", {items: [1]}) !== null, "the studio's build has no count of pictures unless the employee has given one; a client's has");
     ok(unbounded(studio) && !unbounded({...studio, building: false}), "only while a site is being made: an ordinary edit keeps its limits");
-    ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /расскажите: откуда зерно; кто печёт\.$/.test(endLine({ask: ["откуда зерно.", "кто печёт"]})), "what the person is told beside the answer");
+    ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /ответьте: Откуда зерно\? Кто печёт\?$/.test(endLine({ask: ["Откуда зерно?", "Кто печёт"]})), "what the person is told beside the answer");
+    const open = {ask: ["Откуда зерно?"], questions: ["Кто печёт хлеб?", "Откуда зерно?"], asked: true};
+    ok(endLine(open) === "Чтобы сайт стал сильнее, ответьте: Откуда зерно? Кто печёт хлеб?" && endLine({...open, answered: true}) === "Чтобы сайт стал сильнее, ответьте: Откуда зерно?" && endLine({...open, ask: [], answered: true}) === null, "a question of the plan he has not answered is told once more, never twice: " + endLine(open));
   }
 
   if (want("common")) {
@@ -99,7 +101,11 @@ try {
     ok(/хотя бы 3/.test(badFindings([find()], names, 3)) && badFindings([], names, 0) === null && badFindings(null, names, 0) !== null, "«everything is fine» is no answer when findings are asked for");
     const one = f => sift([find(f)], b);
     ok(/короткое имя из слов человека/.test(one({about: "picture", done: "на борту лодок читаемые имена, надписи на картинке"}).work[0].not) && /людей не создаём/.test(one({about: "picture", done: "новичка учит инструктор на берегу"}).work[0].not ?? "людей не создаём") && !one({about: "layout", done: "имена на бортах, нарисованных кодом"}).work[0].not, "advice that is not allowed keeps the trouble and loses the way");
-    ok(one({about: "missing", done: "сказано, откуда зерно"}).ask.join() === "сказано, откуда зерно" && !one({about: "missing"}).work.length && !one({place: "плашка cookie внизу"}).work.length, "what the person has not told is a question to him; our own notice is nobody's fault");
+    const done = "У обеих сумм явно указано, за кого или за что берут плату. Для 17 км единицу расчёта подтвердил владелец", ask = "3 200 ₽ за 17 км — это за лодку или с человека?";
+    ok(one({about: "missing", done, ask}).ask.join() === ask && !one({about: "missing", done}).ask.length && !one({about: "missing", done, ask: done}).ask.length && !one({about: "layout", ask}).ask.length, "he is asked a question, never told the measure a finding is judged by");
+    ok(/ask — вопрос хозяину/.test(badFindings([find({about: "missing", done})], names, 1)) && badFindings([find({about: "missing", done, ask})], names, 1) === null && badFindings([find({about: "missing", done})], names, 1, false) === null, "such a finding is handed in with its question");
+    ok(/Хозяина уже спросили, об этом не пиши: Кто печёт хлеб\?/.test(lookOrder("full", list, "слова", 3, [], [], ["Кто печёт хлеб?"])) && !/уже спросили/.test(lookOrder("full", list, "слова")), "what the plan has asked is not asked twice");
+    ok(!one({about: "missing"}).work.length && !one({place: "плашка cookie внизу"}).work.length, "what the person has not told is a question to him; our own notice is nobody's fault");
     ok(!/план|помощник|сделал/i.test(lookOrder("full", list, "слова")) && /Не хвали/.test(lookOrder("full", list, "слова")) && /последним|бывает ли так/.test(lookOrder("first", list, "слова")), "the order says nothing of who has made it");
     // A name on the thing itself: of the brief, letter for letter, read by other eyes.
     ok(badNames(["Щука", "Бабушка"], ["На каждой лодке имя: «Щука», «Цапля», «Бабушка»"]) === null && /«Щуки»/.test(badNames(["Щуки"], ["имя «Щука»"])) && /«Щук»/.test(badNames(["Щук"], ["имя «Щука»"])) && /до 16 знаков/.test(badNames(["Прокат байдарок на реке"], ["Прокат байдарок на реке"])) && /до трёх/.test(badNames(["а", "б", "в", "г"], ["а б в г"])), "a short name as the person has given it, nothing else");
@@ -147,7 +153,7 @@ try {
   const edit = (id, html, name) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html, ...(name ? {meta_title: name} : {})}}}), css = value => say("site_call", {name: "cms_theme_update", arguments: {id: 1, config: value}});
   const b64 = text => Buffer.from(text).toString("base64"), pass = (name, text) => "#pass=" + name + ":" + b64(text), look = "#mcp=browser_check:" + JSON.stringify({site_path: "/", viewport: "phone", attach: false}) + " #mcp=browser_check:" + JSON.stringify({site_path: "/", viewport: "desktop", attach: false});
   const on = (name, text) => "#on" + name + "=" + b64(text), found = (...items) => say("findings", {items, unused: "огонь растёт при прокрутке"});
-  const three = [find(), find({place: "низ страницы"}), find({about: "missing", done: "сказано, кто печёт хлеб"})], WORDS = "Печём ночью в старой печи. Открываемся в семь утра. Хлеб ржаной, пшеничный, бородинский. ";
+  const three = [find(), find({place: "низ страницы"}), find({about: "missing", done: "указано, кто печёт хлеб", ask: "Кто печёт хлеб?"})], WORDS = "Печём ночью в старой печи. Открываемся в семь утра. Хлеб ржаной, пшеничный, бородинский. ";
   /** A whole build; every piece may be replaced. */
   const build = ({plan = say("site_plan", PLAN), first = edit(1, HTML()) + " " + look, sections = edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), polish = [], eyes = on("first", found()) + " " + on("full", found(...three)), choice = ""} = {}) =>
     // The orders of other eyes come first: they are found in the person's words, and those are told only so far.
@@ -183,7 +189,7 @@ try {
     ok(text(1) === HTML(TALL + TALL, BREAD) && logged(r, "passes.choice").length === 2, "what has won twice stays, a third round is not begun though something is left");
     ok(r.briefs.filter(b => b.made).length >= 1 && r.ops.indexOf("agentBrief") >= 0 && r.events.findIndex(e => /^Сайт готов/.test(e)) < r.events.findIndex(e => /^Довожу/.test(e)), "the service is told that the site is ready before the polish");
     ok(r.events.some(e => /Сайт уже можно открыть: https:\/\/rosa\.example/.test(e)), "the person may open the site after the first screen");
-    ok(/расскажите: сказано, кто печёт хлеб\./.test(r.finish.text) && !/взгляд|вслепую|находк/i.test(r.finish.text.split("Чтобы сайт")[1]), "what is missing is asked of the person: " + r.finish.text.slice(-300));
+    ok(/ответьте: Кто печёт хлеб\?/.test(r.finish.text) && !/указано, кто/.test(r.finish.text) && !/взгляд|вслепую|находк/i.test(r.finish.text.split("Чтобы сайт")[1]), "what is missing is asked of the person: " + r.finish.text.slice(-300));
     const files = readdirSync(join(folder(r), "krug-1")).sort();
     ok(files.includes("do-1-pc.jpg") && files.includes("posle-1-tel.jpg") && files.includes("nahodki.md") && /Оставлено: после/.test(readFileSync(join(folder(r), "krug-1", "vybor.md"), "utf8")) && /Доказательства со снимков/.test(readFileSync(join(folder(r), "krug-1", "vybor.md"), "utf8")), "both states, the choice and its reason are kept for the studio: " + files);
     ok(r.finish.usage.input > 0 && !r.finish.failed, "the usage of all the launches is of this run");

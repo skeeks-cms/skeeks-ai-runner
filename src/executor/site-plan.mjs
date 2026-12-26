@@ -31,7 +31,7 @@ export function factsOf(b) {
   return out;
 }
 
-const alike = (a, b) => shareOf(a, b) >= 0.8 && shareOf(b, a) >= 0.8;
+export const alike = (a, b) => shareOf(a, b) >= 0.8 && shareOf(b, a) >= 0.8;
 /** {hard: [what makes it no plan], soft: [what could be better]}. `words` — of the person. */
 export function planTroubles(plan, b, words, scripts = true) {
   const hard = [], soft = [], questions = [], known = factsOf(b), used = new Set(), ids = new Set(), scenes = b.off?.includes("scenes") ? [] : b.scenes ?? [];

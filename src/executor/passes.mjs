@@ -7,7 +7,7 @@ import {personWords, refreshBrief} from "./brief.mjs";
 import {backToBest, keepBest, rebase, reconcile, resumeTouched, touchedState} from "./best.mjs";
 import {calmly, chooseAll, findingsText, lookAt, lookAtAll, shotsOf, sift} from "./review.mjs";
 import {checkState, errorsNow, pageChanged, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
-import {planText} from "./site-plan.mjs";
+import {alike, planText} from "./site-plan.mjs";
 
 /**
  * The first site of a project is made in passes (README, «Сборка в заходах»; the owner, 26.12.2026): plan → first screen → sections → another pair of eyes →
@@ -224,7 +224,7 @@ export async function runPasses(s, kit, answer = "") {
     // Every pass has its own count of looks and checks.
     s.siteChecks = 0; s.looks = 0;
     const notes = kit.notes();
-    if (notes.length) { (s.heard ??= []).push(...notes); await refreshBrief(s); text += "\n\n## Человек добавил во время работы\n" + notes.map(n => "- " + n).join("\n") + "\nУчти это. Новое о его деле запиши в бриф (site_brief, set, from: \"said\") и покажи на сайте там, где это помогает решиться; под сильный факт перестрой раздел, хотя в плане его нет."; }
+    if (notes.length) { (s.heard ??= []).push(...notes); if (notes.some(n => /^Ответ на вопросы/.test(n))) p.answered = true; await refreshBrief(s); text += "\n\n## Человек добавил во время работы\n" + notes.map(n => "- " + n).join("\n") + "\nУчти это. Новое о его деле запиши в бриф (site_brief, set, from: \"said\") и покажи на сайте там, где это помогает решиться; под сильный факт перестрой раздел, хотя в плане его нет."; }
     if (p.cutOff) { text += "\n\nЭтот заход уже начинался и прервался. " + (p.now === "polish" ? "Его правки сняты, на сайте прежний вид." : "Посмотри, что уже сделано, и продолжи, сделанное не повторяй."); p.cutOff = false; }
     const said = await kit.launch(text, {until: until ?? run.deadlineAt - PASS_LIMITS.seconds.end * 1000});
     await (s.acting ?? null);
@@ -318,7 +318,7 @@ export async function runPasses(s, kit, answer = "") {
         if (p.enough || left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
         run.event(TITLES.review + (p.round > 1 ? ", круг " + p.round : ""), "step");
         const {light} = levelOf(s);
-        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question)}, kit.aside) : null; });
+        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question), asked: p.questions ?? []}, kit.aside) : null; });
         // The first look is worked off whole; a later one is only for what the level takes, and never for trifles.
         const {work, ask} = sift((seen?.items ?? []).filter(f => p.round === 1 || f.weight === "heavy" || (light && f.weight === "light")).slice(0, 12), s.brief);
         p.reviews.push({round: p.round, items: seen?.items ?? [], unused: seen?.unused ?? ""});
@@ -407,11 +407,15 @@ function shown(s, p, url) {
   return head + "\n\nДальше — " + NEXT[p.now] + ". Посмотрите и нажмите «Дальше». Хотите что-то поправить сейчас — напишите сюда, а потом «Дальше».";
 }
 
+/** What is left to ask him: what other eyes have missed on the site, then the questions of the plan he has not answered while it was being made. */
+const openQuestions = p => [...p.ask ?? [], ...(p.answered ? [] : p.questions ?? [])].reduce((all, q) => all.some(other => alike(q, other)) ? all : [...all, q], []).slice(0, 3).map(q => /[?.!…]$/.test(q) ? q : q + "?");
+
 /** What the program tells the person beside the answer; null — nothing. */
 export function endLine(p) {
+  const ask = openQuestions(p);
   return [p.enough ? "Остановились на последнем удачном виде." : null, p.cut ? "Сайт готов и работает, но довести его до конца не удалось: помощник прервался." : null,
     p.lost ? "Не вошло разделов из задуманных: " + p.lost + "." : null,
-    p.ask?.length ? "Чтобы сайт стал сильнее, расскажите: " + p.ask.map(t => t.replace(/[.\s]+$/, "")).join("; ") + "." : null].filter(Boolean).join(" ") || null;
+    ask.length ? "Чтобы сайт стал сильнее, ответьте: " + ask.join(" ") : null].filter(Boolean).join(" ") || null;
 }
 
 // ---------- the evidence of the choice ----------

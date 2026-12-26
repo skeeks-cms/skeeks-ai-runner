@@ -12,7 +12,7 @@ import {briefLines, sectionsAsked} from "./brief-turn.mjs";
 import {claimsAsked} from "./everywhere.mjs";
 import {settleAsked} from "./confirm-all.mjs";
 import {commonLine} from "./common.mjs";
-import {checkState, claimsLine, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
+import {checkState, claimsLine, continuation, finalCheck, leavingLeft, resumeCheck} from "./site-check.mjs";
 import {handoff, openBuild, roomOf, runPasses, saveBuild} from "./passes.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
@@ -627,7 +627,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   const settled = await settleAsked(s);
   if (s.building) answer = withoutFiles(answer);
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
-  const lines = [passed?.line, picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, ...settled, claimsLine(s), commonLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  const lines = [passed?.line, picturesLine(s, answer) ?? drawnLine(s, answer), [checked?.line, leavingLeft(s, checked?.leaving)].filter(Boolean).join(" "), ...settled, claimsLine(s), commonLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   // What the program has to say is never cut: the engine's own words give way, down to a fair part of the answer.
   return lines.length ? [answer.slice(0, Math.max(1200, 5990 - lines.reduce((sum, line) => sum + line.length + 2, 0))), ...lines].join("\n\n") : answer.slice(0, 6000);
 }

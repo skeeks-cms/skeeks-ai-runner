@@ -330,7 +330,7 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   const claims = whole ? claimsOf(site.told.map(page => ({...page, lines: page.lines.filter(line => !known.keys.has(keyOf(line)))})), ground, [want.thought]) : null;
   if (whole) s.common = known.parts.map(({id, question, page, name}) => ({id, question, page, name}));
   if (claims) s.claims = claims.filter(c => c.kind === "promise" || !s.grounds?.has(keyOf(c.text)));
-  return {findings: [...seen.findings, ...lacking, ...promised(s, claims ?? []), ...known.findings, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until, leaving, foreign: [...site.foreign].map(path => leaving.get(path))};
+  return {findings: [...seen.findings, ...lacking, ...promised(s, claims ?? []), ...known.findings, ...judgeSite({unknown})], pages: pages.filter(p => !missed.has(p)), missed, names: seen.names, site, until, leaving, foreign: [...site.foreign].map(path => ({path, name: leaving.get(path)}))};
 }
 
 /** A promise he has not given is an error: a visitor comes and asks for it. With its ground named by the engine it is an error no more, the person is still told of it. */
@@ -394,7 +394,7 @@ export async function siteCheck(s, {pages, local, compare = null, grounds = []})
   });
   if (!done) { s.siteChecks--; return {refused: "Проверка сайта сейчас занята другими поручениями: повтори через минуту."}; }
   if (!local) s.siteLast = {rev, ...done};
-  const {remarks, ...rest} = report(tired(s, merge(s.passes ? done.findings.filter(f => !/^вид: (надпись|одинаковые|первый|пустой)/.test(f.rule)) : done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine(done.foreign ?? []);
+  const {remarks, ...rest} = report(tired(s, merge(s.passes ? done.findings.filter(f => !/^вид: (надпись|одинаковые|первый|пустой)/.test(f.rule)) : done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine((done.foreign ?? []).map(f => f.name));
   const news = local ? [] : unsaid(s);
   return {text: JSON.stringify({...rest, ...(news.length ? {unsaid: {about: UNSAID, list: news}} : {}), ...(refusedGrounds.length ? {groundsNotTaken: refusedGrounds} : {}), remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
 }
@@ -402,7 +402,8 @@ export async function siteCheck(s, {pages, local, compare = null, grounds = []})
 /**
  * The check after the work: {line — for the answer, fresh — errors this run has made}, or null when the run has changed no page.
  * What was wrong before is told from the pages as they were (rememberPages): they are looked at only when there are errors at all,
- * so a clean edit costs one look. Unknown how it was (a restart) — an error is told but never taken for a new one.
+ * so a clean edit costs one look. `leaving` — sections about to be taken off that show somebody else's contacts: told by whoever knows whether they are off by then (leavingLeft).
+ * Unknown how it was (a restart) — an error is told but never taken for a new one.
  */
 export async function finalCheck(s, {unavailable = null} = {}) {
   const browser = s.options.browser;
@@ -417,7 +418,7 @@ export async function finalCheck(s, {unavailable = null} = {}) {
     const result = await inLine(s, async () => {
       // A site just made by its brief is looked at whole: a factory «Контакты» with somebody's hours is its fault too.
       const last = !s.building && s.siteLast?.rev === (s.siteRev ?? 0) && every.every(path => s.siteLast.pages.includes(path) || s.siteLast.leaving?.has(path)) ? s.siteLast : null;
-      const now = last ?? await run(s, every, {signal, menuWanted: !!s.building}), changed = every.filter(path => !now.leaving?.has(path)), going = leavingLine(now.foreign ?? []);
+      const now = last ?? await run(s, every, {signal, menuWanted: !!s.building}), changed = every.filter(path => !now.leaving?.has(path)), leaving = now.foreign ?? [];
       s.siteLast = {...now, rev: s.siteRev ?? 0};
       const errors = now.findings.filter(f => f.level === "error" && (changed.includes(f.page) || !f.page || (f.brief && s.building)));
       const jobs = new Map(), formerOf = path => s.siteFormer?.get(s.siteChanged.get(path)?.was) ?? null;
@@ -433,9 +434,9 @@ export async function finalCheck(s, {unavailable = null} = {}) {
       }
       const label = page => { const name = now.names.get(page); return name ? "«" + name.slice(0, 40) + "»" : page; };
       const missed = changed.filter(path => now.missed.has(path)), told = {fresh: merge(fresh, label), old: merge(old.filter(f => !fresh.some(n => n.id === f.id)), label)};
-      if (!changed.length && !now.pages.length) return {line: going, fresh: []};
+      if (!changed.length && !now.pages.length) return {line: null, leaving, fresh: []};
       const mine = told.fresh.filter(f => f.rule !== PROMISE);
-      return {line: [verdict({...told, fresh: mine, aside: told.fresh.length - mine.length, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), going].filter(Boolean).join(" "), fresh: told.fresh, engine: merge(fresh), unsaid: s.building ? unsaid(s) : []};
+      return {line: verdict({...told, fresh: mine, aside: told.fresh.length - mine.length, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), leaving, fresh: told.fresh, engine: merge(fresh), unsaid: s.building ? unsaid(s) : []};
     });
     return result ?? {line: verdict({failed: "сейчас проверяются другие сайты"}), fresh: []};
   } catch (error) {
@@ -444,6 +445,9 @@ export async function finalCheck(s, {unavailable = null} = {}) {
     return {line: verdict({failed: "проверка прервалась"}), fresh: []};
   }
 }
+
+/** The line about them after the end of the work: what the program has taken off itself meanwhile (brief-turn.mjs, sectionsOff) is no remark any more. */
+export const leavingLeft = (s, leaving) => leavingLine((leaving ?? []).filter(f => !s.takenOff?.has(f.path) && !s.takenOff?.has(f.name)).map(f => f.name));
 
 /** Errors as they are now, for the passes of a build (passes.mjs): of these pages, or of the whole site (`pages` null). Not counted among the checks of the engine. {errors, missed} or null — it could not be looked at. */
 export async function errorsNow(s, pages = null) {

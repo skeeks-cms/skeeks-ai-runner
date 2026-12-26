@@ -21,7 +21,7 @@ try {
   const onBrief = (b, data) => ({...b, ...(data.build ? {state: "build", look: LOOK} : {}), ...(data.made ? {state: "made"} : {})});
   const install = site => {
     site.pages.clear(); site.writes.length = 0;
-    for (const [id, name, path, body] of [[1, "Главная", "/", "<h1>Мой сайт</h1>"], [2, "О нас", "/about", "<div class=\"pg\"><h1>О прокате</h1><p>Звоните</p></div>"], [5, "Каталог", "/catalog", "<h1>Каталог</h1>"], [6, "Новости", "/news", "<h1>Новости</h1>"]])
+    for (const [id, name, path, body] of [[1, "Главная", "/", "<h1>Мой сайт</h1>"], [2, "О нас", "/about", "<div class=\"pg\"><h1>О прокате</h1><p>Звоните</p></div>"], [5, "Каталог", "/catalog", "<h1>Каталог</h1><a href=\"tel:+74957778899\">+7 495 777-88-99</a>"], [6, "Новости", "/news", "<h1>Новости</h1>"]])
       site.pages.set(id, {id, pid: id === 1 ? null : 1, name, path, code: path.slice(1), url: path, active: "Y", published: true, is_index: 1, tree_type_id: 2, view_file: null, description_full: body});
     site.theme = {id: 1, is_active: 1, code: "unify", config: {}, effective_config: {}};
     site.page = path => { if (path.startsWith("/net-takoi-")) return 404; if (/^\/(uploads|assets)\//.test(path)) return null; const found = [...site.pages.values()].find(p => p.path === path); return found?.redirect_tree_id ? 301 : found ? "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + found.name + "</title><meta name=\"description\" content=\"Лодки\"><link rel=\"stylesheet\" href=\"https:" + LOOK.fonts.css.replace(/&/g, "&amp;") + "\"><style>" + CSS + "</style></head><body><header><nav><a href=\"/\">Главная</a><a href=\"/about\">О нас</a></nav></header><main>" + found.description_full + "</main></body></html>" : null; };
@@ -51,10 +51,11 @@ try {
   ok(one.status === "succeeded" && !one.finish.pending && off(rosa), "the old sections are off, nothing waits for a button: " + one.finish.text.slice(-500));
   ok(!rosa.pages.get(1).description_full.includes(F) && !rosa.pages.get(1).description_full.includes(P) && rosa.pages.get(1).description_full.includes("гермомешок"), "the phrases nobody has said are gone from the page, his own words stay");
   ok(rosa.pages.get(2).code === "risky-o-nas" && rosa.theme.config.footer_custom_html.includes("mc.yandex.ru"), "the address of a page, the counter in the footer: at once");
-  ok(/Сняты с сайта: «Каталог», «Новости»/.test(one.finish.text) && /Убрано с сайта то, чего вы не говорили/.test(one.finish.text) && !/кнопк|подтвержден/i.test(one.finish.text.replaceAll(WAY, "")) && !/Проверьте на сайте/.test(one.finish.text), "the answer says what was done and names no button");
+  ok(/Сняты с сайта: «Каталог», «Новости»/.test(one.finish.text) && /Убрано с сайта то, чего вы не говорили/.test(one.finish.text) && !/чужие сведения|Снимите/.test(one.finish.text) && !/кнопк|подтвержден/i.test(one.finish.text.replaceAll(WAY, "")) && !/Проверьте на сайте/.test(one.finish.text), "the answer says what was done and names no button");
   ok(one.acts.every(a => a.state === "done" && !a.confirm) && one.acts.length === rosa.writes.length && one.acts.every(a => a.beforeKey) && !one.events.some(e => /подтвержден/i.test(e)), "every change is in the journal with its way back, the service is told of no button: " + one.acts.length);
   const text = r => readFileSync(join(draft(r), "p.txt"), "utf8");
   ok(/Сайт в разработке: подтверждений нет ни для чего/.test(text(one)) && !/спросит сам инструмент/.test(text(one)) && /спросит сам инструмент/.test(text(usual)) && !/Сайт в разработке/.test(text(usual)), "the engine is told of its mode, the ordinary one as before");
+  ok(/Снимите раздел «Каталог»: на нём чужие сведения\./.test(usual.finish.text), "while the button waits, somebody else's phone there is told of: " + usual.finish.text.slice(-400));
   ok(usual.finish.pending?.tool === "site_sections_off" && usual.finish.pending.args.then?.remove.length === 2 && !off(mak) && mak.pages.get(1).description_full.includes(F), "a site handed over: the button as before");
 
   // ---------- «Вернуть как было» ----------
