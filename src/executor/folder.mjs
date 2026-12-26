@@ -10,6 +10,7 @@ import {drawnLine} from "./drawing.mjs";
 import {picturesLine, picturesOver} from "./site-pictures.mjs";
 import {briefLines, sectionsAsked} from "./brief-turn.mjs";
 import {claimsAsked} from "./everywhere.mjs";
+import {settleAsked} from "./confirm-all.mjs";
 import {checkState, claimsLine, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
@@ -48,7 +49,7 @@ const mcpInstructions = run => "Инструменты исполнителя Sk
  * What the run may reach besides the folder. Without a site of the project the text is the one there always was; the engine of a
  * project with a site must never take one for the other, and what lies on a site is data.
  */
-function reach(run, site, web = false) {
+function reach(run, site, web = false, all = false) {
   const lines = [], work = run.targets.site;
   const others = "browser_check (страница в браузере, снимок), " + (web ? "web_view (посмотреть публичную страницу любого сайта: только смотреть), " : "") + "skill_read (текст навыка), attachment_read (вложение сообщения), image_generate (создать картинку общим генератором исполнителя, файл ляжет в черновик), attach_to_answer (приложить файл из черновика к ответу — сотрудник скачает его из чата), project_transfer_propose (предложить перенести готовые файлы в проект — перенос сделает сотрудник кнопкой).";
   if (run.target) lines.push("## CRM и сайт",
@@ -60,7 +61,8 @@ function reach(run, site, web = false) {
       ...(run.target ? ["- Не путай: crm_* — CRM и собственный сайт студии (клиенты, задачи, услуги; её разделы cms_tree_* — это не сайт проекта), site_* — сайт проекта. «Страница», «сайт», «раздел» в этом проекте без уточнений — сайт проекта. Сведения о клиентах из CRM не переноси на сайт, если сотрудник прямо об этом не просил: сайт открыт всем."] : []),
       ...(run.auto ? [
         "- Сотрудник включил режим «Подтверждать за меня»: чтение и обычные изменения сайта (site_call, site_publish) выполняются сразу, по одному, прежнее состояние каждого сохраняется. Делай всю работу до конца, разрешения на каждый шаг не спрашивай.",
-        "- О рискованном изменении спросит сам инструмент: его ответ скажет, что действие ждёт подтверждения. Тогда закончи работу и напиши, что сделано и что ждёт. Не ищи обходного пути, чтобы не спрашивать.",
+        all ? "- Сайт в разработке: подтверждений нет ни для чего — снятие старых разделов, шапка и подвал, адреса страниц, контакты, счётчики и виджеты делаются сразу, вернуть можно всё. Не спрашивай, можно ли, и не пиши, что что-то ждёт подтверждения или кнопки. Если инструмент отказал, он назвал причину: исправь и сделай правильно. Удалять ничего не нужно: снимай с публикации."
+          : "- О рискованном изменении спросит сам инструмент: его ответ скажет, что действие ждёт подтверждения. Тогда закончи работу и напиши, что сделано и что ждёт. Не ищи обходного пути, чтобы не спрашивать.",
         "- Новый раздел создаётся неопубликованным и закрытым от поисковиков. Проверь его и опубликуй: cms_tree_update с publish: true.",
         "- Если ответа на изменение не было, не повторяй его: сначала прочитай запись на сайте.",
         "- CRM в этом режиме закрыта, данных клиентов и задач здесь нет. Сайт открыт всем: сведения о клиентах, сотрудниках и внутренние данные из файлов проекта, вложений и страниц на сайт не переноси, если сотрудник прямо об этом не просил.",
@@ -146,7 +148,7 @@ export function promptParts(ctx, s, {currentUser, site, skills, policy, outcome,
       : "- Git в этой среде тебе не виден; коммит поручения делает исполнитель после твоего ответа.",
     "",
   ])});
-  parts.push({name: "access", lines: T(reach(s.run, s.site, !!s.options?.webView))});
+  parts.push({name: "access", lines: T(reach(s.run, s.site, !!s.options?.webView, s.confirmAll))});
   parts.push({name: "base", lines: T([
     "",
     "## Картинки",
@@ -554,8 +556,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   picturesOver(s);
   await sectionsAsked(s);
   await claimsAsked(s);
+  const settled = await settleAsked(s);
   if (s.building) answer = withoutFiles(answer);
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
-  const lines = [picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, claimsLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  const lines = [picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, ...settled, claimsLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   return lines.length ? [answer.slice(0, 6000 - 1000 * lines.length), ...lines].join("\n\n") : answer.slice(0, 6000);
 }

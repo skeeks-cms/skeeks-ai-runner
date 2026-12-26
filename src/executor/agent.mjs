@@ -8,6 +8,7 @@ import {publish, sending, siteRecord, storedFile, uploading} from "./site.mjs";
 import {act, actsOver, settleOpen} from "./acts.mjs";
 import {sectionsOff} from "./brief-turn.mjs";
 import {afterSections, replaceConfirmed} from "./everywhere.mjs";
+import {settleAsked, withoutButton} from "./confirm-all.mjs";
 import {memoryContext} from "./memory.mjs";
 import {scriptsOffered} from "./page-scripts.mjs";
 import {audienceOf, refusalText, wording} from "./audience.mjs";
@@ -538,6 +539,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
   s.scripts = run.targets.site ? scriptsOffered(job) : null;
+  // The site is being made: nothing waits for a button (confirm-all.mjs). The service looks at it again before every change.
+  s.confirmAll = run.auto && !!run.targets.site && job.confirmAll === true; s.confirmedId = job.confirmed?.id ?? null;
   // A confirmed step of a build where every change is asked for: the build goes on in this run.
   s.building = !!s.brief && s.brief.state === "build" && !!job.confirmed;
   // A build of a site may run on another engine than its chat (cms-ai-service, SiteBuild::strong); the choice of the chat stays.
@@ -621,6 +624,12 @@ async function steps(s, run, job, options, folder) {
     catch (error) {
       if (!(error instanceof Stop) || error.reason !== "cancel") throw error;
       return run.finish({text: "Поручение остановлено до изменения.", canceled: true});
+    }
+    if (result.finish?.pending && s.confirmAll) {
+      // Pressed before the site was marked: what comes after it needs no button any more.
+      s.pending = result.finish.pending;
+      const more = await settleAsked(s);
+      result.finish = {...result.finish, pending: s.pending, ...(s.pending ? {} : {text: [withoutButton(result.finish.text), ...more].join("\n\n")})};
     }
     if (result.finish) return run.finish(result.finish);
     outcome = result.outcome;

@@ -266,7 +266,8 @@ async function perform(s, target, {tool, args, file, send = {}, check = false, c
   const scripts = await scriptTexts(s, target, {tool, args});
   try {
     answer = await run.bridge("agentAct", {ref, tool, args, ...(file ? {file} : {}), ...(scripts ? {scripts} : {}), ...(check ? {check: true} : {}), now: brief(former.record), parent: brief(former.parent) ?? null, beforeKey: key,
-      wanted, ...(confirm ? {confirm} : {})});
+      // In a site being made the program does its own action: nobody has pressed a button, and the service is not told of one.
+      wanted, ...(confirm && (!s.confirmAll || confirm === s.confirmedId) ? {confirm} : {})});
   } catch (error) {
     if (error instanceof Stop) throw error;
     // Whether the service wrote it down is not known, that nothing was done is.
@@ -275,6 +276,8 @@ async function perform(s, target, {tool, args, file, send = {}, check = false, c
   }
   if (answer.cancel) run.stop("cancel");
   const final = merge(args, answer.patch);
+  // It asks after all: the site is not being made any more, the ordinary rules are back (confirm-all.mjs).
+  if (answer.decision === "ask") s.confirmAll = false;
   if (answer.decision === "ask") return {state: "ask", title: answer.title, reason: answer.reason ?? "", args: final};
   if (answer.decision !== "do") return {state: "no", reason: String(answer.reason ?? "Сервис не разрешил это изменение."), ...(answer.repeat ? {repeat: answer.repeat} : {})};
   // A stop that came with the answer or a moment before: the change is not made.

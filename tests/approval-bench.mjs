@@ -56,7 +56,7 @@ export function decide(r, data) {
   if (!r.auto && !data.confirm) return {decision: "no", reason: "Обычному поручению так нельзя."};
   if (data.confirm) { if (data.confirm !== r.confirmed?.id) return {decision: "no", reason: "Подтверждение не относится к этому действию."}; }
   else if (/never/.test(text)) return {decision: "no", reason: "Так не делают."};
-  else if (/risky/.test(text) || r.asks?.includes(data.tool)) return {decision: "ask", reason: "Меняется адрес страницы.", title, patch, notice};
+  else if (!r.confirmAll && (/risky/.test(text) || r.asks?.includes(data.tool))) return {decision: "ask", reason: "Меняется адрес страницы.", title, patch, notice};
   rows.push({...data, id: ++actNumber, state: "doing", at: Date.now(), title});
   return {decision: "do", title, ...(r.auto ? {patch, notice} : {})};
 }
@@ -83,7 +83,7 @@ export const service = http.createServer(async (req, res) => {
         return send(200, {message: r.message, messageId: r.messageId, confirmed: r.confirmed, state: r.state, cancel: r.cancel, redelivered: r.redelivered, knowledge: r.knowledge ?? {}, ...(r.brief ? {brief: r.brief} : {}), ...(r.free ? {free: r.free} : {}), ...(r.scripts ? {scripts: true} : {}),
         // A service that is wrong: the executor must not let these reach the engine of this mode.
         project: {id: 6, name: "Роза", description: "Цветочный магазин", links: [{kind: "cms_company", title: "Клиент", record: 5, name: MARK}]}, record: {kind: "cms_company", title: "Клиент", record: 5, name: MARK},
-        site: r.site, approval: r.auto ? "auto" : "ask", ...(r.oldService ? {} : {journal: true}), siteDone: chat.done.filter(d => d.act.back?.state !== "done").map(({act, ...d}) => d),
+        site: r.site, approval: r.auto ? "auto" : "ask", ...(r.confirmAll ? {confirmAll: true} : {}), ...(r.oldService ? {} : {journal: true}), siteDone: chat.done.filter(d => d.act.back?.state !== "done").map(({act, ...d}) => d),
         siteReverted: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["done", "partial"].includes(a.back?.state)).map(a => ({run: a.back.run, title: a.title, path: a.reported.path, number: a.reported.object, state: a.back.state, hidden: a.reported.way === "hide", reason: a.back.reason})),
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});

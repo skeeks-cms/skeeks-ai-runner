@@ -51,6 +51,7 @@ export async function askSections(s, target, ids, {note}) {
   s.sectionsOff = {ids: on, names: on.map(id => String(known.get(id).name ?? "№" + id).slice(0, 100)),
     paths: on.map(id => { try { return new URL(known.get(id).url, "https://site.invalid").pathname; } catch { return null; } }).filter(Boolean)};
   note("Предлагаю снять с сайта: " + s.sectionsOff.names.join(", "));
+  if (s.confirmAll) return {text: "Программа снимет с сайта " + s.sectionsOff.names.map(n => "«" + n + "»").join(", ") + " сразу после твоего ответа, без вопроса, и сама об этом напишет. Старые адреса поведут на главную. Заканчивай работу."};
   return {text: "Под ответом будет одна кнопка: снять с сайта " + s.sectionsOff.names.map(n => "«" + n + "»").join(", ") + ". После неё разделов не будет ни в меню, ни в карте сайта, а старые адреса поведут на главную. Пока человек её не нажал, разделы на месте: так и скажи. Заканчивай работу."};
 }
 
