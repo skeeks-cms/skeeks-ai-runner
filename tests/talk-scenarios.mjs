@@ -100,6 +100,18 @@ try {
   ok(JSON.stringify(f.answer.ideas) === '["Показать первым готовое окно"]' && f.unheard["pages.ideas"]?.includes("25"), "идея с числом, которого человек не называл, убрана и названа", JSON.stringify(f));
   ok(normalizeTalk({provider: "p", url: origin + "/c", model: "m", timeoutSeconds: 20, maxTokens: 16000}, {p: {baseUrl: origin, keyFile: "k"}}, []).timeoutSeconds === 20, "срок и длина ответа — с запасом на размышление");
 
+  // ---------- figures of the reply ----------
+  const strangeOf = async (text, more = {}) => { reply = () => [200, say({reply: text})]; return (await talk(ask({heard: ["Разводка плат до 16 слоёв, работаем двадцать лет"], known: "", told: "19 990 ₽ в год, первые 7 дней бесплатно", ...more}))).strange; };
+  for (const good of ["До шестнадцати слоёв — это стоит показать.", "20 лет — это много.", "Сайт стоит 19 990 ₽ в год, семь дней бесплатно.", "Сделаем подбор в три шага, спросим 2–3 вещи.", "Один экран, пять разделов."])
+    ok((await strangeOf(good)).length === 0, "число ответа сказано или обычная речь: " + good);
+  const odd = await strangeOf("Хорошо. Сорок восемь слоёв — нет, до шестнадцати. Что дальше?");
+  ok(odd.length === 1 && odd[0].said.startsWith("Сорок восемь") && odd[0].figures.join() === "48", "выдуманное число словами: названо предложение", JSON.stringify(odd));
+  ok((await strangeOf("Гарантия 5 лет — хорошо."))[0]?.figures.join() === "5" && (await strangeOf("Скидка 15 % — это много.")).length === 1, "небольшое число с мерой — тоже обещание");
+  ok((await strangeOf("Навес от 95 000 ₽.", {messages: [{role: "user", text: '{"files":[{"text":"Навес — 95000"}]}'}]})).length === 0 && (await strangeOf("Навес от 95 000 ₽.", {messages: [{role: "assistant", text: '{"reply":"от 95 000"}'}, {role: "user", text: "да"}]})).length === 1, "из документа — можно, из прежней реплики помощника — нет");
+  ok((await strangeOf("Это 45 дней.", {messages: [{role: "user", text: '{"program":"Числа, которых никто не называл: 45"}'}]})).length === 1, "замечание программы числа не разрешает");
+  reply = () => [200, say({reply: "48 слоёв"})];
+  ok((await talk(ask())).strange.length === 0 && (await refused(() => talk(ask({told: 1})))) !== null, "прежняя служба без told: реплика не сверяется");
+
   // ---------- places and time ----------
   let open; hold = new Promise(r => { open = r; }); most = 0;
   const small = createTalk({config: talkConfig({maxConcurrent: 2, maxWaiting: 1, waitSeconds: 1}), log});
