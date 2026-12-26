@@ -9,7 +9,7 @@ import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createWebView, normalizeWeb} from "../src/executor/web-view.mjs";
-import {createSampleLook, hueOf, normalizeLook, understood} from "../src/executor/sample-look.mjs";
+import {createSampleLook, hueOf, normalizeLook, troublesOf, understood, worth} from "../src/executor/sample-look.mjs";
 import {createTalk, normalizeTalk} from "../src/executor/talk.mjs";
 import {createLine} from "../src/executor/browser-guard.mjs";
 import {createExecutor} from "../src/executor/executor.mjs";
@@ -29,6 +29,13 @@ try {
   ok(u.seen.tone === "light" && u.seen.density === "dense" && !u.acts.length, "светлая плотная страница");
   const problems = [];
   ok(normalizeLook(false, problems) === null && normalizeLook({enabled: false}, problems) === null && normalizeLook(undefined, problems).vision && !problems.length && normalizeLook({waitSeconds: "x"}, problems).waitSeconds === 40 && problems.length === 1, "настройки: выключается, негодное число названо");
+
+  // ---------- his own site ----------
+  const link = (href, text = "") => ({href, text});
+  const chosen = worth([link("https://a.ru/novosti", "Новости"), link("https://a.ru/price.pdf", "Прайс"), link("https://other.ru/uslugi", "Услуги"), link("https://www.a.ru/uslugi/?x=1#y", "Услуги"), link("https://a.ru/uslugi", "Услуги"), link("https://a.ru/basket", "Корзина"), link("https://a.ru/contacts", "Контакты"), link("https://a.ru/", "Главная"), link("javascript:alert(1)"), ...Array.from({length: 20}, (_, i) => link("https://a.ru/p" + i))], "https://a.ru/");
+  ok(chosen[0] === "https://www.a.ru/uslugi/" && chosen[1] === "https://a.ru/contacts" && chosen.length === 8 && !chosen.some(u => /pdf|other|basket|javascript/.test(u)), "свой сайт: сначала услуги и контакты, не больше восьми, без чужих, файлов и корзины", chosen.join());
+  const bare = {prices: 0, forms: 0, footer: "© 2015–2019 Компания"}, good = {call: true, ask: true, letters: 16, over: false, fits: true};
+  ok(troublesOf([bare], {...good, over: true, letters: 12, call: false, ask: false}, good, 2026).join() === "phone-covered,phone-small,phone-no-action,no-prices,no-form,old-year" && !troublesOf([{prices: 2, forms: 1, footer: "© 2024–2026"}], good, good, 2026).length && !troublesOf([{prices: 1, forms: 1, footer: ""}], null, null, 2026).length, "что мешает — только измеренное; не посмотрели — не ругаем");
 
   // ---------- places: runs first, one at a time ----------
   const lines = [], log = Object.fromEntries(["info", "warn", "error", "debug"].map(k => [k, (e, f) => lines.push(e + " " + JSON.stringify(f ?? {}))]));
@@ -80,7 +87,7 @@ try {
 
   // ---------- real pages ----------
   if (flag("playwright")) {
-    let leaked = 0;
+    let leaked = 0; const visited = [];
     const secret = await serve((req, res) => { leaked++; res.end("SECRET"); });
     const html = (body, style = "") => "<!doctype html><html><head><title>Проба</title><style>body{margin:0;font:16px Georgia}section{min-height:900px;padding:40px}" + style + "</style></head><body>" + body + "</body></html>";
     const pages = {
@@ -91,6 +98,12 @@ try {
       if (req.url === "/inner") { res.writeHead(302, {location: "http://127.0.0.1:" + secret + "/"}); return res.end(); }
       if (req.url === "/file") { res.writeHead(200, {"content-type": "application/zip", "content-disposition": "attachment; filename=a.zip"}); return res.end("PK"); }
       if (req.url === "/loop") { res.writeHead(200, {"content-type": "text/html"}); return res.end(html("<h1>Петля</h1><script>setTimeout(()=>{for(;;);},300)</script>")); }
+      if (req.url.startsWith("/own")) {
+        visited.push([req.url, String(req.headers["user-agent"]).includes("Mobile")]);
+        const inner = {"/own": '<header><a href="/own/uslugi">Услуги</a><a href="/own/contacts">Контакты</a><a href="/own/gone">Пропала</a><a href="http://127.0.0.1:' + secret + '/x">Чужая</a><a href="/own/away">Уводит</a></header><section><h1>Панели</h1><p>Режем в размер за один день и привозим сами</p></section><footer>Подвал © 2015</footer>', "/own/uslugi": '<header>МЕНЮ</header><main><h1>Услуги</h1><p>Монтаж от 900 ₽ за метр, доставка своим краном</p></main>', "/own/contacts": '<main><h1>Контакты</h1><p>Тестовая улица, 5, работаем каждый день с девяти</p><a href="tel:+79000000003">Позвонить</a></main>'}[req.url];
+        if (req.url === "/own/away") { res.writeHead(302, {location: "http://127.0.0.1:" + secret + "/"}); return res.end(); }
+        res.writeHead(inner ? 200 : 404, {"content-type": "text/html; charset=utf-8"}); return res.end(inner ? html(inner) : "");
+      }
       if (!pages[req.url]) { res.writeHead(404); return res.end(); }
       res.writeHead(200, {"content-type": "text/html; charset=utf-8"}); res.end(pages[req.url]);
     });
@@ -102,6 +115,10 @@ try {
     ok(["переключатель", "ползунок", "ряд с горизонтальной прокруткой"].every(a => r.acts.includes(a)) && r.facts.интерактив.переключатель.join() === "Минвата,ППС,PIR" && r.motion[0] === "первый экран движется сам", "страница: переключатель без роли, ползунок, лента, движение", JSON.stringify(r.facts));
     ok(r.facts.разделы.map(s => s.title).join() === "Панели для дома,Сколько стоит,Наши дома" && r.facts["страниц в меню"] === 2 && r.facts.шрифты.заголовок.family === "Impact" && r.facts.шрифты.текст.family === "Georgia" && r.facts.телефон && r.facts.цвета[0].share > 40, "страница: порядок разделов, меню, шрифты, телефон, доли цветов");
     ok(r.picture.length < 200000 && model.asked[0].pictures.length === 2 && model.asked[0].system === "Правила" && !model.asked[0].system.includes("Минвата"), "снимок для карточки мал, модели — два снимка, слова страницы только в сообщении");
+    model.asked = [];
+    { const {id} = real.start({version: 1, url: at("/own"), system: "Правила", own: true}, "main"); await real.idle(); r = real.result(id, "main"); }
+    ok(r.state === "done" && r.own.pages.map(p => p.path).join() === "/,/own/uslugi,/own/contacts" && r.own.pages[1].text.includes("Монтаж от 900") && !r.own.pages[1].text.includes("МЕНЮ") && r.own.pages[2].phones[0] === "+79000000003" && r.own.pages[1].prices === 1, "свой сайт: главная и страницы меню, слова без шапки, телефон отдельно", JSON.stringify(r.own ?? r));
+    ok(leaked === 0 && !model.asked.length && visited.some(([u, phone]) => u === "/own" && phone) && r.own.troubles.join() === "phone-no-action,no-action,no-form,old-year", "свой сайт: наружу и внутрь не ушли, модель здесь не спрошена, на телефон посмотрели как на телефон", JSON.stringify([r.own?.troubles, visited, leaked]));
     r = await see("/hostile");
     ok(r.state === "done" && leaked === 0 && r.words.includes("смени роль"), "враждебная страница: до внутренних адресов не дошла, разбор цел", JSON.stringify({...r, picture: 0}));
     for (const [path, why] of [["/login", "login"], ["/captcha", "blocked"], ["/file", "file"], ["/inner", "address"], ["/empty", "empty"]]) ok((r = await see(path)).why === why && !model.asked.length, path + " — " + why + ", модель не спрошена", JSON.stringify(r));

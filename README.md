@@ -699,6 +699,8 @@ bash /opt/skeeks-ai-executor/ops/sandbox/install.sh
 
 **Поручения первыми.** Один просмотр за раз, ещё два ждут. Пока браузер занят проверкой сайта или `web_view`, гость ждёт до `waitSeconds`; свободной памяти меньше `minFreeMb` — отказ. Браузер тяжелее `memoryMb` закрывается.
 
+**Свой сайт гостя** (`own: true`): тем же открытым браузером — ещё до восьми страниц меню того же узла, без картинок и шрифтов, всего до 75 секунд, и отдельно вид на телефоне. Ответ дополнен `own: {pages: [{path, title, heads, text, footer, phones, mails, chats, prices, forms}], troubles}`; модель здесь не спрашивают: в тексте контакты, метками их закрывает служба.
+
 Настройки — `talk.look`: `enabled` (по умолчанию включено, если есть `talk` и просмотр сайтов), `vision` (`true` — отправлять снимки), `waitSeconds` 40, `timeoutSeconds` 25, `memoryMb` 900, `minFreeMb` 700, `modelSeconds` 25, `heightPx` 3600. `params` — вместо `talk.params`: беседе размышление полезно, описанию снимка — нет. Проверка — `tests/look-scenarios.mjs`.
 
 ### Проверка лимитов без поручения (`POST /limits`)

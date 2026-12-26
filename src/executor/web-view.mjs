@@ -108,8 +108,8 @@ export function createWebView(config, {log: journal, network = {}} = {}) {
     try { return await turn; } finally { waiting--; }
   }
 
-  async function once(url, viewport, {full_page = false, selector}, {run, study = null, log = journal, seconds = base.timeoutSeconds, memoryMb = 0, maxHeightPx = base.maxHeightPx}) {
-    const web = {...base, timeoutSeconds: seconds, maxHeightPx}, mark = "--skai-look=" + randomBytes(8).toString("hex");
+  async function once(url, viewport, {full_page = false, selector}, {run, study = null, log = journal, seconds = base.timeoutSeconds, memoryMb = 0, maxHeightPx = base.maxHeightPx, maxRequests = base.maxRequests, maxMb = base.maxMb}) {
+    const web = {...base, timeoutSeconds: seconds, maxHeightPx, maxRequests, maxMb}, mark = "--skai-look=" + randomBytes(8).toString("hex");
     let watch = null;
     const started = Date.now();
     const own = ownAddresses();

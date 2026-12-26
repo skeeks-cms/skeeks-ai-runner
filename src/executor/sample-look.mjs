@@ -9,10 +9,16 @@ import {browserLine} from "./browser-guard.mjs";
  *   - nothing of it is in the journal, neither the address nor a word; what was seen is kept in memory for KEEP and never on the disk;
  *   - runs go first: a look waits while the browser is theirs, and is refused when the memory is short. One look at a time.
  *
- * start({url, system}) → {id}; result(id) → {state: "looking"} | {state: "failed", why} | {state: "done", site, seen, facts, answer, usage, picture}; null — not known.
+ * `own: true` — the present site of the guest himself, read deeper: the main page and up to OWN.pages of its menu, their words and what stands in the way of a visitor. No model is asked here:
+ * the words hold contacts, and only the service can put marks in their place.
+ *
+ * start({url, system, own?}) → {id}; result(id) → {state: "looking"} | {state: "failed", why} | {state: "done", site, seen, facts, answer, usage, picture}; null — not known.
  */
 const KEEP = 1800000, KEPT = 20, WAITING = 3;
 const LOOK_DEFAULTS = {waitSeconds: 40, timeoutSeconds: 25, memoryMb: 900, minFreeMb: 700, modelSeconds: 25, heightPx: 3600};
+
+/** A site of his own: more pages, more time, one address for all of them. */
+const OWN = {pages: 8, seconds: 75, pageSeconds: 9, letters: 2600, maxRequests: 900, maxMb: 60};
 
 export function normalizeLook(raw, problems) {
   if (raw === false || raw?.enabled === false) return null;
@@ -89,6 +95,39 @@ function probe() {
     heading: h1 ? font(h1) : null, text: font(para), accents: Object.entries(accents).sort((a, b) => b[1] - a[1]).slice(0, 24), sections, act, motion, menu: inside.size};
 }
 
+/** The words of a page of his own site, without the menu and the footer they all share; contacts apart. */
+function told(limit) {
+  const line = (t, n) => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, n), body = document.body.cloneNode(true);
+  const contact = scheme => [...new Set([...document.querySelectorAll('a[href^="' + scheme + '"]')].map(a => { try { return decodeURIComponent(a.getAttribute("href").slice(scheme.length).split("?")[0]).trim().slice(0, 80); } catch { return ""; } }).filter(Boolean))].slice(0, 4);
+  const footer = line([...document.querySelectorAll("footer, [class*=footer i]")][0]?.innerText, 900);
+  for (const el of body.querySelectorAll("script, style, noscript, svg, header, nav, footer, form, iframe, [class*=cookie i]")) el.remove();
+  const holder = document.createElement("div"); holder.style.cssText = "position:absolute;left:-99999px;width:900px"; holder.append(...body.childNodes); document.body.append(holder);
+  const text = holder.innerText.replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim().slice(0, limit); holder.remove();
+  return {title: line(document.title, 160), heads: [...document.querySelectorAll("h1, h2")].slice(0, 12).map(h => line(h.innerText, 100)).filter(Boolean), text, footer, phones: contact("tel:"), mails: contact("mailto:"), chats: [...new Set([...document.querySelectorAll('a[href*="t.me/"], a[href*="wa.me/"], a[href*="whatsapp"], a[href*="max.ru/"]')].map(a => a.href.slice(0, 120)))].slice(0, 4),
+    prices: (document.body.innerText.match(/\d[\d\s]{1,9}(₽|руб|р\.)/g) ?? []).length, forms: [...document.querySelectorAll("form")].filter(f => f.querySelector("input[type=tel], input[type=email], textarea, input[name*=phone i], input[name*=email i]")).length};
+}
+/** What a visitor meets first on this screen: is there a way to call or to ask, how small the words are. */
+function meets() {
+  const here = el => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4 && r.top < innerHeight && r.bottom > 0 && el.checkVisibility?.({visibilityProperty: true, opacityProperty: true}) !== false; };
+  const small = [...document.querySelectorAll("p, li")].slice(0, 300).filter(el => el.innerText?.trim().length > 40 && el.checkVisibility?.()), sizes = small.map(el => parseFloat(getComputedStyle(el).fontSize)).sort((a, b) => a - b);
+  const over = [...document.querySelectorAll("body *")].slice(0, 3000).filter(el => { const s = getComputedStyle(el); return s.position === "fixed" && here(el) && el.getBoundingClientRect().width * el.getBoundingClientRect().height > innerWidth * innerHeight * 0.55 && s.pointerEvents !== "none" && Number(s.opacity) > 0.2; }).length > 0;
+  return {call: [...document.querySelectorAll('a[href^="tel:"]')].some(here), ask: [...document.querySelectorAll("a, button, input[type=submit]")].some(el => here(el) && /заяв|заказ|рассчит|расч[её]т|куп|запис|связ|звон|консульт|корзин/i.test(el.innerText || el.value || "")), letters: sizes.length ? sizes[Math.floor(sizes.length / 2)] : 16, over, fits: document.documentElement.scrollWidth <= innerWidth + 4};
+}
+const PAGES = [[/услуг|service|uslug/i, 6], [/цен|прайс|price|tarif|тариф/i, 6], [/контакт|contact/i, 6], [/о\s?(нас|компан)|about|company/i, 5], [/каталог|товар|продукц|catalog|product|shop/i, 4], [/достав|оплат|deliver/i, 3], [/портфолио|работ|проект|объект|works|portfolio/i, 3], [/отзыв|вопрос|faq|гарант/i, 2]];
+/** Pages of the menu worth reading: what they are about first, the order of the menu then. */
+export function worth(links, home) {
+  const at = new URL(home), seen = new Set([at.pathname.replace(/\/$/, "")]), bare = h => h.replace(/^www\./, ""), out = [];
+  for (const [i, {href, text}] of links.entries()) {
+    let url; try { url = new URL(href); } catch { continue; }
+    const path = url.pathname.replace(/\/$/, "");
+    if (!/^https?:$/.test(url.protocol) || bare(url.hostname) !== bare(at.hostname) || seen.has(path) || /\.(pdf|docx?|xlsx?|zip|rar|jpe?g|png|webp|mp4)$/i.test(path) || /login|logout|auth|cart|basket|admin|policy|politik|soglas|privacy|lichn|account|search|compare|favorite/i.test(url.pathname)) continue;
+    seen.add(path); url.search = ""; url.hash = "";
+    let name = path; try { name = decodeURIComponent(path); } catch {}
+    out.push({url: url.href, path, score: (PAGES.find(([p]) => p.test(text) || p.test(name))?.[1] ?? 1) - path.split("/").length * 0.5 - i * 0.01});
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, OWN.pages).map(({url}) => url);
+}
+
 /** Runs in an empty page of the same browser: a picture is read by its points. `again` — the same screen a moment later. */
 async function points({whole, first, again}) {
   const read = async (src, w, h) => { const img = new Image(); img.src = src; await img.decode(); const c = document.createElement("canvas"); c.width = w; c.height = h ?? Math.max(1, Math.round(w * img.height / img.width)); const x = c.getContext("2d", {willReadFrequently: true}); x.drawImage(img, 0, 0, c.width, c.height); return {c, d: x.getImageData(0, 0, c.width, c.height).data}; };
@@ -129,6 +168,24 @@ export function hueOf(accents) {
 const ACTS = {tabs: "вкладки", switch: "переключатель", range: "ползунок", details: "раскрывающиеся ответы", calculator: "расчёт на странице", scroller: "ряд с горизонтальной прокруткой", slider: "листаемая лента", canvas: "живая графика"};
 const clip = (value, depth = 0) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ").slice(0, 160) : typeof value === "number" ? (Number.isFinite(value) ? value : 0) : typeof value === "boolean" || value === null ? value
   : depth > 5 ? null : Array.isArray(value) ? value.slice(0, 24).map(v => clip(v, depth + 1)) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).slice(0, 24).map(([k, v]) => [k.slice(0, 40), clip(v, depth + 1)])) : null;
+const clean = (value, n) => typeof value === "string" ? value.replace(/[\u0000-\u0009\u000b-\u001f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, " ").slice(0, n) : "";
+const list = (value, n, size) => (Array.isArray(value) ? value : []).slice(0, n).map(v => clean(v, size)).filter(Boolean);
+const clip200 = value => (Array.isArray(value) ? value : []).slice(0, 200).map(v => ({href: clean(v?.href, 300), text: clean(v?.text, 60)}));
+/** The page answers for itself, so its answer is measured anew. */
+const told2 = v => ({title: clean(v?.title, 160), heads: list(v?.heads, 12, 100), text: clean(v?.text, OWN.letters), footer: clean(v?.footer, 900), phones: list(v?.phones, 4, 80), mails: list(v?.mails, 4, 80), chats: list(v?.chats, 4, 120), prices: Number(v?.prices) || 0, forms: Number(v?.forms) || 0});
+/** What stands in the way of a visitor, as codes: the words are the service's. Only what was measured. */
+export function troublesOf(pages, phone, screen, year = new Date().getFullYear()) {
+  const sum = key => pages.reduce((n, p) => n + p[key], 0), out = [], old = /(?:©|copyright|\(c\))\D{0,20}(20\d\d)(?:\s*[-–—]\s*(20\d\d))?/i.exec(pages.map(p => p.footer).join(" "));
+  if (phone?.over) out.push("phone-covered");
+  if (phone && !phone.fits) out.push("phone-wide");
+  if (phone && phone.letters < 14) out.push("phone-small");
+  if (phone && !phone.call && !phone.ask) out.push("phone-no-action");
+  if (screen && !screen.call && !screen.ask) out.push("no-action");
+  if (!sum("prices")) out.push("no-prices");
+  if (!sum("forms")) out.push("no-form");
+  if (old && year - Number(old[2] ?? old[1]) >= 3) out.push("old-year");
+  return out;
+}
 const familyOf = text => String(text ?? "").split(",")[0].replace(/["']/g, "").trim().slice(0, 40);
 
 /** {seen: values of closed lists, signs: what is remarkable in the program's own words, facts: all of it for the model}. */
@@ -164,7 +221,27 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     try { colors = await empty.evaluate(points, {whole: "data:image/jpeg;base64," + shot.toString("base64"), first, again}); } finally { await empty.close().catch(() => {}); }
     await page.setViewportSize({width: 390, height: 844}); await page.waitForTimeout(500);
     const narrow = clip(await page.evaluate(() => { const h = document.querySelector("h1, h2"); return {fits: document.documentElement.scrollWidth <= innerWidth + 4, links: [...document.querySelectorAll("header a, nav a")].filter(a => a.getBoundingClientRect().width > 1 && a.checkVisibility?.({visibilityProperty: true, opacityProperty: true}) !== false).length, size: h ? Math.round(parseFloat(getComputedStyle(h).fontSize)) : 0}; }).catch(() => null));
-    return {raw, colors, first, phone: narrow && {помещается: narrow.fits, "меню свёрнуто": narrow.links < 3, "размер заголовка": narrow.size}};
+    return {raw, colors, first, phone: narrow && {"меню свёрнуто": narrow.links < 3, "размер заголовка": narrow.size}};
+  }
+
+  /** His own site: the same open browser goes over the pages of the menu; pictures and fonts of theirs are not loaded. */
+  async function walk(page, started) {
+    const home = page.url(), pages = [], links = clip200(await page.evaluate(() => [...document.querySelectorAll("header a[href], nav a[href], footer a[href], [class*=menu i] a[href], main a[href]")].slice(0, 200).map(a => ({href: a.href.slice(0, 300), text: (a.innerText || a.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60)}))));
+    await page.setViewportSize({width: 1440, height: 900});
+    const screen = clip(await page.evaluate(meets).catch(() => null)), take = async () => told2(await page.evaluate(told, OWN.letters));
+    pages.push({path: "/", ...await take()});
+    await page.route("**/*", route => ["image", "font", "media"].includes(route.request().resourceType()) ? route.abort().catch(() => {}) : route.fallback());
+    for (const url of worth(links, home)) {
+      if (Date.now() - started > (OWN.seconds - OWN.pageSeconds) * 1000) break;
+      try {
+        const answer = await page.goto(url, {waitUntil: "domcontentloaded", timeout: OWN.pageSeconds * 1000});
+        if (!answer?.ok() || new URL(page.url()).hostname !== new URL(home).hostname || !/html/i.test(answer.headers()["content-type"] ?? "")) continue;
+        await page.waitForTimeout(300);
+        const one = await take();
+        if (one.text.length > 40) pages.push({path: new URL(page.url()).pathname.slice(0, 200), ...one});
+      } catch (error) { if (page.isClosed()) throw error; }
+    }
+    return {pages, screen};
   }
 
   /** The runs first: their browser, then ours; no memory — no look. */
@@ -174,19 +251,25 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     if (freeMb() < config.minFreeMb) throw refusal(429, "busy", "Мало памяти.");
   }
 
-  async function once(look, url, system) {
+  async function once(look, url, system, own) {
     const started = Date.now();
     try {
       await room();
       if (await unavailable()) throw refusal(503, "off", "Браузер не работает.");
-      const seen = await webView.view({url, full_page: true}, {run: "guest", log: quiet, study, seconds: config.timeoutSeconds, memoryMb: config.memoryMb, maxHeightPx: config.heightPx});
+      const seen = await webView.view({url, full_page: true}, {run: "guest", log: quiet, study: own ? async (page, more) => ({...await study(page, more), own: await walk(page, started)}) : study, ...(own ? {maxRequests: OWN.maxRequests, maxMb: OWN.maxMb} : {}), seconds: own ? OWN.seconds : config.timeoutSeconds, memoryMb: config.memoryMb, maxHeightPx: config.heightPx});
       if (seen.refused || !seen.study) throw refusal(422, whyOf(seen.refused ?? seen.evidence?.error ?? seen.evidence?.obstacle ?? ""), "Не открылся.");
+      if (own) {
+        // A phone is shown the page of a phone: many sites choose it by the name of the browser, a narrow window would accuse them in vain.
+        const small = await webView.view({url, viewport: "phone"}, {run: "guest", log: quiet, study: async page => { await page.waitForTimeout(1200); return clip(await page.evaluate(meets)); }, seconds: config.timeoutSeconds, memoryMb: config.memoryMb}).catch(() => null);
+        const {pages, screen} = seen.study.own;
+        seen.study.own = {pages, troubles: troublesOf(pages, small?.study ?? null, screen)};
+      }
       const {raw, colors, first, phone} = seen.study, u = understood(raw, colors, phone);
       if (raw.letters < 60 && !raw.pictures) throw refusal(422, "empty", "Пустая страница.");
       const facts = {заголовок: clip(seen.evidence.title), ...u.facts};
-      const said = await talk.describe({system, text: JSON.stringify({сайт: facts}), pictures: config.vision ? [first, "data:image/jpeg;base64," + seen.base64] : [], seconds: config.modelSeconds});
+      const said = own ? {answer: null, usage: null, reason: "own"} : await talk.describe({system, text: JSON.stringify({сайт: facts}), pictures: config.vision ? [first, "data:image/jpeg;base64," + seen.base64] : [], seconds: config.modelSeconds});
       // The caller compares the devices with the page's own words: a line of its text is not a device.
-      Object.assign(look, {state: "done", seen: u.seen, signs: u.signs, acts: u.acts, motion: u.motion, facts, words: String(seen.evidence.text ?? "").slice(0, 5000), answer: said.answer, usage: said.usage, model: said.reason ?? "ok", picture: colors.picture, host: new URL(seen.evidence.finalUrl).hostname});
+      Object.assign(look, {state: "done", seen: u.seen, signs: u.signs, acts: u.acts, motion: u.motion, facts, words: String(seen.evidence.text ?? "").slice(0, 5000), ...(own ? {own: seen.study.own} : {}), answer: said.answer, usage: said.usage, model: said.reason ?? "ok", picture: colors.picture, host: new URL(seen.evidence.finalUrl).hostname});
     } catch (error) {
       Object.assign(look, {state: "failed", why: error.reason ?? "failed"});
     } finally {
@@ -201,10 +284,10 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     if (address.refused) throw refusal(422, "address", "Адрес не открывается.");
     if (waiting >= WAITING) throw refusal(429, "busy", "Просмотр занят.");
     forget();
-    const id = randomBytes(16).toString("hex"), look = {state: "looking", service, at: Date.now()};
+    const id = randomBytes(16).toString("hex"), own = request.own === true, look = {state: "looking", service, at: Date.now()};
     looks.set(id, look);
     waiting++;
-    last = last.then(() => once(look, address.url.href, request.system)).finally(() => { waiting--; });
+    last = last.then(() => once(look, address.url.href, request.system, own)).finally(() => { waiting--; });
     return {id};
   }
   function result(id, service) {
