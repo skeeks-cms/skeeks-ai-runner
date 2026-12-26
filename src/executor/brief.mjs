@@ -4,6 +4,7 @@ import {attachmentFile} from "./agent.mjs";
 import {picturesUnavailable} from "./site-pictures.mjs";
 import {drawingRules} from "./drawing.mjs";
 import {untold} from "./scene-rules.mjs";
+import {beginPasses, mustWait} from "./passes.mjs";
 
 /**
  * The brief of the project's site (README, «Бриф сайта»; cms-ai-service, SiteBrief). The service keeps it, knows the rules of every kind of
@@ -271,7 +272,7 @@ export async function siteBrief(s, args, {note}) {
     const alien = drawn && set.findLast(one => one.field === "pages.drawing")?.from !== "said" && s.brief.fields?.["pages.drawing"]?.from !== "said" ? commonIdea(value("pages.drawing"), [], [...words, ...facts]) : null;
     if (alien && (s.subjectTold = (s.subjectTold ?? 0) + 1) <= 2) return {refused: "pages.drawing: " + alien + ". Нарисуй вещь, дело или место, которое он назвал сам."};
   }
-  const {build, ...rest} = args, go = build === true && allowed(s);
+  const {build, ...rest} = args, wait = build === true && allowed(s) && mustWait(s), go = build === true && allowed(s) && !wait;
   const answer = await s.run.bridge("agentBrief", {...rest, set, pictures: 1, ...(go ? {build: true, ...(s.brief.pictures === undefined ? {} : {plain: !!off})} : {})});
   if (!plain(answer.brief)) return {refused: "Бриф сейчас недоступен. Продолжай без него и скажи об этом."};
   s.brief = {...s.brief, ...answer.brief};
@@ -279,9 +280,11 @@ export async function siteBrief(s, args, {note}) {
   note(go && b.ready ? "Бриф готов, начинаю сборку" : "Записываю в бриф сайта");
   if (go && b.ready) {
     s.building = true;
-    return {text: JSON.stringify({next: b.lookBy === "skills" ? "Собирай сайт по этому брифу. Вид выбираешь ты по своим навыкам." : "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), ...(b.pictures ? {pictures: b.pictures} : {}), look: lookFor(b.look), ...(b.pictures === "drawn" ? {drawing: drawingRules(b.look)} : {}), fields: b.fields, ...(b.scenes?.length && !b.off?.includes("scenes") ? {scenes: b.scenes, scenesNote: "scene: main — главная сцена, самая крупная; side — сцены меньше; у соседних разное строение. Раздел сцены помечай data-scene=id; два факта из одной фразы можно вместе. scene: null — без своего раздела: скажи рядом с делом (дата обжарки — у зерна в меню). На сайте должны быть все."} : {}), blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
+    const pass = beginPasses(s);
+    return {text: JSON.stringify({...(pass ? {pass} : {}), next: b.lookBy === "skills" ? "Собирай сайт по этому брифу. Вид выбираешь ты по своим навыкам." : "Собирай сайт по этому брифу. look выбран программой и обязателен.", kind: b.kind, ...(b.words ? {words: b.words} : {}), ...(b.pictures ? {pictures: b.pictures} : {}), look: lookFor(b.look), ...(b.pictures === "drawn" ? {drawing: drawingRules(b.look)} : {}), fields: b.fields, ...(b.scenes?.length && !b.off?.includes("scenes") ? {scenes: b.scenes, scenesNote: "scene: main — главная сцена, самая крупная; side — сцены меньше; у соседних разное строение. Раздел сцены помечай data-scene=id; два факта из одной фразы можно вместе. scene: null — без своего раздела: скажи рядом с делом (дата обжарки — у зерна в меню). На сайте должны быть все."} : {}), blocks: b.blocks, tone: b.tone, action: b.action, ...(b.absent.length ? {absent: b.absent} : {}),
       ...(b.personal ? {personal: "Сайт открыт всем: телефон, почту, адрес и фото публикуй, только если человек дал их для сайта, и предупреди его."} : {}), ...more})};
   }
+  if (wait && b.ready) return {text: JSON.stringify({ready: true, ...more, next: "Сейчас собирается другой сайт, второй начать нельзя. Бриф сохранён. Скажи человеку написать «собери сайт» примерно через полчаса и закончи ответ."})};
   const next = !b.ready ? "Спроси недостающее из missing, не больше двух вопросов." : build ? "Жди кнопку: заверши ответ, коротко скажи, что собрал бриф и что решил за человека. Карточка с кнопкой «Собрать сайт» появится под ответом." : b.state === "talk" ? "Бриф готов: запиши pages.heading, pages.own" + (drawn ? ", pages.drawing" : "") + " и вызови build: true." : "Бриф записан.";
   return {text: JSON.stringify({ready: b.ready, missing: b.missing, ...(b.absent.length ? {absent: b.absent} : {}), mayAsk: b.mayAsk, doNotAsk: b.doNotAsk, ...(b.pictures ? {pictures: b.pictures} : {}), ...(b.state !== "talk" && b.look ? {look: lookFor(b.look)} : {}), ...more, next})};
 }

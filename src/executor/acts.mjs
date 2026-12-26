@@ -3,6 +3,7 @@ import {Stop} from "./run.mjs";
 import {siteRecord} from "./site.mjs";
 import {brokenPage, openPages} from "./pages.mjs";
 import {pageChanged, rememberPages} from "./site-check.mjs";
+import {touch} from "./best.mjs";
 import {FILES, LISTS, fileKept, inOrder, numbersOf, restoreRecord, shows} from "./restore.mjs";
 
 /**
@@ -183,7 +184,7 @@ export async function settleOpen(s, target, open) {
     const change = {tool: item.tool, id: item.id, former, wanted: item.wanted ?? {}};
     let found = await settle(s, target, change, Number(item.age) || 0);
     if (!found) continue;
-    if (found.state === "done") found = await concluded(s, target, change, found);
+    if (found.state === "done") { found = await concluded(s, target, change, found); if (found.state === "done") touch(s, change, found); }
     await report(s, {ref: item.ref, ...found});
     settled.push({ref: item.ref, tool: item.tool, title: String(item.title ?? ""), ...found});
   }
@@ -223,7 +224,7 @@ const merge = (args, patch = {}) => ({...args, ...patch, ...(plain(patch.attribu
 
 /**
  * One change: {tool, args, file?, send?} — `file` describes an upload to the service, `send` is what goes to the site only (its
- * bytes); `expect` — {field: fingerprint} of the record it was worked out from; `confirm` — the number of the action the employee has confirmed. Returns
+ * bytes); `closing` — the former values of a pass cut off by a stop, the only change let through after it (best.mjs); `expect` — {field: fingerprint} of the record it was worked out from; `confirm` — the number of the action the employee has confirmed. Returns
  * {state: "done", title, data, record, notice, broken?} | {state: "undone", reason} | {state: "ask", title, reason, args} | {state: "no"|"refused"|"unknown", reason, repeat?}.
  */
 export function act(s, target, change) {
@@ -238,11 +239,11 @@ export async function actsOver(s) {
   await s.acting;
 }
 
-async function perform(s, target, {tool, args, file, send = {}, confirm, part, expect, timeoutMs = 60000}) {
+async function perform(s, target, {tool, args, file, send = {}, confirm, part, expect, closing = false, timeoutMs = 60000}) {
   const run = s.run;
   if (s.actsClosed) return {state: "no", reason: "Поручение заканчивается, изменений больше не будет."};
   if (s.pending && !confirm) return {state: "no", reason: "Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Закончи работу."};
-  run.checkStop();
+  if (!closing) run.checkStop();
   run.ensureContact();
   if (!s.blobs) return {state: "no", reason: "Хранилище файлов на исполнителе не настроено: прежнее состояние сохранить негде, сайт не изменён."};
   if (s.unsaid?.length && !await report(s, s.unsaid.pop())) return {state: "no", reason: "Связь с сервисом SkeekS AI прервалась, ничего не изменено. Повтори чуть позже."};
@@ -264,7 +265,7 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, part, e
   let answer;
   try {
     answer = await run.bridge("agentAct", {ref, tool, args, ...(file ? {file} : {}), now: brief(former.record), parent: brief(former.parent) ?? null, beforeKey: key,
-      wanted, ...(confirm ? {confirm} : {})});
+      wanted, ...(confirm ? {confirm} : {}), ...(closing ? {closing: true} : {})});
   } catch (error) {
     if (error instanceof Stop) throw error;
     // Whether the service wrote it down is not known, that nothing was done is.
@@ -276,7 +277,7 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, part, e
   if (answer.decision === "ask") return {state: "ask", title: answer.title, reason: answer.reason ?? "", args: final};
   if (answer.decision !== "do") return {state: "no", reason: String(answer.reason ?? "Сервис не разрешил это изменение."), ...(answer.repeat ? {repeat: answer.repeat} : {})};
   // A stop that came with the answer or a moment before: the change is not made.
-  if (run.stopReason) { await report(s, {ref, state: "missed"}); run.checkStop(); }
+  if (run.stopReason && !closing) { await report(s, {ref, state: "missed"}); run.checkStop(); }
 
   const change = {tool, id: Number(args.id) || undefined, former, wanted, values: fieldsOf(tool, final)};
   let data;
@@ -308,6 +309,9 @@ async function finished(s, target, change, found, {title, data, record, notice, 
   const {broken, unsure, ...end} = await concluded(s, target, change, found);
   await report(s, {ref, ...end});
   if (end.state === "undone") return {state: "undone", reason: end.reason};
+  touch(s, change, found);
+  // A crash right after this must find it: what we wrote last is what may be put back (passes.mjs).
+  await s.touchedSaved?.();
   pageChanged(s, {tool: change.tool, path: found.path, former: change.former?.pages ?? []});
   return {state: "done", title, data, record, notice: [notice, broken ? end.reason + " Исправь это изменение." : unsure].filter(Boolean).join(" ") || undefined, ...(broken ? {broken} : {})};
 }

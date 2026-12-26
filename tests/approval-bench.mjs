@@ -46,7 +46,7 @@ export const chatOf = r => chats.get(r.chat) ?? chats.set(r.chat, {history: [], 
 let actNumber = 0;
 export function decide(r, data) {
   const text = JSON.stringify(data.args) + (data.file?.name ?? ""), rows = r.acts;
-  if (r.cancel) return {decision: "no", cancel: true, reason: "Поручение остановлено, ничего не изменено."};
+  if (r.cancel && !data.closing) return {decision: "no", cancel: true, reason: "Поручение остановлено, ничего не изменено."};
   const same = rows.find(a => a.ref === data.ref);
   if (same) return {decision: "no", reason: "Это действие уже передавалось.", repeat: same.state};
   if (rows.some(a => a.state === "doing")) { r.overlap = true; return {decision: "no", reason: "Предыдущее изменение ещё не закончено."}; }

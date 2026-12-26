@@ -48,7 +48,7 @@ export function ownPath(s) {
   return address => { try { const url = new URL(address, origin); return /^https?:$/.test(url.protocol) && hosts.has(url.host.replace(/^www\./, "")) ? url.pathname + url.search : null; } catch { return null; } };
 }
 
-async function html(s, path, view) {
+export async function html(s, path, view) {
   const response = await siteFetch(new URL(path, s.run.targets.site.origin), {timeoutMs: 20000, maxBytes: MAX_HTML, stand: stand(s), headers: headers(view)});
   if (!response.ok) return {status: response.status};
   if (!/^text\/html\b/i.test(response.headers.get("content-type") ?? "text/html")) return {status: response.status, file: true};
@@ -94,22 +94,13 @@ export function resumeCheck(s, state) {
 
 // ---------- the browser ----------
 
-/**
- * Opens pages one by one and judges them. `jobs`: [{path, view, html?, status?}] — `html` given is a page as it was. `local` — a page
- * of the draft: {origin, url, read}. `refs`, `gone` of a job — site-compose.mjs, referencesOf. Returns {findings, missed: Map(path → why), names, peak}.
- */
-async function look(s, jobs, {site, signal, until, local = null}) {
-  const {options} = s, check = options.browser.check, origin = local?.origin ?? s.run.targets.site.origin, own = local ? address => { try { const u = new URL(address); return u.origin === origin ? u.pathname : null; } catch { return null; } } : ownPath(s);
-  const findings = [], missed = new Map(), names = new Map(), sizes = new Map(), assets = new Map();
-  const {chromium} = createRequire(import.meta.url)(options.browser.playwright || "playwright");
-  let guard = null, falls = 0, peak = 0;
-  const close = () => guard?.browser.close().catch(() => {});
-  signal?.addEventListener("abort", close, {once: true});
-  /** A file of the site is asked for once a check: every page has the same styles and scripts. */
-  const asset = path => {
+/** A file of the site is asked for once a check: every page has the same styles and scripts. `local` — a page of the draft. */
+export function assetsOf(s, local = null) {
+  const assets = new Map();
+  return path => {
     if (!assets.has(path)) assets.set(path, (async () => {
       if (local) return local.read(path);
-      const url = new URL(path, origin);
+      const url = new URL(path, s.run.targets.site.origin);
       let response = null;
       for (let attempt = 0; attempt < 2 && !response; attempt++) response = await siteFetch(url, {timeoutMs: 10000, stand: stand(s), headers: {"x-skeeks-site-preview": "1"}}).catch(error => error.redirect ? {ok: false, status: 0} : null);
       if (!response) return {status: 0};
@@ -117,6 +108,20 @@ async function look(s, jobs, {site, signal, until, local = null}) {
     })());
     return assets.get(path);
   };
+}
+
+/**
+ * Opens pages one by one and judges them. `jobs`: [{path, view, html?, status?}] — `html` given is a page as it was. `local` — a page
+ * of the draft: {origin, url, read}. `refs`, `gone` of a job — site-compose.mjs, referencesOf. Returns {findings, missed: Map(path → why), names, peak}.
+ */
+async function look(s, jobs, {site, signal, until, local = null}) {
+  const {options} = s, check = options.browser.check, origin = local?.origin ?? s.run.targets.site.origin, own = local ? address => { try { const u = new URL(address); return u.origin === origin ? u.pathname : null; } catch { return null; } } : ownPath(s);
+  const findings = [], missed = new Map(), names = new Map(), sizes = new Map();
+  const {chromium} = createRequire(import.meta.url)(options.browser.playwright || "playwright");
+  let guard = null, falls = 0, peak = 0;
+  const close = () => guard?.browser.close().catch(() => {});
+  signal?.addEventListener("abort", close, {once: true});
+  const asset = assetsOf(s, local);
   try {
     for (const job of jobs) {
       if (signal?.aborted) throw signal.reason;
@@ -177,7 +182,8 @@ export async function motionOf(page, context, time) {
   } finally { await page.emulateMedia({reducedMotion: "reduce"}); }
 }
 
-async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null, drawn = false, made = null}) {
+/** A page of the site as a visitor gets it: only its own files, no scripts but the published ones, nothing sent. `work(page, {context, time, lost, scripts})`. */
+export async function openedPage(browser, {html: body, view, url, own, asset, sizes = new Map(), until}, work) {
   const context = await browser.newContext(contextOf(view, browser.version()));
   const time = () => Math.max(1000, Math.min(25000, until - Date.now()));
   context.setDefaultTimeout(time());
@@ -198,6 +204,12 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
     page.on("dialog", dialog => dialog.dismiss().catch(() => {}));
     page.on("pageerror", error => { if (scripts.length < 5) scripts.push({text: String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 200), own: !/\/assets\//.test(String(error?.stack ?? ""))}); });
     await page.goto(url, {waitUntil: "load", timeout: time()});
+    return await work(page, {context, time, lost, scripts});
+  } finally { await context.close().catch(() => {}); }
+}
+
+async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null, drawn = false, made = null}) {
+  return openedPage(browser, {html: body, view, url, own, asset, sizes, until}, async (page, {context, time, lost, scripts}) => {
     await page.evaluate(() => Promise.race([document.fonts.ready.then(() => true), new Promise(r => setTimeout(r, 3000))]));
     await page.evaluate(probe.install);
     const covered = await page.evaluate(probe.heading);
@@ -229,7 +241,7 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
       await paper.close();
     }
     return {...facts, covered, lost: [...lost], scripts, heavy: [...sizes].filter(([path, bytes]) => bytes > HEAVY && facts.images.some(i => own(i.src) === path)), menu: menu ? await page.evaluate(probe.openMenu) : null};
-  } finally { await context.close().catch(() => {}); }
+  });
 }
 
 // ---------- the site ----------
@@ -309,12 +321,12 @@ const promised = (s, claims) => claims.filter(c => c.kind === "promise" && !s.gr
   what: "обещание, которого человек не давал: «" + c.text.slice(0, 200) + "»", fix: "убери обещание или скажи только то, что он сказал сам; если он это говорил другими словами — site_check с grounds: [{text, quote — его дословный отрывок}]"}));
 const PROMISE = "бриф: обещание";
 /** Everything else he has not said, for the engine: once a build, and never an error — the program cannot tell a paraphrase from an invention. */
-function unsaid(s) {
+export function unsaid(s) {
   const list = s.claimsTold ? [] : (s.claims ?? []).filter(c => c.kind !== "promise").slice(0, CLAIM_LIMITS.given);
   if (list.length) s.claimsTold = true;
   return list.map(c => ({page: c.name, text: c.text.slice(0, 200)}));
 }
-const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Второй раз не назову, а что останется — покажу человеку.";
+export const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Второй раз не назову, а что останется — покажу человеку.";
 /** The line of the answer: up to five sentences word for word, with the page. */
 export function claimsLine(s) {
   const list = s.building ? s.claims ?? [] : [], page = c => " (" + (c.page === "/" ? "главная страница" : "страница «" + String(c.name).slice(0, 40) + "»") + ")";
@@ -333,7 +345,7 @@ async function groundsGiven(s, grounds) {
 }
 
 /** One check at a time on the machine. null — too many are waiting. */
-const inLine = (s, work) => browserLine.take(async () => { s.run.checkStop(); return work(); }, 5);
+export const inLine = (s, work) => browserLine.take(async () => { s.run.checkStop(); return work(); }, 5);
 const told = missed => [...missed].map(([path, why]) => path + " — " + why);
 
 /**
@@ -364,7 +376,7 @@ export async function siteCheck(s, {pages, local, compare = null, grounds = []})
   });
   if (!done) { s.siteChecks--; return {refused: "Проверка сайта сейчас занята другими поручениями: повтори через минуту."}; }
   if (!local) s.siteLast = {rev, ...done};
-  const {remarks, ...rest} = report(tired(s, merge(done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine(done.foreign ?? []);
+  const {remarks, ...rest} = report(tired(s, merge(s.passes ? done.findings.filter(f => !/^вид: (надпись|одинаковые|первый|пустой)/.test(f.rule)) : done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine(done.foreign ?? []);
   const news = local ? [] : unsaid(s);
   return {text: JSON.stringify({...rest, ...(news.length ? {unsaid: {about: UNSAID, list: news}} : {}), ...(refusedGrounds.length ? {groundsNotTaken: refusedGrounds} : {}), remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
 }
@@ -413,6 +425,14 @@ export async function finalCheck(s, {unavailable = null} = {}) {
     s.run.log.warn("site.check.failed", {run: s.run.id, error});
     return {line: verdict({failed: "проверка прервалась"}), fresh: []};
   }
+}
+
+/** Errors as they are now, for the passes of a build (passes.mjs): of these pages, or of the whole site (`pages` null). Not counted among the checks of the engine. {errors, missed} or null — it could not be looked at. */
+export async function errorsNow(s, pages = null) {
+  const done = await inLine(s, () => run(s, pages ?? [...(s.siteChanged?.keys() ?? [])], {signal: s.run.stepAbort?.signal, must: pages ?? [], menuWanted: !pages}));
+  if (!done) return null;
+  if (!pages) s.siteLast = {rev: s.siteRev ?? 0, ...done};
+  return {errors: merge(done.findings.filter(f => f.level === "error" && !done.leaving?.has(f.page))), missed: told(new Map([...done.missed].filter(([path]) => !done.leaving?.has(path))))};
 }
 
 /** The order of the one more turn. */

@@ -67,11 +67,13 @@ const ACCENT = /черно ?бел|монохром|(^| )ч б( |$)|оттенк
 /** The person's own word on his colours decides, otherwise it is full colour. The words of the program's palette do not count. */
 export const seriesColour = b => ACCENT.test(plain([b.fields?.["look.colors"]?.value].flat().filter(v => typeof v === "string").join(" "))) ? "accent" : "full";
 
+/** An empty kayak left a wake behind it on the first screen of a site (26.12.2026). */
+const REST = "Nothing moves by itself: a boat, a vehicle or a tool without anybody at it is at rest — moored, parked, lying — with no wake, splash or trail.", ROWED = " If it moves, small distant figures without faces are seen at work with it.";
 /** The request to the generator: the subject is the engine's, all the rest — of the look, one for the whole site. */
 export function requestFor(item, b) {
   const colours = b.fields?.["look.colors"]?.value ?? b.look.palette?.say;
   // The colours are those of the site: «белая бумага, один насыщенный цвет» read as an order for the picture gave grey ones with a red spot beside full ones.
-  return [COLOUR[b.colour] ?? COLOUR[seriesColour(b)], item.subject.trim(), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Colours of the site around the picture, to be in harmony with, they do not change the colour mode: " + colours + "." : null,
+  return [COLOUR[b.colour] ?? COLOUR[seriesColour(b)], item.subject.trim(), REST + (b.look.manner.figures === true && !["resume", "portfolio"].includes(b.kind) ? ROWED : ""), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Colours of the site around the picture, to be in harmony with, they do not change the colour mode: " + colours + "." : null,
     EMPTY[item.empty] ? "Composition: keep " + EMPTY[item.empty] + " calm and almost empty, one even tone — text will stand there; the subject is whole on the other side, away from the edges." : "Composition: the subject is whole and away from the edges."].filter(Boolean).join("\n");
 }
 

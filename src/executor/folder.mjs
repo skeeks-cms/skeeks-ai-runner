@@ -1,6 +1,6 @@
 import {human} from "./workspace/storage.mjs";
 import {createInterface} from "node:readline";
-import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {Stop} from "./run.mjs";
 import {createMcpServer} from "./mcp.mjs";
@@ -11,6 +11,7 @@ import {picturesLine, picturesOver} from "./site-pictures.mjs";
 import {briefLines, sectionsAsked} from "./brief-turn.mjs";
 import {claimsAsked} from "./everywhere.mjs";
 import {checkState, claimsLine, continuation, finalCheck, resumeCheck} from "./site-check.mjs";
+import {handoff, openBuild, runPasses, saveBuild} from "./passes.mjs";
 import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {keepLimits, troubleText} from "../folder/limits.mjs";
@@ -216,7 +217,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   // An engine that reports the cost of its whole session: what earlier runs spent is kept next to the session.
   let sessionCost = Number(pointer.cost) || 0;
   let sessionTotals = pointer.totals && typeof pointer.totals === "object" ? pointer.totals : null;
-  const savePointer = () => writeFile(join(home, slot), JSON.stringify({session, ...(s.ownSession ? {order: messageId} : {}), engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined, ...told,
+  const keepPointer = () => writeFile(join(home, slot), JSON.stringify({session, ...(s.ownSession ? {order: messageId} : {}), engine: engine.id, run: run.id, at: Date.now(), cost: sessionCost || undefined, totals: sessionTotals ?? undefined, ...told,
     prompt: told.prompt ?? undefined}), {mode: 0o600});
   // The last message and the last change of the site this session knows of (missed()); moved on once a turn has really worked.
   let told = {seen: Number(pointer.seen) || undefined, act: Number(pointer.act) || undefined, back: Number(pointer.back) || undefined,
@@ -237,6 +238,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   resumeCheck(s, resumed?.site);
   if (resumed?.memory && typeof resumed.memory === "object") s.memoryProposal = resumed.memory;
   if (Array.isArray(resumed?.unsaid)) s.unsaidFacts = resumed.unsaid.filter(t => typeof t === "string").slice(0, 40);
+  // A site made in passes that was begun before this delivery (passes.mjs).
+  const begun = await openBuild(s, home, messageId);
+  if (begun?.usage && !resumed) s.usage = {...begun.usage, images: Math.max(Number(begun.usage.images) | 0, s.usage.images)};
   let turns = 0;
   s.checkpoint = () => ({version: 2, mode: "folder", session, turns, usage: s.usage, pending: s.pending ?? null,
     attachments: s.attachments?.length ? s.attachments : undefined, transfer: s.transferProposal ?? undefined, memory: s.memoryProposal ?? undefined, site: checkState(s), unsaid: s.unsaidFacts?.length ? s.unsaidFacts : undefined});
@@ -276,14 +280,19 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     run.events.finally(() => { inflight--; });
   };
 
-  async function turn(text, continuing) {
-    const mcp = createMcpServer({tools, log: run.log, run: run.id, instructions: (s.say ?? (t => t))(mcpInstructions(run))});
+  /**
+   * One launch of the program. `room` — a session apart from the chat's (review.mjs): {draftDir, engineDir, home, tools}, with nothing of the chat's in sight; `until` — the moment the
+   * launch is ended by the program, with what it has done.
+   */
+  async function turn(text, continuing, {room = null, until = null} = {}) {
+    const ws = room ?? s.workspace, home = room?.home ?? join(s.workspace.engineDir, engine.home), savePointer = room ? async () => {} : keepPointer;
+    const mcp = createMcpServer({tools: room?.tools ?? tools, log: run.log, run: run.id, instructions: (s.say ?? (t => t))(mcpInstructions(run))});
     let answer = null, last = null, held = null, failure = null, trouble = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token, ...run.secrets], launchStartedAt = Date.now();
     // What the program's output reported in this launch (compared with its journal afterwards).
     const launchSeen = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};
     // The session's totals when this launch started: the journal counts the launch's model calls after them.
     let launchSince = sessionTotals;
-    const flush = () => { if (held) { emit(held.replace(/\s+/g, " ").trim().slice(0, 400), "thinking"); held = null; } };
+    const flush = () => { if (held && !room) { emit(held.replace(/\s+/g, " ").trim().slice(0, 400), "thinking"); held = null; } };
     const onEvent = async event => {
       switch (event.type) {
         case "session":
@@ -294,7 +303,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           launchSince = null;
           await savePointer();
           // The chat keeps the first session of its engine; a later id lives only next to the session itself.
-          if (s.engineSession === null) {
+          if (s.engineSession === null && !room) {
             s.engineSession = session;
             run.bridge("bindEngine", {engine: engine.id, session}).catch(() => {});
           }
@@ -305,7 +314,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           held = last = String(event.text ?? "");
           break;
         case "compacted":
-          compacted = true;
+          if (!room) compacted = true;
           run.log.info("engine.compacted", {run: run.id, engine: engine.id});
           break;
         case "note":
@@ -317,7 +326,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           s.labels.push("tool");
           s.usage.tools++;
           s.stepsDone = s.labels.length;
-          emit(event.label, "tool");
+          room || emit(event.label, "tool");
           break;
         case "usage": {
           const total = s.usage;
@@ -376,6 +385,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     // The program has given its answer and has only to end (`last`). It once did not for twenty minutes, and the finished work was
     // reported as a failure: such a program is ended here, with everything it said and counted.
     const answered = new AbortController();
+    // The pass is out of its time: ended the same way, the run goes on.
+    let late = false;
+    const lateTimer = until ? setTimeout(() => { late = true; answered.abort(); }, Math.max(1000, until - Date.now())) : null;
     let idleTimer = null, endTimer = null;
     const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => idle.abort(), engine.idleSeconds * 1000); };
     let copied = [];
@@ -399,8 +411,8 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             if (ctx.gateway?.token) secrets.push(ctx.gateway.token);
             built = await engine.launch({ctx, home: p.join(ctx.engineDir, engine.home), homeReal: home, session, resumed: !!resumed || interrupted,
               model: s.model || engine.defaultModel || undefined, effort: s.effort || undefined, message: text.message,
-              prompt: continuing ? text.prompt : firstPrompt(ctx, text.prompt),
-              draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: tools.map(tool => tool.name)}, gateway: gatewayOf(ctx)});
+              prompt: continuing || room ? text.prompt : firstPrompt(ctx, text.prompt),
+              draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: (room?.tools ?? tools).map(tool => tool.name)}, gateway: gatewayOf(ctx)});
             for (const dir of built.dirs ?? []) await mkdir(join(home, ...dir.split("/")), {recursive: true, mode: 0o700});
             for (const [name, content] of Object.entries(built.files ?? {})) {
               const path = join(home, ...name.split("/"));
@@ -463,7 +475,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
               launchSeen.calls = found.calls;
             }
             if (typeof found?.model === "string" && found.model && !s.usage.model) s.usage.model = found.model.slice(0, 100);
-            if (found?.compacted > 0) { compacted = true; run.log.info("engine.compacted", {run: run.id, engine: engine.id, journal: found.compacted}); }
+            if (found?.compacted > 0) { if (!room) compacted = true; run.log.info("engine.compacted", {run: run.id, engine: engine.id, journal: found.compacted}); }
             if (Number(found?.context?.input) > 0) s.lastCall = {input: found.context.input | 0, cached: Math.max(0, found.context.cached | 0)};
             if (Number(found?.context?.window) > 0) s.contextWindow = found.context.window | 0;
           } catch (error) { run.log.warn("engine.journal", {run: run.id, engine: engine.id, error}); }
@@ -499,8 +511,10 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         throw Object.assign(new Error(failure || signIn || crashText(engine.id, result)), {engineFailure: true, ...(failure && trouble ? {kind: trouble.kind, limitReached: trouble.limit} : signIn ? {kind: "login"} : {})});
       }
       const reply = (answer ?? last ?? "").trim();
+      if (late) run.log.warn("engine.late", {run: run.id, engine: engine.id});
+      if (!reply && (room || late)) return "";
       if (!reply) throw Object.assign(new Error("Движок «" + engine.id + "» закончил работу без ответа."), {engineFailure: true});
-      if (session) {
+      if (session && !room) {
         // The program's history was compacted, or the last call filled most of the model's window (a compaction is near): the
         // next run tells the whole text again.
         const full = s.contextWindow > 0 && s.lastCall?.input > s.contextWindow * 0.7;
@@ -514,16 +528,49 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     } finally {
       clearTimeout(idleTimer);
       clearTimeout(endTimer);
-      s.stopCommands?.();
+      clearTimeout(lateTimer);
+      if (!room) s.stopCommands?.();
       mcp.stop();
       await loginBack(copied, run.log, run.id);
+    }
+  }
+
+  /**
+   * A pass of the build. The session goes on while there is room in the model's window; a compaction in the middle of the layout is nobody's choice, so a full one is left at the
+   * border of a pass, and the new one is told what is made (passes.mjs, handoff).
+   */
+  async function pass(text, options) {
+    if (session && (compacted || (s.contextWindow > 0 && s.lastCall?.input > s.contextWindow * 0.6))) {
+      run.log.info("passes.session.new", {run: run.id, input: s.lastCall?.input, window: s.contextWindow, compacted});
+      session = null; sessionCost = 0; sessionTotals = null; compacted = false; s.lastCall = null;
+    }
+    const known = !!session, whole = known ? text : handoff(s) + text;
+    return turn({prompt: whole, message: whole}, known, options);
+  }
+  /** Other eyes: a session of its own in an empty folder of the project's temporary files; its cost is of this run, nothing else of it stays. */
+  async function aside(order, own) {
+    const root = await mkdtemp(join(s.workspace.tmpDir, "review-")), room = {draftDir: join(root, "work"), engineDir: join(root, "engine"), projectDir: null, gitDir: null, tools: own};
+    room.home = join(room.engineDir, engine.home);
+    await mkdir(room.draftDir, {recursive: true, mode: 0o700});
+    await mkdir(room.home, {recursive: true, mode: 0o700});
+    const kept = [session, sessionCost, sessionTotals, s.lastCall, promptRecord];
+    [session, sessionCost, sessionTotals, promptRecord] = [null, 0, null, null];
+    try { return await turn({prompt: order, message: order}, false, {room, until: run.deadlineAt - 300000}); }
+    finally {
+      [session, sessionCost, sessionTotals, s.lastCall, promptRecord] = kept;
+      await rm(root, {recursive: true, force: true}).catch(() => {});
     }
   }
 
   // The first site of a project is worth a second round: the one after it would only push the errors about.
   const rounds = () => s.building && s.brief?.first ? 2 : 1;
   const say = s.say ?? (t => t), again = (text, short) => turn({prompt: session ? text : text + "\n\n" + say("Исходное поручение: ") + message, message: short}, !!session);
-  let answer = await turn({prompt: message, message}, false), checked = null;
+  let answer = begun ? "" : await turn({prompt: message, message}, false), checked = null, passed = null;
+  if (s.passes) {
+    await saveBuild(s);
+    passed = await runPasses(s, {launch: (text, options) => pass(text, options), aside, notes: () => s.pending ? [] : run.takeNotes()}, answer);
+    answer = passed.answer;
+  }
   for (turns = 1; ;) {
     // Messages the employee sent during the work reach the engine as the next turn of the same session.
     const notes = turns < 6 && !s.pending ? run.takeNotes() : [];
@@ -538,7 +585,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     await (s.acting ?? null);
     checked = s.siteChanged?.size ? await run.step(async () => finalCheck(s, {unavailable: await browserUnavailable(s.options.browser ?? {})}), 0) : null;
     if (run.notes.length && turns < 6 && !s.pending) continue;
-    if (!(checked?.fresh.length || checked?.unsaid?.length) || (s.siteContinued | 0) >= rounds() || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
+    if (!(checked?.fresh.length || checked?.unsaid?.length) || !!passed || (s.siteContinued | 0) >= rounds() || s.pending || run.deadlineAt - Date.now() < CONTINUE_SECONDS * 1000) break;
     s.siteContinued = (s.siteContinued | 0) + 1;
     turns++;
     run.event(checked.fresh.length ? "Исправляю ошибки, которые нашла проверка сайта" : "Убираю с сайта то, чего вы не говорили", "thinking");
@@ -556,6 +603,6 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   await claimsAsked(s);
   if (s.building) answer = withoutFiles(answer);
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
-  const lines = [picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, claimsLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
+  const lines = [passed?.line, picturesLine(s, answer) ?? drawnLine(s, answer), checked?.line, claimsLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   return lines.length ? [answer.slice(0, 6000 - 1000 * lines.length), ...lines].join("\n\n") : answer.slice(0, 6000);
 }

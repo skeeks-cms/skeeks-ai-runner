@@ -103,7 +103,7 @@ async function filesBack(s, target, field, now, items) {
 }
 
 /** The write that puts these values: {field: {value, saved}} → arguments of <family>_update. */
-function argumentsOf(family, id, back) {
+export function argumentsOf(family, id, back) {
   const args = {id}, put = (group, key, value) => { (args[group] ??= {})[key] = value; };
   for (const [field, {value, saved}] of Object.entries(back)) {
     if (field.startsWith("config.")) { if (saved) put("config", field.slice(7), value); else (args.unset ??= []).push(field.slice(7)); }

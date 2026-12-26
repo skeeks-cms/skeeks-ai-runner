@@ -27,6 +27,8 @@
  *   #totals=N           report the session's totals (as Codex does): the executor saves the session pointer at once
  *   #usage=N            report a model call of N input tokens now (usage before a crash or a stop)
  *   #later=BASE64     directives for the turn after the check of the site (site-check.mjs, continuation)
+ *   #pass=NAME:BASE64   directives for a launch of the pass NAME (plan, first, sections, polish), one after another
+ *   #onfirst=, #onfull=, #onchoice=BASE64   directives for the sessions of other eyes; #choose=high|low|equal[:BASE64 of what is left]
  *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
  *
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
@@ -72,7 +74,13 @@ async function mcp(method, params) {
 }
 
 const shown = [];
-const orders = /Проверка сайта после твоей работы/.test(message) ? state.later ?? "" : message;
+// A site made in passes (src/executor/passes.mjs): each launch does what was ordered for it beforehand; other eyes find their orders in the person's words.
+const HEADS = {"разбор и план": "plan", "первый экран": "first", "разделы и страницы": "sections", "доводка": "polish"};
+const passName = HEADS[/## Заход: ([^\n]+)/.exec(message)?.[1]], eyes = /^## Взгляд на сайт/.test(message) ? (/первый экран сайта, который/.test(message) ? "onfirst" : "onfull") : /^## Выбор из двух/.test(message) ? "onchoice" : null;
+const nextOf = name => { const one = (state.passes?.[name] ?? []).shift(); save(); return one ?? ""; };
+const decoded = text => Buffer.from(text ?? "", "base64").toString("utf8");
+const orders = eyes ? decoded(new RegExp("#" + eyes + "=([A-Za-z0-9+/=]+)").exec(message)?.[1]) : passName ? nextOf(passName)
+  : /Проверка сайта после твоей работы/.test(message) ? state.later ?? "" : message;
 const directives = [...orders.matchAll(/#([a-z]+)(?:=(\S+))?/g)].map(match => ({op: match[1], arg: match[2] ?? ""}));
 const start = input.resumed ? Number(state.done[key]) || 0 : 0;
 if (start) shown.push("продолжено с указания " + (start + 1));
@@ -172,6 +180,16 @@ for (let index = start; index < directives.length; index++) {
       break;
     }
     case "envdump": writeFileSync(inside(arg), JSON.stringify(process.env)); break;
+    case "pass": ((state.passes ??= {})[head] ??= []).push(decoded(tail)); break;
+    case "onfirst": case "onfull": case "onchoice": break;
+    case "choose": {
+      // The two sites are told apart by their height: `high`, `low` or `equal`, then what is left in the chosen one (BASE64 of JSON).
+      const screens = letter => Number(new RegExp("- " + letter + "-1-pc — .*лист из (\\d+)").exec(message)?.[1]) || 0, order = ["А", "Б"].sort((a, b) => screens(b) - screens(a));
+      const better = head === "equal" ? "равны" : head === "high" ? order[0] : order[1], from = head === "equal" ? order[0] : better;
+      if (!initialized) { await mcp("initialize", {protocolVersion: "2025-06-18", capabilities: {}, clientInfo: {name: "test-agent", version: "1"}}); initialized = true; }
+      await mcp("tools/call", {name: "choice", arguments: {better, why: "Доказательства со снимков: выше или ниже, больше ничего не видно.", left: tail ? JSON.parse(decoded(tail)).map(f => ({...f, shot: from + "-1-pc-1"})) : []}});
+      break;
+    }
     case "later": state.later = Buffer.from(arg, "base64").toString("utf8"); break;
     case "sleep": await sleep(Number(arg) || 0); break;
     case "hang": await sleep(24 * 3600); break;

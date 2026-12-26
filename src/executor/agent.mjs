@@ -513,7 +513,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1});
+  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1, passes: 1});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
@@ -670,10 +670,10 @@ async function steps(s, run, job, options, folder) {
     await actsOver(s);
     const reason = error instanceof Stop ? error.reason : null;
     if (reason === "drain") return run.release(s.checkpoint ? s.checkpoint(s.stepsDone ?? 0) : null);
-    if (reason === "cancel") { text = "Поручение остановлено." + doneSummary(s); result = {canceled: true}; }
+    if (reason === "cancel") { text = s.stopText ?? "Поручение остановлено." + doneSummary(s); result = {canceled: true}; }
     else if (reason === "expired") {
       text = "Срок поручения (" + Math.round(run.timeLimitSeconds / 60) + " мин) истёк, работа остановлена." + doneSummary(s) +
-        " Чтобы продолжить, напишите в этот чат, что делать дальше.";
+        (s.stopText ? " " + s.stopText.replace(/^Остановлено\. /, "") : " Чтобы продолжить, напишите в этот чат, что делать дальше.");
       result = {failed: true, expired: true};
     } else if (reason === "step-timeout") {
       text = "Движок не ответил за " + (s.idleSeconds ?? options.stepTimeoutSeconds) + " с, поручение остановлено." + doneSummary(s); result = {failed: true};

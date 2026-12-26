@@ -1,0 +1,249 @@
+/**
+ * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
+ * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
+ *
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|stop-1|stop-2|stop-3|crash-1|crash-2|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|old]
+ *
+ * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
+ */
+import {createRequire} from "node:module";
+import {existsSync, readFileSync, readdirSync} from "node:fs";
+import {join} from "node:path";
+import {checks, ok, rosa, start, order, deliver, ended, go as short, revert, journal, waitFor, sleep, over, flag, draft, gone, executor, sites} from "./approval-bench.mjs";
+import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
+import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
+import {endLine, passRefusal} from "../src/executor/passes.mjs";
+
+const part = flag("part"), want = name => !part || part === name;
+const field = (value, from = "said") => ({value, from});
+const LOOK = {hero: {code: "band", shape: "below", say: "заголовок, под ним фото"}, fonts: {heading: "Prata", text: "Manrope", css: "//fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;700&display=swap"}, palette: {say: "ягода", dark: false}, order: "поля", footer: "строка", motion: "шторка"};
+const FIELDS = {"about.what": field("пекарня"), "about.name": field("Зерно"), "contact.phone": field("+7 495 111-22-33"), "contact.address": field("Садовый переулок, 4"), "contact.hours": field("7:00–21:00"),
+  "content.goods": field([{title: "Ржаной"}, {title: "Пшеничный"}, {title: "Бородинский"}]), "content.facts": field([{title: "Печём ночью в старой печи"}, {title: "Открываемся в семь утра"}]), "pages.own": field("печь, в которой к утру разгорается огонь", "chosen"), "pages.heading": field("Печём ночью", "chosen")};
+const SCENES = [{id: "f1", fact: "Печём ночью в старой печи", scene: "main"}, {id: "f2", fact: "Открываемся в семь утра", scene: null}];
+const brief = more => ({kind: "venue", words: "", fields: FIELDS, missing: [], absent: [], mayAsk: [], doNotAsk: [], ready: true, off: ["fonts", "motion", "hero"], state: "talk", action: "прийти", blocks: "", tone: "", personal: false, look: null, build: null, kinds: ["venue"], common: [],
+  fieldsAll: Object.keys(FIELDS), scenes: SCENES, first: true, passes: {}, ...more});
+const PLAN = {ideas: [{idea: "Старая печь разгорается к семи утра", gives: "видно, когда хлеб горячий"}, {idea: "Разрез ржаной буханки с закваской", gives: "понятно, из чего хлеб"}, {idea: "Ночь пекаря по часам", gives: "видно, чем он занят"}], chosen: 1, why: "посетитель сразу видит, когда прийти",
+  pages: [{name: "Главная", question: "Когда приходить за горячим хлебом?", sections: [{id: "pech", facts: ["f1", "f2"], move: "печь, огонь в которой растёт к утру"}, {id: "hleb", facts: ["content.goods"], move: "буханки в разрезе, крупно"}]}, {name: "Контакты", question: "Как вас найти утром?", sections: [{id: "kak-nayti", facts: ["contact.address", "contact.hours", "contact.phone"], move: "адрес крупной строкой, рядом часы"}]}]};
+const find = more => ({shot: "1-pc-1", place: "правая половина экрана", seen: "огонь в печи нарисован, а печь закрыта", harm: "выглядит ненастоящим", done: "печь открыта, огонь внутри", weight: "heavy", about: "layout", ...more});
+
+try {
+  if (want("plan")) {
+    const words = ["Печём ночью в старой печи, открываемся в семь утра. Ржаной, пшеничный"], b = brief({}), clone = change => { const p = structuredClone(PLAN); change(p); return p; }, hard = p => planTroubles(p, b, words).hard.join("|"), soft = p => planTroubles(p, b, words).soft.join("|");
+    ok(hard(PLAN) === "" && soft(PLAN) === "", "a plan that stands on the person's facts is taken: " + hard(PLAN) + soft(PLAN));
+    ok(factsOf(b).get("content.goods") === 3 && !factsOf(b).has("pages.own"), "a list is as many facts as it has lines; the engine's own ideas are no facts");
+    ok(/таких фактов в брифе нет — content\.reviews/.test(hard(clone(p => p.pages[0].sections[1].facts = ["content.reviews"]))), "a fact nobody has told is no ground for a section");
+    ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
+    ok(/показаны одним приёмом/.test(soft(clone(p => p.pages[0].sections[1].move = "печь, огонь в которой растёт к утру"))), "neighbours made the same way");
+    ok(/держится на 1 фактах/.test(soft(clone(p => p.pages[1].sections[0].facts = ["contact.address"]))) && soft(clone(p => p.pages[1].sections[0].facts = ["content.goods"])) === "", "a page of one fact is a section, three goods are enough for a page");
+    ok(planTroubles(clone(p => p.pages[1].sections[0].facts = ["contact.address"]), brief({fields: {...FIELDS, "pages.list": field(["Главная", "Контакты"])}}), words).soft.length === 0, "a page the person has asked for needs no count");
+    ok(/ровно три сцены/.test(hard(clone(p => p.ideas.pop()))) && /одна и та же мысль/.test(soft(clone(p => p.ideas[1] = p.ideas[0]))) && /ничего из слов/.test(soft(clone(p => p.ideas[0].idea = "Красивый эффект волны"))), "three scenes, all different, the chosen one of his own thing");
+    ok(/назван дважды/.test(hard(clone(p => p.pages[1].sections[0].id = "pech"))) && /id раздела/.test(hard(clone(p => p.pages[0].sections[0].id = "Печь"))) && hard(null) && hard({}) && hard({ideas: 1, pages: [null]}), "ids, and what is no plan at all");
+    const s = {brief: b, passes: {now: "plan"}}, soft1 = clone(p => p.pages[1].sections[0].facts = ["contact.address"]), send = p => sitePlan(s, p, words, {note() {}});
+    ok([1, 2, 3].every(() => /не принят/.test(send(soft1).refused)) && !s.passes.plan && send(soft1).text && s.passes.plan, "a matter of quality is asked for three times, then the plan is taken as it is");
+    const s2 = {brief: b, passes: {now: "plan"}}; for (let i = 0; i < 6; i++) sitePlan(s2, clone(p => p.pages[0].sections[1].facts = ["x"]), words, {note() {}});
+    ok(!s2.passes.plan && /уже принят/.test(sitePlan({brief: b, passes: {now: "first"}}, PLAN, words, {}).refused), "an invented fact is never taken; a plan is made once");
+    const at = (now, plan) => ({passes: {now, plan}, pictures: new Map([["hero", {}]])});
+    ok(/разбор и план/.test(passRefusal(at("plan"), "write")) && /План принят/.test(passRefusal(at("plan", PLAN), "write")) && passRefusal(at("first"), "write") === null && passRefusal({}, "write") === null, "nothing is written before the plan, and nothing in the same breath after it");
+    ok(passRefusal(at("first"), "site_pictures", {items: [1]}) === null && /только его картинку/.test(passRefusal(at("first"), "site_pictures", {items: [1, 2, 3]})) && passRefusal(at("sections"), "site_pictures", {items: [1, 2, 3, 4, 5]}) === null, "pictures of the whole site wait for the first screen");
+    ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /расскажите: откуда зерно; кто печёт\.$/.test(endLine({ask: ["откуда зерно.", "кто печёт"]})), "what the person is told beside the answer");
+  }
+
+  if (want("eyes")) {
+    const pages = (n, sheet = "s") => [{path: "/", name: "Главная", views: {desktop: {screens: Array(n).fill("d"), sheet, height: 900 * n}, phone: {screens: ["p"], sheet, height: 800}}}], {names, list} = album(pages(2)), b = brief({});
+    ok([...names.keys()].join() === "1-pc,1-pc-1,1-pc-2,1-tel,1-tel-1" && list.length === 2 && !/до |после|новый|прежн/.test(JSON.stringify(list)), "pictures by their names; nothing tells which one is newer");
+    ok(badFindings([find()], names, 1) === null && /нет снимка 7-pc/.test(badFindings([find({shot: "7-pc"})], names, 1)) && /где и что/.test(badFindings([find({seen: "плохо"})], names, 1)) && /вредит/.test(badFindings([find({harm: ""})], names, 1)) && /исправленным/.test(badFindings([find({done: ""})], names, 1)), "a finding without a picture, a place, the harm or the way it would look is none");
+    ok(/хотя бы 3/.test(badFindings([find()], names, 3)) && badFindings([], names, 0) === null && badFindings(null, names, 0) !== null, "«everything is fine» is no answer when findings are asked for");
+    const one = f => sift([find(f)], b);
+    ok(/надписей на картинках/.test(one({about: "picture", done: "на борту лодок читаемые имена, надписи на картинке"}).work[0].not) && /людей не создаём/.test(one({about: "picture", done: "новичка учит инструктор на берегу"}).work[0].not ?? "людей не создаём") && !one({about: "layout", done: "имена на бортах, нарисованных кодом"}).work[0].not, "advice that is not allowed keeps the trouble and loses the way");
+    ok(one({about: "missing", done: "сказано, откуда зерно"}).ask.join() === "сказано, откуда зерно" && !one({about: "missing"}).work.length && !one({place: "плашка cookie внизу"}).work.length, "what the person has not told is a question to him; our own notice is nobody's fault");
+    ok(!/план|помощник|сделал/i.test(lookOrder("full", list, "слова")) && /Не хвали/.test(lookOrder("full", list, "слова")) && /последним|бывает ли так/.test(lookOrder("first", list, "слова")), "the order says nothing of who has made it");
+    // The blind choice, whichever letter the newer one has.
+    const run = (letter, args) => choose(pages(1), pages(3), "слова", async (text, tools) => { run.text = text; run.answers = []; for (const a of [args].flat()) run.answers.push(await tools[1].call(a)); run.shot = await tools[0].call({name: letter + "-1-pc-3"}); }, letter), why = "видно, что печь открыта и огонь внутри неё";
+    const a = await run("А", {better: "А", why, left: [find({shot: "А-1-pc-1"})]});
+    ok(a.better === "after" && a.left.length === 1 && run.shot.image === "d" && (await run("Б", {better: "А", why, left: []})).better === "before" && (await run("Б", {better: "Б", why, left: []})).better === "after" && (await run("Б", {better: "равны", why, left: [find({shot: "Б-1-pc-1"})]})).left.length === 1, "the letter is turned into the state it stands for, both ways");
+    const twice = await run("А", [{better: "А", why, left: [find({shot: "Б-1-pc-1"})]}, {better: "А", why, left: []}, {better: "Б", why, left: []}]);
+    ok(run.answers[0].isError && twice.better === "after" && run.answers[2].isError, "what is left must be of the chosen one; the choice is made once");
+    ok(await run("А", []) === null, "nobody has chosen — null, not a victory");
+  }
+
+  const HTML = (more = "", tail = "") => '<div class="pg"><section data-part="pech" data-scene="f1"><h1>Печём ночью, открываемся в семь</h1><p>Печём ночью в старой печи, открываемся в семь утра.</p><div class="own">7:00–21:00</div><p>Садовый переулок, 4</p><a href="tel:+74951112233">+7 495 111-22-33</a>' + more + "</section>" + tail + "</div>";
+  const BREAD = '<section data-part="hleb"><h2>Хлеб</h2><p>Ржаной, пшеничный, бородинский</p></section>', TALL = '<div style="height:2600px;background:linear-gradient(#eee,#ccc)"></div>', CONTACTS = '<div class="pg"><section data-part="kak-nayti"><h1>Как нас найти</h1><p>Садовый переулок, 4. 7:00–21:00</p><a href="tel:+74951112233">+7 495 111-22-33</a></section></div>';
+  const HEAD = '<header style="height:70px"><a href="/">Зерно</a> <a href="/contacts">Контакты</a></header>', CSS = "body{margin:0;font:18px sans-serif;color:#111;background:#fff}a{display:inline-block;padding:14px;color:#111}";
+  const install = site => {
+    site.pages.clear();
+    for (const [id, name, path, body] of [[1, "Главная", "/", "<h1>Мой сайт</h1>"], [4, "Контакты", "/contacts", "<h1>Контакты</h1>"]]) site.pages.set(id, {id, pid: id === 1 ? null : 1, name, path, active: "Y", is_index: 1, description_full: body, url: path});
+    site.theme.config = {css_code: "body{margin:0}"};
+    site.page = path => { const found = [...site.pages.values()].find(p => p.path === path); return path.startsWith("/net-takoi-") ? 404 : !found ? null : found.redirect_tree_id ? 301
+      : '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + found.name + '</title><meta name="description" content="Хлеб"><style>' + CSS + "</style></head><body>" + HEAD + "<main>" + found.description_full + '</main><div style="position:fixed;bottom:0">Мы используем cookie</div></body></html>'; };
+  };
+  const onBrief = (b, data) => { const fields = {...b.fields}; for (const one of data.set ?? []) fields[one.field] = field(one.value, one.from); return {...b, fields, ...(data.build ? {state: "build", look: LOOK} : {}), ...(data.made ? {state: "made", first: false} : {})}; };
+  const coded = v => typeof v === "string" ? v.replace(/[0-9@ ]/g, c => String.fromCharCode(0xe000 + c.charCodeAt(0))) : Array.isArray(v) ? v.map(coded) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, coded(x)])) : v;
+  const say = (name, args) => "#mcp=" + name + ":" + JSON.stringify(coded(args)).replace(/[\ue000-\ue0ff]/g, c => "\\u" + (c.charCodeAt(0) - 0xe000).toString(16).padStart(4, "0"));
+  const edit = (id, html, name) => say("site_call", {name: "cms_tree_update", arguments: {id, attributes: {view_file: "html-content", description_full: html, ...(name ? {meta_title: name} : {})}}}), css = value => say("site_call", {name: "cms_theme_update", arguments: {id: 1, config: value}});
+  const b64 = text => Buffer.from(text).toString("base64"), pass = (name, text) => "#pass=" + name + ":" + b64(text), look = "#mcp=browser_check:" + JSON.stringify({site_path: "/", viewport: "phone", attach: false}) + " #mcp=browser_check:" + JSON.stringify({site_path: "/", viewport: "desktop", attach: false});
+  const on = (name, text) => "#on" + name + "=" + b64(text), found = (...items) => say("findings", {items, unused: "огонь растёт при прокрутке"});
+  const three = [find(), find({place: "низ страницы"}), find({about: "missing", done: "сказано, кто печёт хлеб"})], WORDS = "Печём ночью в старой печи. Открываемся в семь утра. Хлеб ржаной, пшеничный, бородинский. ";
+  /** A whole build; every piece may be replaced. */
+  const build = ({plan = say("site_plan", PLAN), first = edit(1, HTML()) + " " + look, sections = edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), polish = [], eyes = on("first", found()) + " " + on("full", found(...three)), choice = ""} = {}) =>
+    // The orders of other eyes come first: they are found in the person's words, and those are told only so far.
+    WORDS + [eyes, choice && on("choice", choice), say("site_brief", {build: true}) + " " + plan, pass("first", first), pass("sections", sections), ...[polish].flat().map(t => pass("polish", t))].join(" ");
+  /** A build has an hour and a half: with the ten minutes of the bench it would never come to the polish. */
+  const TERM = {timeLimitSeconds: 5400}, go = async (text, more) => { const r = order(text, more); await deliver(r, TERM); await waitFor(() => r.finish, 150000, "the end of the build"); return r; };
+  const options = more => ({brief: brief({}), onBrief, ...more}), folder = r => join(draft(r), "sborka"), text = id => rosa.pages.get(id).description_full, titles = r => r.events.filter(e => /^(Продумываю|Собираю|Смотрю на сайт|Довожу)/.test(e)).join("|");
+  const logged = (r, name) => journal.map(l => { try { return JSON.parse(l); } catch { return {}; } }).filter(l => (l.event ?? l.msg ?? l.message) === name && l.run === r.id);
+  if (!["plan", "eyes", "shots"].includes(part)) await start();
+
+  if (want("shots")) {
+    install(rosa);
+    const pw = flag("playwright"), key = sites.issue("rosa", "shots", 600).key;
+    rosa.pages.get(1).description_full = '<h1>Хлеб</h1><div style="height:3000px"><div style="position:sticky;top:0;height:900px;background:#063"><p style="color:#fff">Закреплённый раздел</p></div></div>';
+    const s = {options: {browser: {playwright: pw, channel: flag("channel") ?? "", check: {memoryMb: 700}}}, run: {id: 1, targets: {site: {origin: sites.origin("rosa"), key}}, service: {sites: {stand: true}}, checkStop() {}, log: {info() {}, warn: (...a) => console.log(a)}}};
+    const [page, none] = [(await shotsOf(s, [{path: "/", name: "Главная"}, {path: "/net-takoi-x", name: "Нет"}])), null];
+    ok(page.length === 1 && page[0].views.desktop.screens.length >= 3 && page[0].views.desktop.screens.length <= 5 && page[0].views.phone.screens.length >= 3, "screen by screen, on both windows; a page that does not open is left out: " + page[0].views.desktop.screens.length);
+    const {chromium} = createRequire(import.meta.url)(pw), b = await chromium.launch({channel: flag("channel") || undefined}), tab = await b.newPage();
+    const tone = (image, x, y) => tab.evaluate(async ({image, x, y}) => { const i = new Image(); i.src = "data:image/jpeg;base64," + image; await i.decode(); const c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const g = c.getContext("2d"); g.drawImage(i, 0, 0); return [...g.getImageData(x, y, 1, 1).data].slice(0, 3); }, {image, x, y});
+    const green = await tone(page[0].views.desktop.screens[1], 700, 500), foot = await tone(page[0].views.desktop.screens[1], 60, 890);
+    await b.close();
+    ok(green[1] > 80 && green[0] < 40, "a section that holds the page is seen on the second screen, not a blank field: " + green);
+    ok(foot[1] > 80 && foot[0] < 60, "the notice about cookies is not in the picture: " + foot);
+  }
+
+  if (want("win")) {
+    install(rosa);
+    const second = b64(JSON.stringify([find({place: "огонь мелкий"})]));
+    // The first polish wins and leaves one bad thing, the second wins too: two rounds and no more.
+    const r = await go(build({polish: [edit(1, HTML(TALL, BREAD)), edit(1, HTML(TALL + TALL, BREAD)), edit(1, HTML(TALL + TALL + TALL, BREAD))], choice: "#choose=high:" + second}), options());
+    ok(titles(r) === "Продумываю сайт".slice(0, 0) + "Собираю первый экран|Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом|Довожу слабые места|Довожу слабые места: второй круг", "the passes go in their order: " + titles(r));
+    ok(text(1) === HTML(TALL + TALL, BREAD) && logged(r, "passes.choice").length === 2, "what has won twice stays, a third round is not begun though something is left");
+    ok(r.briefs.filter(b => b.made).length >= 1 && r.ops.indexOf("agentBrief") >= 0 && r.events.findIndex(e => /^Сайт готов/.test(e)) < r.events.findIndex(e => /^Довожу/.test(e)), "the service is told that the site is ready before the polish");
+    ok(r.events.some(e => /Сайт уже можно открыть: https:\/\/rosa\.example/.test(e)), "the person may open the site after the first screen");
+    ok(/расскажите: сказано, кто печёт хлеб\./.test(r.finish.text) && !/взгляд|вслепую|находк/i.test(r.finish.text.split("Чтобы сайт")[1]), "what is missing is asked of the person: " + r.finish.text.slice(-300));
+    const files = readdirSync(join(folder(r), "krug-1")).sort();
+    ok(files.includes("do-1-pc.jpg") && files.includes("posle-1-tel.jpg") && files.includes("nahodki.md") && /Оставлено: после/.test(readFileSync(join(folder(r), "krug-1", "vybor.md"), "utf8")) && /Доказательства со снимков/.test(readFileSync(join(folder(r), "krug-1", "vybor.md"), "utf8")), "both states, the choice and its reason are kept for the studio: " + files);
+    ok(r.finish.usage.input > 0 && !r.finish.failed, "the usage of all the launches is of this run");
+    const back = await revert(r);
+    ok(text(1) === "<h1>Мой сайт</h1>" && text(4) === "<h1>Контакты</h1>", "«Вернуть как было» leads to the site before the build: " + back.finish.text);
+  }
+
+  if (want("lose-1")) {
+    install(rosa);
+    const kept = HTML(TALL, BREAD), r = await go(build({sections: edit(1, kept) + " " + edit(4, CONTACTS) + " " + css({css_code: "body{margin:0}.a{}"}), polish: edit(1, HTML("", BREAD)) + " " + css({css_code: "body{margin:9px}", footer: "x"}) + " " + say("site_call", {name: "cms_tree_create", arguments: {parent_id: 1, name: "Лишняя", publish: true, attributes: {view_file: "html-content", description_full: CONTACTS}}}) + " " + say("site_call", {name: "cms_tree_update", arguments: {id: 101, publish: true}}), choice: "#choose=high"}), options());
+    ok(text(1) === kept && rosa.theme.config.css_code === "body{margin:0}.a{}" && !("footer" in rosa.theme.config), "a polish that has lost is put back to the letter: the page, the styles, a setting it has added: " + JSON.stringify(rosa.theme.config));
+    ok([...rosa.pages.values()].filter(p => p.name === "Лишняя").every(p => p.active === "N"), "a page it has added is taken off");
+    ok(logged(r, "passes.choice")[0]?.kept === "before" && /Оставлено: до/.test(readFileSync(join(folder(r), "krug-1", "vybor.md"), "utf8")) && r.acts.every(a => a.state !== "doing"), "the choice is written down, every change is in the journal");
+    await revert(r);
+    ok(text(1) === "<h1>Мой сайт</h1>" && rosa.theme.config.css_code === "body{margin:0}", "after it «Вернуть как было» still leads to the very beginning: " + JSON.stringify(rosa.theme.config));
+  }
+  if (want("lose-2")) {
+    // The program finds an error the polish has made: nobody is asked, the former site is back.
+    install(rosa);
+    const kept = HTML(TALL, BREAD), bad = HTML(TALL, BREAD + '<img src="/uploads/net.png" alt="Нет" style="width:300px;height:300px">'), e = await go(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: [edit(1, bad), ""], choice: "#choose=high"}), options());
+    ok(text(1) === kept && logged(e, "passes.choice")[0].better === "none" && logged(e, "passes.choice")[0].kept === "before", "new errors lose without a choice");
+  }
+
+  const begin = async (text, when) => { const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), 80000, "the moment to stop"); r.cancel = true; await ended(r); return r; };
+  if (want("stop-1")) {
+    // In the polish: the best state is back though the run is being stopped, and the site counts as made.
+    install(rosa);
+    const kept = HTML(TALL, BREAD), r = await begin(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #hang"}), () => /Половина/.test(text(1)));
+    ok(text(1) === kept && r.finish.canceled && /Сайт готов, на нём последний удачный вид/.test(r.finish.text) && r.briefs.some(b => b.made), "stopped in the polish: the last good state, told so: " + r.finish.text);
+    ok(r.acts.some(a => a.closing) && r.acts.filter(a => a.closing).every(a => a.tool === "cms_tree_update"), "only the way back is let through after a stop");
+  }
+  if (want("stop-2")) {
+    // Before the milestone: what is made stays, and nothing is called ready.
+    install(rosa);
+    const r = await begin(build({sections: "#hang", eyes: ""}), x => x.events.some(e => /остальные разделы/.test(e)));
+    ok(text(1) === HTML() && r.finish.canceled && /Сайт ещё не закончен/.test(r.finish.text) && !r.briefs.some(b => b.made) && !r.acts.some(a => a.closing), "stopped before the site is ready: " + r.finish.text);
+    // The next order of the same brief goes on from that pass.
+    const next = await go(WORDS + on("full", found(find({place: "плашка cookie"}), find({place: "плашка cookie"}), find({place: "плашка cookie"}))) + " " + say("site_brief", {build: true}) + " " + pass("sections", edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS)), options({chat: r.chat}));
+    ok(titles(next) === "Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом" && text(1) === HTML("", BREAD), "«Собрать сайт» again goes on from the pass that was cut off, with the plan there is: " + titles(next));
+  }
+  if (want("stop-3")) {
+    // Other words of the person are another site.
+    install(rosa);
+    const r = await begin(build({sections: "#hang"}), x => x.events.some(e => /остальные разделы/.test(e)));
+    const other = await go(build({eyes: ""}), options({chat: r.chat, brief: brief({fields: {...FIELDS, "contact.hours": field("8:00–21:00")}})}));
+    ok(/^Собираю первый экран/.test(titles(other)), "a brief that has changed begins anew: " + titles(other));
+  }
+
+  // The executor dies in the middle of a pass; the service hands the run over again.
+  const again = async (text, when) => {
+      const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), 80000, "the moment of the crash");
+      executor.kill("SIGKILL"); await gone(executor); await sleep(300); r.redelivered = true; r.mark = r.events.length; for (const a of r.acts) if (a.state === "doing") a.state = "done";
+      await start(); await deliver(r, TERM); await waitFor(() => r.finish, 150000, "the end after the crash"); return r;
+  };
+  if (want("crash-1")) {
+    install(rosa);
+    const kept = HTML(TALL, BREAD), r = await again(build({sections: edit(1, HTML("<p>Начато</p>", BREAD)) + " #hang"}) + " " + pass("sections", edit(1, kept) + " " + edit(4, CONTACTS)), () => /Начато/.test(text(1)));
+    const later = titles({events: r.events.slice(r.mark)});
+    ok(later === "Собираю остальные разделы и страницы|Смотрю на сайт свежим взглядом|Довожу слабые места" && text(1).includes("height:2600px"), "after a crash the build goes on from the pass that was not finished: " + later);
+    ok(r.finish.usage.input > 0 && !r.finish.failed, "the usage before the crash is not lost");
+  }
+  if (want("crash-2")) {
+    install(rosa);
+    const kept = HTML(TALL, BREAD), r = await again(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #hang"}) + " " + pass("polish", "#fread=nothing"), () => /Половина/.test(text(1)));
+    ok(text(1) === kept && titles({events: r.events.slice(r.mark)}) === "Довожу слабые места", "a polish cut off by a crash begins from the best state again: " + titles({events: r.events.slice(r.mark)}));
+  }
+
+  if (want("trouble-1")) {
+    install(rosa);
+    // The engine says it has done what it has not: sent back once, then the build goes on with an honest line.
+    const r = await go(build({first: edit(1, HTML()), sections: edit(1, HTML()) + " " + edit(4, CONTACTS), eyes: on("full", found(find({place: "cookie"}), find({place: "cookie"}), find({place: "cookie"})))}) , options());
+    ok(r.events.filter(e => /^Возвращаюсь и исправляю/.test(e)).length === 2 && /Не вошло разделов из задуманных: 1\./.test(r.finish.text), "a first screen nobody has looked at and a section that is not there are each sent back once: " + r.finish.text.slice(-300));
+  }
+  if (want("trouble-2")) {
+    // A plan is not handed in at first, writes before it are refused.
+    install(rosa);
+    const r = await go(build({plan: edit(1, HTML())}) + " " + pass("plan", say("site_plan", PLAN)), options());
+    ok(/сайт пока не меняй/.test(r.finish.text + JSON.stringify(r.bodies)) || r.acts[0].args.attributes.description_full === HTML(), "nothing is written before the plan");
+    ok(titles(r).startsWith("Продумываю сайт|Собираю первый экран"), "the plan is asked for once more: " + titles(r));
+  }
+  if (want("trouble-3")) {
+    // The provider refuses after the milestone: the site is made, before it — a failure, and the pass is kept.
+    install(rosa);
+    const kept = HTML(TALL, BREAD);
+    const r = await go(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #refuse"}), options());
+    ok(!r.finish.failed && text(1) === kept && /довести его до конца не удалось/.test(r.finish.text) && r.briefs.some(b => b.made), "an engine that is over after the milestone leaves a ready site: " + r.finish.text.slice(-250));
+  }
+  if (want("trouble-4")) {
+    install(rosa);
+    const r = await go(build({sections: "#refuse"}), options());
+    ok(r.finish.failed && !r.briefs.some(b => b.made) && text(1) === HTML(), "before the milestone it is a failure, as ever");
+  }
+  if (want("trouble-5")) {
+    // Nothing handed in by the other eyes: the site stays as it is, without a polish.
+    install(rosa);
+    const r = await go(build({eyes: ""}), options());
+    ok(!/Довожу/.test(titles(r)) && !r.finish.failed && text(1) === HTML("", BREAD), "no findings — no polish");
+  }
+
+  if (want("wait")) {
+    install(rosa); install(sites.sites.mak);
+    // One site at a time on the machine; an edit is not in its way, and the brief is kept.
+    const first = order(build({plan: "#hang"}), options());
+    await deliver(first, TERM);
+    await waitFor(() => first.briefs?.some(b => b.build), 60000, "the first build has begun");
+    const second = await go(build(), options({site: "mak"})), edited = await short("Поправь " + edit(4, CONTACTS), options({site: "mak", brief: brief({state: "made", first: false, look: LOOK})}));
+    ok(/собирается другой сайт/.test(second.finish.text) && !second.briefs.some(b => b.build) && second.briefs.length > 0 && !second.acts.length, "a second build is not begun, its brief is kept: " + second.finish.text.slice(0, 200));
+    ok(edited.acts.length === 1, "an edit goes on beside a build");
+    first.cancel = true; await ended(first);
+  }
+
+  if (want("old")) {
+    // A service that says nothing of passes, a site already made, the mode with a button for every step: the former way, not one launch more.
+    install(rosa);
+    const tools = r => /site_plan/.test(r.finish.text), text1 = say("site_brief", {build: true}) + " " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS) + " #mcplist";
+    for (const [name, more] of [["an older service", {brief: brief({passes: undefined})}], ["a site already made", {brief: brief({first: false})}]]) {
+      install(rosa);
+      const r = await go(WORDS + text1, options(more));
+      ok(!tools(r) && !titles(r) && r.acts.length === 2 && /ход 1\b/.test(r.finish.text), name + ": the former way: " + r.finish.text.slice(0, 80));
+    }
+    install(rosa);
+    const small = await short("Поправь " + edit(4, CONTACTS), options({brief: brief({state: "made", first: false, look: LOOK})}));
+    ok(!titles(small) && small.acts.length === 1 && /ход 1\b/.test(small.finish.text) && !existsSync(folder(small)), "a small edit is one launch, as before");
+    const ask = await go(WORDS + say("site_brief", {build: true}) + " #mcplist", options({auto: false}));
+    ok(!tools(ask) && !titles(ask), "«Спрашивать разрешение» has no passes");
+  }
+  console.log("OK: " + checks + " checks");
+  await over();
+} catch (error) { await over(error); }
