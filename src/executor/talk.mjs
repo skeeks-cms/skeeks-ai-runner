@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import {flat, heardAs, numbersIn} from "./brief.mjs";
 import {secretFile} from "./config.mjs";
+import {normalizeLook} from "./sample-look.mjs";
 import {untold} from "./scene-rules.mjs";
 
 /**
@@ -45,7 +46,7 @@ export function normalizeTalk(raw, providers, problems) {
     if (!m || name in headers || /auth|key|token|secret|cookie|password/.test(name) || /^(host|connection|transfer-encoding|content-.*|expect|te|upgrade)$/.test(name)) problems.push(wrong + ": «" + (m?.[1] ?? "строка " + (raw.headers.indexOf(line) + 1)) + "»");
     else headers[name] = m[2].trim();
   }
-  return {headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
+  return {look: normalizeLook(raw.look, problems), headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
     // The service waits for two calls one after another: (wait + timeout) × 2 must stay under its own 40 s.
     maxConcurrent: int("maxConcurrent", 2, 1, 16), maxWaiting: int("maxWaiting", 4, 0, 100), waitSeconds: int("waitSeconds", 5, 0, 15), timeoutSeconds: int("timeoutSeconds", 12, 1, 15), maxTokens: int("maxTokens", 1500, 100, 8000)};
 }
@@ -138,7 +139,7 @@ export function createTalk({config, log}) {
   });
 
   /** {status, text}; the reason of a failure is ours, never the provider's words: they may repeat the message. */
-  const ask = body => new Promise((resolve, reject) => {
+  const ask = (body, seconds = config.timeoutSeconds) => new Promise((resolve, reject) => {
     const key = secretFile(config.keyFile, "talk", []);
     if (!key) return reject(refusal(503, "key", "Ключ поставщика недоступен."));
     const url = new URL(config.url), text = JSON.stringify(body);
@@ -149,7 +150,7 @@ export function createTalk({config, log}) {
       answer.on("end", () => { clearTimeout(timer); resolve({status: answer.statusCode, text: Buffer.concat(parts).toString("utf8")}); });
       answer.on("error", () => { clearTimeout(timer); reject(refusal(502, "engine", "Модель не ответила.")); });
     });
-    const timer = setTimeout(() => { reject(refusal(504, "timeout", "Модель не ответила вовремя.")); request.destroy(); }, config.timeoutSeconds * 1000);
+    const timer = setTimeout(() => { reject(refusal(504, "timeout", "Модель не ответила вовремя.")); request.destroy(); }, seconds * 1000);
     request.on("error", () => { clearTimeout(timer); reject(refusal(502, "engine", "Модель не ответила.")); });
     request.end(text);
   });
@@ -221,5 +222,27 @@ export function createTalk({config, log}) {
     }
   }
 
-  return {talk, state: () => ({model: config.model, busy, waiting: waiting.length, ok: failures === 0})};
+  /**
+   * The page of a stranger in its own call (sample-look.mjs): facts and pictures in, an object or null out. A provider that takes no pictures is asked once more without them;
+   * whatever fails, the program's own facts are enough to go on, so nothing is thrown.
+   */
+  async function describe({system, text, pictures = [], seconds}) {
+    let reason = null;
+    for (const images of pictures.length ? [pictures, []] : [[]]) {
+      try {
+        await place();
+        try {
+          return read(await ask({...config.params, model: config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
+            {role: "user", content: images.length ? [{type: "text", text}, ...images.map(url => ({type: "image_url", image_url: {url}}))] : text}]}, seconds));
+        } finally { free(); }
+      } catch (error) {
+        reason = error.reason ?? "failed";
+        if (error.usage) return {answer: null, usage: error.usage, reason};
+        if (reason !== "engine") break;
+      }
+    }
+    return {answer: null, usage: null, reason};
+  }
+
+  return {talk, describe, state: () => ({model: config.model, busy, waiting: waiting.length, ok: failures === 0})};
 }
