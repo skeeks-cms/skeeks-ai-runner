@@ -3,7 +3,7 @@ import {Stop} from "./run.mjs";
 import {siteRecord} from "./site.mjs";
 import {brokenPage, openPages} from "./pages.mjs";
 import {pageChanged, rememberPages} from "./site-check.mjs";
-import {touch} from "./best.mjs";
+import {intend, touch} from "./best.mjs";
 import {FILES, LISTS, fileKept, inOrder, numbersOf, restoreRecord, shows} from "./restore.mjs";
 
 /**
@@ -135,7 +135,7 @@ export async function report(s, result, op = "agentActed") {
 export const pathOf = (tool, data) => siteRecord(tool, data)?.path ?? undefined;
 
 /** Reads the site once: was the change made? {state: done|missed|unknown, object?, path?, result?}; null — the site does not answer. */
-async function look(s, target, {tool, id, former, wanted}) {
+export async function look(s, target, {tool, id, former, wanted}) {
   try {
     const create = CREATES[tool], get = getter(tool);
     if (create && former?.name) {
@@ -280,6 +280,8 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, part, e
   if (run.stopReason && !closing) { await report(s, {ref, state: "missed"}); run.checkStop(); }
 
   const change = {tool, id: Number(args.id) || undefined, former, wanted, values: fieldsOf(tool, final)};
+  // Known before it is on the site: a crash at any moment after this leaves our own work recognisable (best.mjs).
+  await intend(s, change);
   let data;
   try {
     data = (await run.call(target, "/tools/" + tool, {...final, ...send}, {}, timeoutMs)).data;
@@ -310,9 +312,8 @@ async function finished(s, target, change, found, {title, data, record, notice, 
   await report(s, {ref, ...end});
   if (end.state === "undone") return {state: "undone", reason: end.reason};
   touch(s, change, found);
-  // A crash right after this must find it: what we wrote last is what may be put back (passes.mjs).
-  await s.touchedSaved?.();
   pageChanged(s, {tool: change.tool, path: found.path, former: change.former?.pages ?? []});
+  await s.touchedSaved?.();
   return {state: "done", title, data, record, notice: [notice, broken ? end.reason + " Исправь это изменение." : unsure].filter(Boolean).join(" ") || undefined, ...(broken ? {broken} : {})};
 }
 

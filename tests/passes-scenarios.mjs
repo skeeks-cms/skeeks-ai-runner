@@ -2,19 +2,21 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|stop-1|stop-2|stop-3|crash-1|crash-2|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
 import {createRequire} from "node:module";
 import {existsSync, readFileSync, readdirSync} from "node:fs";
 import {join} from "node:path";
-import {checks, ok, rosa, start, order, deliver, ended, go as short, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
+import {checks, ok, rosa, start, order, deliver, go as short, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {endLine, passRefusal, pictureRoom} from "../src/executor/passes.mjs";
 import {badNames, requestFor, sitePictures} from "../src/executor/site-pictures.mjs";
 
+/** How long a scenario waits for a step of a build: a loaded machine opens a page for half a minute, and that is no failure of the build. */
+const PATIENCE = 300000;
 const part = flag("part"), want = name => !part || part === name;
 const field = (value, from = "said") => ({value, from});
 const LOOK = {hero: {code: "band", shape: "below", say: "заголовок, под ним фото"}, fonts: {heading: "Prata", text: "Manrope", css: "//fonts.googleapis.com/css2?family=Prata&family=Manrope:wght@400;700&display=swap"}, palette: {say: "ягода", dark: false}, order: "поля", footer: "строка", motion: "шторка"};
@@ -99,7 +101,7 @@ try {
     // The orders of other eyes come first: they are found in the person's words, and those are told only so far.
     WORDS + [eyes, choice && on("choice", choice), say("site_brief", {build: true}) + " " + plan, pass("first", first), pass("sections", sections), ...[polish].flat().map(t => pass("polish", t))].join(" ");
   /** A build has an hour and a half: with the ten minutes of the bench it would never come to the polish. */
-  const TERM = {timeLimitSeconds: 5400}, go = async (text, more) => { const r = order(text, more); await deliver(r, TERM); await waitFor(() => r.finish, 150000, "the end of the build"); return r; };
+  const TERM = {timeLimitSeconds: 5400}, go = async (text, more) => { const r = order(text, more); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end of the build"); return r; };
   const options = more => ({brief: brief({}), onBrief, ...more}), folder = r => join(draft(r), "sborka"), text = id => rosa.pages.get(id).description_full, titles = r => r.events.filter(e => /^(Продумываю|Собираю|Смотрю на сайт|Довожу)/.test(e)).join("|");
   const logged = (r, name) => journal.map(l => { try { return JSON.parse(l); } catch { return {}; } }).filter(l => (l.event ?? l.msg ?? l.message) === name && l.run === r.id);
   if (!["plan", "eyes", "shots"].includes(part)) await start();
@@ -153,13 +155,34 @@ try {
     ok(text(1) === kept && logged(e, "passes.choice")[0].better === "none" && logged(e, "passes.choice")[0].kept === "before", "new errors lose without a choice");
   }
 
-  const begin = async (text, when) => { const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), 80000, "the moment to stop"); r.cancel = true; await ended(r); return r; };
+  if (want("lose-3")) {
+    install(rosa);
+    // A page nobody has touched before the polish: the best state knows nothing of it, and it goes back all the same.
+    rosa.pages.set(2, {id: 2, pid: 1, name: "О нас", path: "/about", active: "Y", is_index: 1, description_full: '<div class="pg"><h1>О пекарне и людях</h1><p>Старый текст</p></div>', url: "/about"});
+    const was = text(2), r = await go(build({sections: edit(1, HTML(TALL, BREAD)) + " " + edit(4, CONTACTS), polish: edit(1, HTML("", BREAD)) + " " + edit(2, '<div class="pg"><h1>О нас иначе</h1><p>Печём ночью</p></div>', "Новое"), choice: "#choose=high"}), options());
+    ok(text(2) === was && !rosa.pages.get(2).meta_title && text(1) === HTML(TALL, BREAD) && !logged(r, "passes.back.partial").length, "a page changed for the first time by the polish that has lost: " + text(2));
+  }
+
+  const begin = async (text, when) => { const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), PATIENCE, "the moment to stop"); r.cancel = true; await waitFor(() => r.finish, PATIENCE, "the end of a stopped run"); return r; };
   if (want("stop-1")) {
     // In the polish: the best state is back though the run is being stopped, and the site counts as made.
     install(rosa);
     const kept = HTML(TALL, BREAD), r = await begin(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #hang"}), () => /Половина/.test(text(1)));
     ok(text(1) === kept && r.finish.canceled && /Сайт готов, на нём последний удачный вид/.test(r.finish.text) && r.briefs.some(b => b.made), "stopped in the polish: the last good state, told so: " + r.finish.text);
     ok(r.acts.some(a => a.closing) && r.acts.filter(a => a.closing).every(a => a.tool === "cms_tree_update"), "only the way back is let through after a stop");
+  }
+  if (want("stop-4")) {
+    // An ordinary stop while the change is on its way to the site: it is finished first, then put back.
+    install(rosa);
+    const kept = HTML(TALL, BREAD), text1 = build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #hang"}), r = order(text1, options());
+    await deliver(r, TERM);
+    await waitFor(() => r.events.some(e => /^Довожу/.test(e)), PATIENCE, "the polish");
+    rosa.delay = 1500;
+    await waitFor(() => rosa.writes.some(w => JSON.stringify(w.args).includes("Половина")), 30000, "the change is on its way");
+    r.cancel = true;
+    await waitFor(() => r.finish, PATIENCE, "the end of a stopped run");
+    rosa.delay = 0;
+    ok(text(1) === kept && /последний удачный вид/.test(r.finish.text) && !logged(r, "passes.back.partial").length, "stopped in the middle of a write: the last good state: " + r.finish.text);
   }
   if (want("stop-2")) {
     // Before the milestone: what is made stays, and nothing is called ready.
@@ -180,10 +203,51 @@ try {
 
   // The executor dies in the middle of a pass; the service hands the run over again.
   const again = async (text, when) => {
-      const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), 80000, "the moment of the crash");
+      const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), PATIENCE, "the moment of the crash");
       executor.kill("SIGKILL"); await gone(executor); await sleep(300); r.redelivered = true; r.mark = r.events.length; for (const a of r.acts) if (a.state === "doing") a.state = "done";
-      await start(); await deliver(r, TERM); await waitFor(() => r.finish, 150000, "the end after the crash"); return r;
+      await start(); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end after the crash"); return r;
   };
+  /**
+   * The same without chance: the executor is killed at one exact moment — `cutAct`: the change is allowed and is not on the site yet; `cutActed`: it is on the site and closed in the
+   * journal, and our own file does not know it. The open actions are left as the service has them.
+   */
+  const cut = async (text, more) => {
+    const r = order(text, options(more)); await deliver(r, TERM); await waitFor(() => r.cut, PATIENCE, "the cut");
+    executor.kill("SIGKILL"); await gone(executor); await sleep(200); Object.assign(r, {redelivered: true, mark: r.events.length, cutAct: null, cutActed: null});
+    await start(); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end after the cut"); return r;
+  };
+  const KEPT = HTML(TALL, BREAD), HALF = "Половина", ready = {sections: edit(1, KEPT) + " " + edit(4, CONTACTS) + " " + css({css_code: "body{margin:0}.a{}"})}, half = data => JSON.stringify(data.args).includes(HALF), idle = pass("polish", "#fread=nothing");
+  const whole = r => !r.finish.failed && !logged(r, "passes.back.partial").length && !logged(r, "passes.save").length;
+  if (want("cut-page")) {
+    install(rosa);
+    const r = await cut(build({...ready, polish: edit(1, HTML("<p>" + HALF + "</p>", BREAD))}) + " " + idle, {cutActed: half});
+    ok(r.cut === "acted" && text(1) === KEPT && whole(r), "written, closed in the journal, not in our file: it is ours, and it is put back");
+  }
+  if (want("cut-page-before")) {
+    install(rosa);
+    const r = await cut(build({...ready, polish: edit(1, HTML("<p>" + HALF + "</p>", BREAD))}) + " " + idle, {cutAct: half});
+    ok(r.cut === "act" && text(1) === KEPT && whole(r) && !rosa.writes.some(half), "meant and never written: nothing to put back");
+  }
+  if (want("cut-theme")) {
+    install(rosa);
+    // A setting changed and one the theme did not have, in one write.
+    const r = await cut(build({...ready, polish: css({css_code: "body{margin:9px}/*" + HALF + "*/", footer: "x"})}) + " " + idle, {cutActed: half});
+    ok(r.cut === "acted" && rosa.theme.config.css_code === "body{margin:0}.a{}" && !("footer" in rosa.theme.config) && whole(r), "the styles and a new setting of the theme: " + JSON.stringify(rosa.theme.config));
+  }
+  const fresh = say("site_call", {name: "cms_tree_create", arguments: {parent_id: 1, name: HALF, attributes: {view_file: "html-content", description_full: CONTACTS}}});
+  if (want("cut-new")) {
+    install(rosa);
+    // The new page is found by its name, and what the next pass publishes of it is taken off when the polish has lost.
+    const id = () => [...rosa.pages.values()].find(p => p.name === HALF)?.id, r = await cut(build({...ready, polish: fresh, choice: "#choose=high"}) + " " + pass("polish", say("site_call", {name: "cms_tree_update", arguments: {id: 101, publish: true}}) + " " + edit(1, HTML("", BREAD))), {cutActed: act => half(act)});
+    ok(r.cut === "acted" && logged(r, "passes.reconciled")[0]?.found === 1 && [...rosa.pages.values()].filter(p => p.name === HALF).length === 1, "a page made at the very moment of the crash is known again, there is one of it");
+    ok(rosa.pages.get(id()).active === "N" && text(1) === KEPT && whole(r), "and it goes with the polish that has lost");
+  }
+  if (want("cut-new-before")) {
+    install(rosa);
+    const r = await cut(build({...ready, polish: fresh}) + " " + idle, {cutAct: half});
+    ok(r.cut === "act" && ![...rosa.pages.values()].some(p => p.name === HALF) && text(1) === KEPT && whole(r) && !logged(r, "passes.reconciled").length, "a page that was only meant is not looked for any more");
+  }
+
   if (want("crash-1")) {
     install(rosa);
     const kept = HTML(TALL, BREAD), r = await again(build({sections: edit(1, HTML("<p>Начато</p>", BREAD)) + " #hang"}) + " " + pass("sections", edit(1, kept) + " " + edit(4, CONTACTS)), () => /Начато/.test(text(1)));
@@ -235,10 +299,10 @@ try {
     const asked = {...PLAN, ask: ["Сколько печь держит жар?", "Сколько печь держит жар?", "да", "Кто печёт хлеб?"].slice(0, 3)};
     const r = order(build({plan: say("site_plan", asked), first: edit(1, HTML()) + " " + look + " #sleep=4", sections: "#promptdump=p.txt " + edit(1, HTML("", BREAD)) + " " + edit(4, CONTACTS), eyes: ""}), options());
     await deliver(r, TERM);
-    await waitFor(() => r.briefs?.some(b => b.questions), 60000, "the questions");
+    await waitFor(() => r.briefs?.some(b => b.questions), PATIENCE, "the questions");
     ok(r.briefs.filter(b => b.questions).length === 1 && r.briefs.find(b => b.questions).questions.join() === "Сколько печь держит жар?", "asked once, the same question is not repeated: " + JSON.stringify(r.briefs.find(b => b.questions).questions));
     r.notes = ["Ответ на вопросы: жар держится до вечера"];
-    await waitFor(() => r.finish, 150000, "the end");
+    await waitFor(() => r.finish, PATIENCE, "the end");
     ok(!r.finish.failed && /Человек добавил во время работы[\s\S]*жар держится до вечера/.test(prompt(r)), "the answer is in the order of the next pass");
   }
 
@@ -247,11 +311,11 @@ try {
     // One site at a time on the machine; an edit is not in its way, and the brief is kept.
     const first = order(build({plan: "#hang"}), options());
     await deliver(first, TERM);
-    await waitFor(() => first.briefs?.some(b => b.build), 60000, "the first build has begun");
+    await waitFor(() => first.briefs?.some(b => b.build), PATIENCE, "the first build has begun");
     const second = await go(build(), options({site: "mak"})), edited = await short("Поправь " + edit(4, CONTACTS), options({site: "mak", brief: brief({state: "made", first: false, look: LOOK})}));
     ok(/собирается другой сайт/.test(second.finish.text) && !second.briefs.some(b => b.build) && second.briefs.length > 0 && !second.acts.length, "a second build is not begun, its brief is kept: " + second.finish.text.slice(0, 200));
     ok(edited.acts.length === 1, "an edit goes on beside a build");
-    first.cancel = true; await ended(first);
+    first.cancel = true; await waitFor(() => first.finish, PATIENCE, "the end of a stopped run");
   }
 
   if (want("old")) {

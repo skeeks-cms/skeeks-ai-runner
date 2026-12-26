@@ -1,12 +1,12 @@
 import {createHash} from "node:crypto";
-import {mkdir, readFile, writeFile} from "node:fs/promises";
+import {mkdir, readFile, rename, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {Stop} from "./run.mjs";
 import {read} from "./acts.mjs";
 import {personWords, refreshBrief} from "./brief.mjs";
-import {backToBest, keepBest, resumeTouched, touchedState} from "./best.mjs";
+import {backToBest, keepBest, reconcile, resumeTouched, touchedState} from "./best.mjs";
 import {calmly, choose, findingsText, lookAt, shotsOf, sift} from "./review.mjs";
-import {checkState, errorsNow, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
+import {checkState, errorsNow, pageChanged, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
 import {planText} from "./site-plan.mjs";
 
 /**
@@ -58,6 +58,7 @@ function resume(s, kept) {
   s.building = true;
   resumeCheck(s, {...kept.state, building: true});
   resumeTouched(s, kept.touched);
+  s.creating = Array.isArray(kept.creating) ? kept.creating : [];
   s.buildKept = null;
 }
 
@@ -72,11 +73,14 @@ export function beginPasses(s) {
   return "Сайт собирается в несколько заходов, их ведёт программа. Сейчас только первый. " + ORDERS.plan(s);
 }
 
-export async function saveBuild(s) {
-  if (!s.passes || !s.buildFile) return;
-  await writeFile(s.buildFile, JSON.stringify({version: 1, order: s.messageId, run: s.run.id, site: s.run.targets.site.origin, print: s.passes.print, passes: {...s.passes, cutOff: undefined}, state: checkState(s), touched: touchedState(s), usage: s.usage}), {mode: 0o600})
+/** One after another and never half a file: a crash leaves the state before this moment or after it. */
+export function saveBuild(s) {
+  if (!s.passes || !s.buildFile) return Promise.resolve();
+  const text = stateOf(s);
+  return s.buildSaving = (s.buildSaving ?? Promise.resolve()).then(async () => { await writeFile(s.buildFile + ".new", text, {mode: 0o600}); await rename(s.buildFile + ".new", s.buildFile); })
     .catch(error => s.run.log.warn("passes.save", {run: s.run.id, error}));
 }
+const stateOf = s => JSON.stringify({version: 1, order: s.messageId, run: s.run.id, site: s.run.targets.site.origin, print: s.passes.print, passes: {...s.passes, cutOff: undefined}, state: checkState(s), touched: touchedState(s), creating: s.creating?.length ? s.creating : undefined, usage: s.usage});
 
 // ---------- what a pass may do ----------
 
@@ -217,6 +221,7 @@ export async function runPasses(s, kit, answer = "") {
   const words = async () => (await personWords(s)).join("\n").slice(0, 7000);
 
   try {
+    await reconcile(s, site, pageChanged);
     for (;;) switch (p.now) {
       case "plan":
         if (!p.plan) { run.event(TITLES.plan, "step"); await saveBuild(s); await launch(ORDERS.plan(s)); }

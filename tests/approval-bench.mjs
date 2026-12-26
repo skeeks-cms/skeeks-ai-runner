@@ -108,12 +108,16 @@ export const service = http.createServer(async (req, res) => {
         const answer = decide(r, data);
         r.intents.push(data);
         if (r.holdAct) await sleep(r.holdAct);
+        // The moment a scenario stops at: decided and written down here, the executor never hears of it.
+        if (r.cutAct?.(data)) { r.cut = "act"; return; }
         return send(200, answer);
       }
       case "agentActed": {
         if (r.holdActed) { await sleep(r.holdActed); if (r.lease !== data.lease) return; }
         const act = [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).find(a => a.ref === data.ref && a.state === "doing");
         if (act) { Object.assign(act, {state: data.state, reported: data}); if (data.state === "done") chat.done.push({id: chat.done.length + 1, act, mode: r.auto ? "auto" : "ask", run: r.id, title: act.title, path: data.path ?? null, number: data.object ?? null}); }
+        // The change is on the site and closed here, the executor has not been answered yet.
+        if (act && r.cutActed?.(act)) { r.cut = "acted"; return; }
         return send(200, {saved: !!act});
       }
       case "file": { const f = (r.files ?? []).find(x => x.id === data.fileId); return send(200, f ? {name: f.name, base64: f.base64} : {ok: true}); }

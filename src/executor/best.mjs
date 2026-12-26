@@ -1,5 +1,5 @@
-import {act, fieldOf, print, read} from "./acts.mjs";
-import {FILES, argumentsOf} from "./restore.mjs";
+import {act, fieldOf, look, pathOf, print, read} from "./acts.mjs";
+import {FILES, argumentsOf, valueOf} from "./restore.mjs";
 import {Stop} from "./run.mjs";
 
 /**
@@ -7,20 +7,69 @@ import {Stop} from "./run.mjs";
  * next one has made it worse or was cut off. Put back by ordinary changes with the journal (acts.mjs), so «Вернуть как было» still leads to the site before the
  * build. A field somebody else has changed meanwhile is left alone.
  *
- * s.touched — "cms_tree:12" → {tool, id, wrote: {field: fingerprint of what we wrote last}, made: created by this run}.
+ * s.touched — "cms_tree:12" → {family, id, made: created by this run,
+ *   wrote: {field: fingerprint of what we wrote last},
+ *   meant: {field: fingerprint of what we were about to write} — kept before the write and dropped after it,
+ *   first: {field: {value, saved}} — what was there before our first write since the best state}.
+ *
+ * The site, the journal of the service and our own file are three places, and a crash may fall between any two of them. Whatever the moment, a value on the site is ours when it is
+ * either what we wrote or what we meant to write; what we meant is on the disk before the write goes out.
  */
 const FAMILIES = /^(cms_(?:tree|content_element|theme))_(create|update)$/;
+const entry = (s, family, id) => { const key = family + ":" + id, map = s.touched ??= new Map(); return map.get(key) ?? map.set(key, {family, id: Number(id), wrote: {}, made: false, meant: {}, first: {}}).get(key); };
 
-/** After a change that was made (acts.mjs, finished). */
-export function touch(s, {tool, wanted}, {object, result}) {
+/** Before the write (acts.mjs, perform). Only in a build in passes: nobody else puts anything back by it. */
+export async function intend(s, {tool, id, former, wanted, values}) {
   const [, family, way] = FAMILIES.exec(tool) ?? [];
-  if (!family || !object) return;
-  const key = family + ":" + object, kept = (s.touched ??= new Map()).get(key) ?? {family, id: Number(object), wrote: {}, made: way === "create"};
-  Object.assign(kept.wrote, result ?? wanted);
-  s.touched.set(key, kept);
+  if (!s.touchedSaved || !family) return;
+  if (way === "create") (s.creating ??= []).push({tool, former: {name: former.name, create: former.create, twins: former.twins}, wanted});
+  else {
+    const kept = entry(s, family, id);
+    for (const field of Object.keys(values)) {
+      kept.meant[field] = print(values[field]);
+      if (former.record && !FILES.includes(field)) kept.first[field] ??= valueOf(former.record, field);
+    }
+  }
+  await s.touchedSaved();
 }
 
-const saved = (record, field) => !field.startsWith("config.") || Object.hasOwn(record?.config && typeof record.config === "object" ? record.config : {}, field.slice(7));
+/** After a change that was made (acts.mjs, finished). */
+export function touch(s, {tool, wanted, former}, {object, result}) {
+  const [, family, way] = FAMILIES.exec(tool) ?? [];
+  if (!family || !object) return;
+  const kept = entry(s, family, object);
+  Object.assign(kept.wrote, result ?? wanted);
+  for (const field of Object.keys(result ?? wanted)) delete kept.meant[field];
+  if (way === "create") { kept.made = true; s.creating = (s.creating ?? []).filter(c => c.former.name !== former?.name || c.tool !== tool); }
+}
+
+/**
+ * After a restart: what was going to the site when it all broke off. Found there — it is ours, whether the journal has it or not, and the pages it concerns count as changed.
+ * `changed` — site-check.mjs, pageChanged.
+ */
+export async function reconcile(s, target, changed) {
+  let found = 0;
+  for (const one of (s.creating ?? []).splice(0)) {
+    const seen = await look(s, target, one);
+    if (seen?.state !== "done") continue;
+    touch(s, one, seen);
+    changed(s, {tool: one.tool, path: seen.path});
+    found++;
+  }
+  for (const kept of [...s.touched?.values() ?? []]) {
+    if (!Object.keys(kept.meant ?? {}).length) continue;
+    let record;
+    try { record = await read(s, target, kept.family + "_get", {id: kept.id}); } catch (error) { if (error instanceof Stop) throw error; continue; }
+    const made = Object.fromEntries(Object.entries(kept.meant).filter(([field, mark]) => print(fieldOf(record, field)) === mark && kept.wrote[field] !== mark)), tool = kept.family + "_update";
+    kept.meant = {};
+    if (!Object.keys(made).length) continue;
+    touch(s, {tool, wanted: made}, {object: kept.id});
+    const path = pathOf(tool, record);
+    changed(s, {tool, path, former: kept.family === "cms_theme" ? ["/"] : [path]});
+    found++;
+  }
+  if (found) s.run.log.info("passes.reconciled", {run: s.run.id, found});
+}
 
 /** What the site is now, by the fields this run has written: {records: {key: {field: {value, saved}}}}. */
 export async function bestOf(s, target) {
@@ -28,13 +77,17 @@ export async function bestOf(s, target) {
   for (const [key, {family, id, wrote}] of s.touched ?? []) {
     const record = await read(s, target, family + "_get", {id});
     // Files of a record are the site's own: it deletes them with the change, so they are not a part of the state.
-    records[key] = Object.fromEntries(Object.keys(wrote).filter(field => !FILES.includes(field)).map(field => [field, {value: fieldOf(record, field) ?? null, saved: saved(record, field)}]));
+    records[key] = Object.fromEntries(Object.keys(wrote).filter(field => !FILES.includes(field)).map(field => { const {value, saved} = valueOf(record, field); return [field, {value: value ?? null, saved}]; }));
   }
   return {records};
 }
 
 /** Kept in the store: a restart needs it. Returns the key. */
-export const keepBest = async (s, target) => (await s.blobs.put(s.run.project.id, Buffer.from(s.run.hide(JSON.stringify(await bestOf(s, target)))))).key;
+export async function keepBest(s, target) {
+  const {key} = await s.blobs.put(s.run.project.id, Buffer.from(s.run.hide(JSON.stringify(await bestOf(s, target)))));
+  for (const kept of s.touched?.values() ?? []) kept.first = {};
+  return key;
+}
 
 /**
  * Puts it back. `closing` — the run is being stopped: the service lets only this through. Returns {done: records put back, left: [what could not be]}.
@@ -42,21 +95,20 @@ export const keepBest = async (s, target) => (await s.blobs.put(s.run.project.id
 export async function backToBest(s, target, key, {closing = false} = {}) {
   const {records} = JSON.parse((await s.blobs.get(s.run.project.id, key)).toString("utf8")), left = [];
   let done = 0;
-  for (const [name, {family, id, wrote, made}] of [...s.touched ?? []].reverse()) {
+  for (const [name, {family, id, wrote, made, meant = {}, first = {}}] of [...s.touched ?? []].reverse()) {
     let now;
     try { now = await read(s, target, family + "_get", {id}); }
     catch (error) { if (error instanceof Stop) throw error; left.push(name + ": " + error.message); continue; }
-    const best = records[name], back = {};
-    // A page that was not there: it is only taken off, a visitor does not see it.
-    if (!best) { if (made && now.published) back.published = {value: false, saved: true}; }
-    else for (const [field, was] of Object.entries(best)) {
-      const current = fieldOf(now, field) ?? null;
-      if (print(current) === print(was.value) && saved(now, field) === was.saved) continue;
-      if (wrote[field] !== undefined && print(current) !== wrote[field]) { left.push(name + ": " + field + " меняли без нас"); continue; }
+    const back = {};
+    // A page that was not there at the best state: it is only taken off, a visitor does not see it.
+    if (made && !records[name]) { if (now.published) back.published = {value: false, saved: true}; }
+    // What the best state does not know was written since for the first time: it goes back to what was there before that.
+    else for (const [field, was] of Object.entries({...first, ...records[name]})) {
+      const current = valueOf(now, field), mark = print(current.value);
+      if (mark === print(was.value) && current.saved === was.saved) continue;
+      if (mark !== wrote[field] && mark !== meant[field]) { left.push(name + ": " + field + " меняли без нас"); continue; }
       back[field] = was;
     }
-    // A setting written for the first time after the best state: the theme shows its own again.
-    if (best && family === "cms_theme") for (const field of Object.keys(wrote)) if (!Object.hasOwn(best, field) && saved(now, field) && print(fieldOf(now, field)) === wrote[field]) back[field] = {value: null, saved: false};
     if (!Object.keys(back).length) continue;
     const {id: number, ...args} = argumentsOf(family, id, back);
     const made2 = await act(s, target, {tool: family + "_update", args: {id: number, ...args}, closing});

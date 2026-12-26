@@ -63,7 +63,7 @@ export async function fileKept(s, target, id, used = 0) {
 }
 
 /** A value of the record with what matters for the way back: a setting of the theme is saved or is the theme's own. */
-const valueOf = (record, field) => ({value: fieldOf(record, field), saved: !field.startsWith("config.") || Object.hasOwn(plain(record?.config) ? record.config : {}, field.slice(7))});
+export const valueOf = (record, field) => ({value: fieldOf(record, field), saved: !field.startsWith("config.") || Object.hasOwn(plain(record?.config) ? record.config : {}, field.slice(7))});
 const same = (a, b) => a.saved === b.saved && print(a.value) === print(b.value);
 
 /** What the field must become: {to} | {is: true} — it is that already | {to, stopped: true} — only a part of the way | {foreign: true}. */
