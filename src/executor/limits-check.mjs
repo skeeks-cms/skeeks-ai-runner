@@ -16,11 +16,15 @@ import {pathsOf} from "../folder/index.mjs";
  *
  * A check is a question, not a verdict: a failure of it closes nothing and stops no run. The service asks (by a schedule and by a
  * button); an answer is kept here for KEEP seconds, a fresh one is asked for not more often than once in AGAIN seconds, two askers at
- * once get one check. Neither the amounts, nor the words of a supplier or a program go to the journal: the state and the reason only.
+ * once get one check. Runs come first: while they take every place, no program is started (`busy`). Neither the amounts, nor the words of a supplier or a program go to the journal: the state and the reason only.
  */
 const KEEP = 600, AGAIN = 60;
-/** A program has this long to answer and then a little to end by itself: a renewed sign-in must reach its file. */
-const SECONDS = 20, END_SECONDS = 3, HTTP_SECONDS = 10, OUTPUT = 262144;
+/**
+ * A program has SECONDS to answer and then a little to end by itself: a renewed sign-in must reach its file. Programs are asked one after
+ * another (the machine is small and runs come first), so a whole check is not longer than TOTAL: one whose turn comes too late is not
+ * started. The service waits 40 s (EngineCheck::WAIT): TOTAL and the end of a program must stay under it.
+ */
+const SECONDS = 13, END_SECONDS = 3, TOTAL = 34, HTTP_SECONDS = 10, OUTPUT = 262144;
 
 const failed = reason => ({status: "failed", reason});
 
@@ -127,8 +131,18 @@ async function askProgram(engine, {sandbox, root, log, seconds}) {
  * `engines` — executor's map id → {engine, options}, `problems` — engines that did not start, `providers` — sandbox.gateway.providers,
  * `talk` — the provider a talk with a guest spends: the service counts it with the connection of the same key.
  */
-export function createLimitsCheck({engines, problems = {}, providers = {}, talk = null, sandbox, root = null, log, seconds = SECONDS, httpSeconds = HTTP_SECONDS, now = () => Date.now()}) {
-  const kept = new Map(), going = new Map();
+export function createLimitsCheck({engines, problems = {}, providers = {}, talk = null, sandbox, root = null, log, busy = () => false, seconds = SECONDS, totalSeconds = TOTAL, httpSeconds = HTTP_SECONDS, now = () => Date.now()}) {
+  const kept = new Map(), going = new Map(), told = new Map();
+  let line = Promise.resolve();
+
+  /** The program in its turn. Every place of runs taken, or no time left for it — not started: the figures it told last, with their own time. */
+  function inTurn(engine) {
+    const until = Date.now() + (totalSeconds - seconds - END_SECONDS) * 1000;
+    const turn = line.then(() => busy() || Date.now() > until ? {status: "busy", ...(told.has(engine.id) ? {windows: told.get(engine.id)} : {})}
+      : askProgram(engine, {sandbox, root: folder, log, seconds}));
+    line = turn.catch(() => {});
+    return turn;
+  }
   const folder = join(root ?? tmpdir(), root ? "limits" : "skeeks-ai-limits-" + process.pid);
 
   const providerOf = engine => engine?.auth?.type === "gateway" ? providers[engine.auth.provider] ?? null : null;
@@ -139,13 +153,14 @@ export function createLimitsCheck({engines, problems = {}, providers = {}, talk 
     let result;
     try {
       if (provider?.balanceUrl) result = await askBalance(provider, httpSeconds);
-      else if (engine.usageCheck && engine.auth?.type === "subscription" && sandbox) result = await askProgram(engine, {sandbox, root: folder, log, seconds});
+      else if (engine.usageCheck && engine.auth?.type === "subscription" && sandbox) result = await inTurn(engine);
       else result = {status: "unsupported"};
     } catch (error) {
       // Its message may name a path of the machine: for the journal of the machine only.
       log.warn("limits.failed", {engine: id, error});
       result = failed("program");
     }
+    if (result.status === "ok" && result.windows) told.set(id, result.windows);
     log[result.status === "failed" ? "warn" : "info"]("limits.checked", {engine: id, state: result.status, reason: result.reason});
     return {...result, at: Math.floor(now() / 1000), ...(talk && engine.auth?.type === "gateway" && engine.auth.provider === talk ? {talk: true} : {})};
   }
@@ -153,13 +168,13 @@ export function createLimitsCheck({engines, problems = {}, providers = {}, talk 
   function one(id, fresh) {
     const last = kept.get(id), age = last ? now() / 1000 - last.at : Infinity;
     // A failure is not kept for long: the next question is a new try.
-    if (last && age < (fresh || last.status === "failed" ? AGAIN : KEEP)) return last;
+    if (last && age < (fresh || ["failed", "busy"].includes(last.status) ? AGAIN : KEEP)) return last;
     if (!going.has(id)) going.set(id, ask(id).then(result => { const full = {at: Math.floor(now() / 1000), ...result}; kept.set(id, full); return full; }).finally(() => going.delete(id)));
     return going.get(id);
   }
 
   return {
-    /** {connections: {id: {status: ok|unsupported|failed, at, reason?, windows?, balance?, talk?}}} for one service: an engine kept for a person of another one is not named. */
+    /** {connections: {id: {status: ok|unsupported|failed|busy, at, reason?, windows?, balance?, talk?}}} for one service: an engine kept for a person of another one is not named. */
     async check(service, fresh = false) {
       const ids = [...new Set([...engines.keys(), ...Object.keys(problems)])].filter(id => { const owner = engines.get(id)?.options?.ownerService; return !owner || owner === service; });
       return {version: 1, connections: Object.fromEntries(await Promise.all(ids.map(async id => [id, await one(id, fresh === true)])))};

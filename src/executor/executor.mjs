@@ -116,7 +116,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
   // A talk with a guest of the site: its own places, never those of runs (talk.mjs).
   const talk = config.talk ? createTalk({config: config.talk, log}) : null;
   // What is left of the connections, asked without a run (limits-check.mjs): only when the service asks.
-  const limits = createLimitsCheck({engines: loaded, problems, providers: config.sandbox?.gateway?.providers ?? {}, talk: config.talk?.provider ?? null, sandbox, root: config.workspaces?.root ?? null, log});
+  const limits = createLimitsCheck({engines: loaded, problems, providers: config.sandbox?.gateway?.providers ?? {}, talk: config.talk?.provider ?? null, sandbox, root: config.workspaces?.root ?? null, log,
+    busy: () => draining || runs.size >= config.runs.maxConcurrent});
   // The code this process runs, read once at start: a checkout moved on later does not change it (ops/install.sh compares).
   const code = {...codeRevision(), startedAt: new Date().toISOString()};
 

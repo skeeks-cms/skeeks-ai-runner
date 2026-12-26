@@ -5,7 +5,7 @@
  *   node tests/limits-scenarios.mjs            # on Linux with SKAI_SANDBOX=linux — the programs in the closed environment
  */
 import http from "node:http";
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from "node:fs";
 import {homedir, tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -13,6 +13,7 @@ import {createLimitsCheck, readBalance} from "../src/executor/limits-check.mjs";
 import {createExecutor} from "../src/executor/executor.mjs";
 import {createLog} from "../src/executor/log.mjs";
 import {createSandbox, normalizeSandbox} from "../src/executor/sandbox/index.mjs";
+import {loginBack, loginIn} from "../src/executor/login.mjs";
 import {createFolderEngine} from "../src/folder/index.mjs";
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -105,6 +106,76 @@ try {
   ok(r.windows.length === 1 && r.windows[0].usedPercent === 100, "codex: берётся общий лимит подписки, а не лимит отдельной модели", r);
   const renewed = await program("codex", "renew");
   ok(renewed.result.status === "ok" && JSON.parse(readFileSync(renewed.file, "utf8")).renewed === true, "codex: обновлённый программой вход возвращён в папку входа");
+  // ---------- one program at a time, runs first ----------
+  const two = async (what, more = {}) => {
+    const map = new Map();
+    for (const kind of ["codex", "antigravity"]) {
+      const login = join(dir, "two-" + kind + "-" + what), file = join(login, ...FILE[kind].split("/"));
+      mkdirSync(dirname(file), {recursive: true}); writeFileSync(file, JSON.stringify({do: what}), {mode: 0o600});
+      map.set(kind, {engine: await createFolderEngine(kind, {id: kind, ...fake, network: false, auth: {type: "subscription", dir: login}}), options: {}});
+    }
+    map.set(...await gateway("claude-deepseek", "deepseek"));
+    let now = 0, most = 0, launched = 0;
+    const counting = {...sandbox, run: async spec => { now++; launched++; most = Math.max(most, now); const l = await sandbox.run(spec); return {...l, stdin: l.stdin, stdout: l.stdout, stderr: l.stderr, done: l.done.finally(() => { now--; })}; }};
+    const c = createLimitsCheck({engines: map, providers, sandbox: counting, root, log, now: () => clock, ...more}), started = Date.now();
+    const connections = (await c.check("main")).connections;
+    return {c, connections, most, launched: () => launched, ms: Date.now() - started};
+  };
+  reply = () => [200, money("5.00")];
+  let t = await two("ok");
+  ok(t.most === 1 && t.launched() === 2 && Object.values(t.connections).every(x => x.status === "ok"), "очередь: программы запускаются по одной, ответили обе и баланс", t);
+  // The terms of the settings: what the service waits (EngineCheck::WAIT) is longer than the longest check.
+  t = await two("silent");
+  ok(t.most === 1 && t.connections.codex.reason === "timeout" && t.connections.antigravity.reason === "timeout" && t.connections["claude-deepseek"].status === "ok" && t.ms < 36000, "срок: обе программы молчат — вся проверка короче 36 с, сервис ждёт 40", t.ms);
+  t = await two("silent", {seconds: 1, totalSeconds: 4.5});
+  ok(t.connections.codex.reason === "timeout" && t.connections.antigravity.status === "busy" && t.launched() === 1 && t.ms < 5000, "срок: до кого очередь не дошла вовремя, того не запускаем", [t.connections, t.ms]);
+  let full = false;
+  t = await two("ok", {busy: () => full});
+  full = true; clock += 61000;
+  let later = (await t.c.check("main", true)).connections;
+  ok(t.launched() === 2 && later.codex.status === "busy" && later.codex.windows[0].at === t.connections.codex.windows[0].at && later.codex.at > t.connections.codex.at && later["claude-deepseek"].status === "ok", "занято: все места у поручений — программы не запущены, цифры прежние со своим временем, баланс спрошен", later);
+  full = false; clock += 61000; later = (await t.c.check("main")).connections;
+  ok(t.launched() === 4 && later.codex.status === "ok", "занято: место освободилось — следующая проверка спрашивает снова");
+  t = await two("ok", {busy: () => true});
+  ok(t.launched() === 0 && t.connections.codex.status === "busy" && !("windows" in t.connections.codex), "занято: прежних цифр нет — ничего не выдумано");
+
+  // ---------- one sign-in, several launches at once ----------
+  let nth = 0;
+  const signIn = async () => {
+    const at = join(dir, "sign-" + ++nth), source = join(at, "auth.json"), base = Date.now() / 1000 - 1000;
+    mkdirSync(at); writeFileSync(source, "old"); utimesSync(source, base, base);
+    const engine = {auth: {type: "subscription", dir: at}, loginFiles: ["auth.json"]};
+    // `second` — when the program renewed its copy, counted from now.
+    return {source, read: () => readFileSync(source, "utf8"), copy: async () => { const home = join(at, "home-" + Math.random()), files = await loginIn(engine, home);
+      return {renew: (word, second) => { writeFileSync(join(home, "auth.json"), word); utimesSync(join(home, "auth.json"), Date.now() / 1000 + second, Date.now() / 1000 + second); }, seen: () => readFileSync(join(home, "auth.json"), "utf8"), back: () => loginBack(files, log, "t")}; }};
+  };
+  let s = await signIn(), run = await s.copy(), check = await s.copy();
+  check.renew("check", 10); await check.back(); await run.back();
+  ok(s.read() === "check", "вход: проверка обновила, поручение закончилось со старой копией — свежий остался");
+  s = await signIn(); run = await s.copy(); check = await s.copy();
+  run.renew("run", 10); await run.back(); await check.back();
+  ok(s.read() === "run", "вход: поручение обновило, проверка закончилась со старой копией — свежий остался");
+  for (const [first, second] of [["check", "run"], ["run", "check"]]) {
+    s = await signIn(); const a = await s.copy(), b = await s.copy();
+    a.renew(first, 10); b.renew(second, 20); await a.back(); await b.back();
+    ok(s.read() === second, "вход: обновили оба, " + first + " вернулся первым — остался обновлённый позже (" + second + ")", s.read());
+    s = await signIn(); const c = await s.copy(), d = await s.copy();
+    c.renew(first, 10); d.renew(second, 20); await d.back(); await c.back();
+    ok(s.read() === second, "вход: обновили оба, " + second + " вернулся первым — остался он же", s.read());
+  }
+  for (let i = 0; i < 10; i++) {
+    s = await signIn(); const all = await Promise.all([1, 2, 3, 4].map(() => s.copy())); all.forEach((c, k) => c.renew("renewed-" + k, 10 * ((k + i) % 4 + 1)));
+    await Promise.all(all.map(c => c.back()));
+    if (s.read() !== "renewed-" + ((3 - i % 4 + 4) % 4)) throw new Error("FAILED: возврат одновременно, круг " + i + ": " + s.read());
+  }
+  ok(true, "вход: четверо возвращают одновременно, десять раз — всегда остаётся обновлённый последним");
+  s = await signIn(); run = await s.copy(); check = await s.copy(); check.renew("check", 10); await check.back();
+  const next = await s.copy(); ok(next.seen() === "check", "вход: следующее поручение берёт обновлённый");
+  s = await signIn(); run = await s.copy(); writeFileSync(s.source, "owner"); run.renew("run", 10); await run.back();
+  ok(s.read() === "owner", "вход: владелец вошёл заново — старое поручение его вход не затирает, хотя обновилось позже");
+  check = await s.copy(); check.renew("owner-renewed", 20); await check.back(); run.renew("run", 30); await run.back();
+  ok(s.read() === "owner-renewed", "вход: и после обновления нового входа старое поручение ничего не возвращает", s.read());
+
   if (!closed) ok(readFileSync(journal, "utf8").trim().split("\n").every(l => / ok$/.test(l)), "программам не дано лишнего: пустая папка, свои параметры, нет переменных исполнителя", readFileSync(journal, "utf8"));
 
   // ---------- the service over HTTP ----------
@@ -116,7 +187,7 @@ try {
   const post = async (key, body = {version: 1}) => { const a = await fetch("http://127.0.0.1:" + server.address().port + "/limits", {method: "POST", headers: {"x-skeeks-ai-bridge": key}, body: JSON.stringify(body)}); return [a.status, await a.json()]; };
   executor.runs.set("main:1", {service, id: 1});
   const [status, main] = await post("bridge");
-  ok(status === 200 && main.version === 1 && Object.keys(main.connections).sort().join() === "antigravity,broken,claude-deepseek,claude-kimi" && main.connections.broken.reason === "program" && main.connections.antigravity.reason === "login", "HTTP: все подключения сервиса, занятые места поручений не мешают", main);
+  ok(status === 200 && main.version === 1 && Object.keys(main.connections).sort().join() === "antigravity,broken,claude-deepseek,claude-kimi" && main.connections.broken.reason === "program" && main.connections.antigravity.status === "busy" && main.connections["claude-deepseek"].status === "ok", "HTTP: все подключения сервиса; места заняты — программа не запущена, баланс есть", main);
   ok(!("antigravity" in (await post("bridge-2"))[1].connections), "HTTP: личное подключение другой CRM не названо");
   ok((await post("wrong"))[0] === 403 && (await post("bridge", {}))[0] === 400 && (await post("bridge", null))[0] === 400, "HTTP: чужой ключ и негодный запрос — отказ");
   ok(!JSON.stringify(executor.readiness()).includes("amounts"), "HTTP: состояние службы без ключа об остатках не говорит");
