@@ -396,7 +396,7 @@ export async function siteCheck(s, {pages, local, compare = null, grounds = []})
   if (!local) s.siteLast = {rev, ...done};
   const {remarks, ...rest} = report(tired(s, merge(s.passes ? done.findings.filter(f => !/^вид: (надпись|одинаковые|первый|пустой)/.test(f.rule)) : done.findings)), {pages: done.pages, missed: told(done.missed), left}), going = leavingLine((done.foreign ?? []).map(f => f.name));
   const news = local ? [] : unsaid(s);
-  return {text: JSON.stringify({...rest, ...(news.length ? {unsaid: {about: UNSAID, list: news}} : {}), ...(refusedGrounds.length ? {groundsNotTaken: refusedGrounds} : {}), remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
+  return {text: JSON.stringify({...rest, ...(news.length ? {unsaid: {about: UNSAID, list: news}} : {}), ...(refusedGrounds.length ? {groundsNotTaken: refusedGrounds} : {}), remarks: [...remarks, ...(going ? [{rule: "старые разделы", where: done.foreign.map(f => f.name).join(", "), what: "на разделах, которые пора снять, чужие сведения", fix: "не правь их: предложи снять через site_sections_off"}] : [])]})};
 }
 
 /**
