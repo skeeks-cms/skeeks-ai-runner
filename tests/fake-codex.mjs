@@ -132,6 +132,10 @@ out({type: "turn.completed", usage});
  */
 async function folderEngine() {
   const FAKE_MODEL = "gpt-fake-5";
+  // The window as Codex 0.180 takes it: not above the model's own maximum; a model it does not know has only the ordinary one.
+  const settings = readFileSync(join(home, "config.toml"), "utf8"), asked = Number(/^model_context_window = (\d+)/m.exec(settings)?.[1]) || 272000, fold = Number(/^model_auto_compact_token_limit = (\d+)/m.exec(settings)?.[1]) || Infinity;
+  const raw = Math.min(asked, /model = "unknown/.test(settings) ? 272000 : 872000), WINDOW = Math.floor(raw * 0.95);
+  let lastCall = null;
   const resumeAt = args.indexOf("resume");
   const session = resumeAt >= 0 ? args[resumeAt + 1] : "01fa4e00-0000-4000-8000-" + String(Date.now()).slice(-12).padStart(12, "0");
   const day = new Date().toISOString().slice(0, 10).split("-");
@@ -152,10 +156,11 @@ async function folderEngine() {
   out({type: "turn.started"});
   const call = (input, cached, output) => {
     totals.input_tokens += input; totals.cached_input_tokens += cached; totals.output_tokens += output;
+    lastCall = {input_tokens: input, cached_input_tokens: cached, output_tokens: output};
     write({type: "token_usage_record", payload: {thread_id: session, model: FAKE_MODEL, usage: {input_tokens: input, cached_input_tokens: cached, output_tokens: output}, thread_token_usage: {...totals}}});
   };
   const counted = () => {
-    const usage = {total_token_usage: {...totals}, model_context_window: 258400}, rates = forms(prompt);
+    const usage = {total_token_usage: {...totals}, last_token_usage: lastCall, model_context_window: WINDOW}, rates = forms(prompt);
     if (!rates.length) return write({type: "event_msg", payload: {type: "token_count", info: usage}});
     for (const form of rates) write({type: "event_msg", payload: {type: "token_count", info: usage, rate_limits: rateOf(form)}});
   };
@@ -168,7 +173,13 @@ async function folderEngine() {
     out({type: "turn.failed", error: {message}});
     process.exit(1);
   }
-  call(1000, 800, 20);
+  // FAKE:size=N — the history of the session is N tokens from now on: every call carries it; above the point of folding up it is folded first.
+  const sizeFile = join(home, "fake-size"), given = Number(/FAKE:size=(\d+)/.exec(prompt)?.[1]) || 0;
+  let size = existsSync(sizeFile) ? Number(readFileSync(sizeFile, "utf8")) : 0;
+  if (size >= Math.min(fold, Math.floor(raw * 0.9))) { write({type: "compacted", payload: {message: ""}}); size = 0; }
+  if (given) size = given;
+  writeFileSync(sizeFile, String(size));
+  if (size) call(size, Math.floor(size / 2), 100); else call(1000, 800, 20);
   out({type: "item.started", item: {id: "item_1", type: "command_execution", command: "echo один"}});
   out({type: "item.completed", item: {id: "item_1", type: "command_execution", command: "echo один", exit_code: 0}});
   counted();

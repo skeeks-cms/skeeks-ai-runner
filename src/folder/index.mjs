@@ -15,10 +15,11 @@ import path from "node:path";
  *   auth, network, limits, idleSeconds, defaultModel     from the settings
  *   commands: "apart"    the program's own shell is off, commands are the executor's tool shell_run (src/executor/shell.mjs)
  *   personal             an engine by one person's subscription: never for a client's order (agent.mjs), only for its owner (config.mjs)
- *   async launch({ctx, home, homeReal, draftReal, prompt, message, session, model, effort, mcp, gateway, resumed})
+ *   async launch({ctx, home, homeReal, draftReal, prompt, message, session, model, effort, mcp, gateway, resumed, context})
  *                        → {command, args, env, stdin, model?, files?: {[relative to home]: content}}
  *                        `home` is the path inside the environment, `homeReal` on the machine; `files` are
  *                        written by the executor before the start (settings with the addresses of this launch);
+ *                        `context` — {window, compactAt} the program is to be told (context.mjs), null — nothing;
  *                        `model` is the model of this launch, given back to reader and journal
  *   reader({model, resumed}) → {push(line) → events, end() → events}: the program's output as common events
  *                        {type: "session", id} | {type: "message", text} | {type: "tool", label}
@@ -60,7 +61,7 @@ export async function createFolderEngine(kind, options = {}) {
     id: options.id ?? adapter.id ?? kind,
     auth, network: options.network === false ? false : {allow: options.network?.allow ?? []},
     programCost: options.programCost ?? auth.type === "none",
-    limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
+    context: options.context ?? {}, limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
     version() {
       if (!adapter.versionCommand) return "встроенная программа";
       const [command, ...args] = adapter.versionCommand;
