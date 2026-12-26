@@ -12,7 +12,8 @@ import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, ended, go as short, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
-import {endLine, passRefusal} from "../src/executor/passes.mjs";
+import {endLine, passRefusal, pictureRoom} from "../src/executor/passes.mjs";
+import {badNames, requestFor, sitePictures} from "../src/executor/site-pictures.mjs";
 
 const part = flag("part"), want = name => !part || part === name;
 const field = (value, from = "said") => ({value, from});
@@ -45,6 +46,8 @@ try {
     const at = (now, plan) => ({passes: {now, plan}, pictures: new Map([["hero", {}]])});
     ok(/разбор и план/.test(passRefusal(at("plan"), "write")) && /План принят/.test(passRefusal(at("plan", PLAN), "write")) && passRefusal(at("first"), "write") === null && passRefusal({}, "write") === null, "nothing is written before the plan, and nothing in the same breath after it");
     ok(passRefusal(at("first"), "site_pictures", {items: [1]}) === null && /только его картинку/.test(passRefusal(at("first"), "site_pictures", {items: [1, 2, 3]})) && passRefusal(at("sections"), "site_pictures", {items: [1, 2, 3, 4, 5]}) === null, "pictures of the whole site wait for the first screen");
+    const polish = {passes: {now: "polish", round: 1, pictured: 6}, pictures: new Map(Array.from({length: 9}, (_, i) => ["p" + i, {}]))};
+    ok(passRefusal(polish, "site_pictures", {items: [1, 2]}) === null && /не больше 5 картинок, уже заказано 3/.test(passRefusal(polish, "site_pictures", {items: [1, 2, 3]})) && pictureRoom(polish) === 5 && pictureRoom(at("sections")) === 0, "a polish may order five pictures of its own, whatever the build has ordered");
     ok(endLine({}) === null && /прервался/.test(endLine({cut: true})) && /расскажите: откуда зерно; кто печёт\.$/.test(endLine({ask: ["откуда зерно.", "кто печёт"]})), "what the person is told beside the answer");
   }
 
@@ -54,9 +57,17 @@ try {
     ok(badFindings([find()], names, 1) === null && /нет снимка 7-pc/.test(badFindings([find({shot: "7-pc"})], names, 1)) && /где и что/.test(badFindings([find({seen: "плохо"})], names, 1)) && /вредит/.test(badFindings([find({harm: ""})], names, 1)) && /исправленным/.test(badFindings([find({done: ""})], names, 1)), "a finding without a picture, a place, the harm or the way it would look is none");
     ok(/хотя бы 3/.test(badFindings([find()], names, 3)) && badFindings([], names, 0) === null && badFindings(null, names, 0) !== null, "«everything is fine» is no answer when findings are asked for");
     const one = f => sift([find(f)], b);
-    ok(/надписей на картинках/.test(one({about: "picture", done: "на борту лодок читаемые имена, надписи на картинке"}).work[0].not) && /людей не создаём/.test(one({about: "picture", done: "новичка учит инструктор на берегу"}).work[0].not ?? "людей не создаём") && !one({about: "layout", done: "имена на бортах, нарисованных кодом"}).work[0].not, "advice that is not allowed keeps the trouble and loses the way");
+    ok(/короткое имя из слов человека/.test(one({about: "picture", done: "на борту лодок читаемые имена, надписи на картинке"}).work[0].not) && /людей не создаём/.test(one({about: "picture", done: "новичка учит инструктор на берегу"}).work[0].not ?? "людей не создаём") && !one({about: "layout", done: "имена на бортах, нарисованных кодом"}).work[0].not, "advice that is not allowed keeps the trouble and loses the way");
     ok(one({about: "missing", done: "сказано, откуда зерно"}).ask.join() === "сказано, откуда зерно" && !one({about: "missing"}).work.length && !one({place: "плашка cookie внизу"}).work.length, "what the person has not told is a question to him; our own notice is nobody's fault");
     ok(!/план|помощник|сделал/i.test(lookOrder("full", list, "слова")) && /Не хвали/.test(lookOrder("full", list, "слова")) && /последним|бывает ли так/.test(lookOrder("first", list, "слова")), "the order says nothing of who has made it");
+    // A name on the thing itself: of the brief, letter for letter, read by other eyes.
+    ok(badNames(["Щука", "Бабушка"], ["На каждой лодке имя: «Щука», «Цапля», «Бабушка»"]) === null && /«Щуки»/.test(badNames(["Щуки"], ["имя «Щука»"])) && /«Щук»/.test(badNames(["Щук"], ["имя «Щука»"])) && /до 16 знаков/.test(badNames(["Прокат байдарок на реке"], ["Прокат байдарок на реке"])) && /до трёх/.test(badNames(["а", "б", "в", "г"], ["а б в г"])), "a short name as the person has given it, nothing else");
+    const drawn = {...b, look: {manner: {prompt: "Flat illustration. No text, letters, numbers, logos or watermarks. No recognisable real building or brand.", say: "плоская"}}}, plainAsk = requestFor({subject: "лодка у мостков"}, drawn), named = requestFor({subject: "лодка у мостков", lettering: ["Щука"]}, drawn);
+    ok(/No text, letters/.test(plainAsk) && !/only lettering/.test(plainAsk) && !/No text, letters/.test(named) && /only lettering[^\n]+«Щука»[^\n]+No other text/.test(named) && /No recognisable real building/.test(named), "the ban on text is lifted for that name only");
+    const shop = {brief: {...drawn, state: "build", pictures: "made", scenes: []}, building: true, options: {images: {unavailable: () => false, config: {}}}, run: {targets: {}}, history: [], asked: "лодка Щука у мостков", fileWords: {texts: [], site: [], pictures: new Map()}}, one1 = [{place: "hero", subject: "лодка у мостков", aspect: "16:9", alt: "Лодка", lettering: ["Щука"]}];
+    ok(/надписей на картинках не делаем/.test((await sitePictures(shop, one1, {note() {}})).refused) && /в брифе со слов человека такого имени нет/.test((await sitePictures({...shop, passes: {now: "sections"}}, one1, {note() {}})).refused), "outside a build in passes, and without the brief, no name is painted");
+    ok(/Прочитай крупно, буква за буквой/.test(lookOrder("full", list, "слова", 3, ["Щука"])) && !/буква за буквой/.test(lookOrder("full", list, "слова")), "other eyes are told what must be written there");
+    ok(/страница продолжается/.test(JSON.stringify(album([{path: "/", name: "Главная", views: {phone: {screens: ["p"], sheet: "s", cut: true}}}]).list)) && !/продолжается/.test(JSON.stringify(list)), "a page that is longer than its pictures is told to be so");
     // The blind choice, whichever letter the newer one has.
     const run = (letter, args) => choose(pages(1), pages(3), "слова", async (text, tools) => { run.text = text; run.answers = []; for (const a of [args].flat()) run.answers.push(await tools[1].call(a)); run.shot = await tools[0].call({name: letter + "-1-pc-3"}); }, letter), why = "видно, что печь открыта и огонь внутри неё";
     const a = await run("А", {better: "А", why, left: [find({shot: "А-1-pc-1"})]});

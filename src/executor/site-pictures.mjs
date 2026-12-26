@@ -7,7 +7,8 @@ import {act} from "./acts.mjs";
 import {uploading} from "./site.mjs";
 import {forSite} from "./pictures.mjs";
 import {drawingRules} from "./drawing.mjs";
-import {commonIdea, personWords} from "./brief.mjs";
+import {commonIdea, personWords, saidText} from "./brief.mjs";
+import {pictureRoom} from "./passes.mjs";
 import {brief as short} from "../folder/index.mjs";
 import {human} from "./workspace/storage.mjs";
 import {ASPECTS} from "../images/index.mjs";
@@ -69,16 +70,31 @@ export const seriesColour = b => ACCENT.test(plain([b.fields?.["look.colors"]?.v
 
 /** An empty kayak left a wake behind it on the first screen of a site (26.12.2026). */
 const REST = "Nothing moves by itself: a boat, a vehicle or a tool without anybody at it is at rest — moored, parked, lying — with no wake, splash or trail.", ROWED = " If it moves, small distant figures without faces are seen at work with it.";
+const NO_TEXT = "No text, letters, numbers, logos or watermarks.";
+/**
+ * A short name on the very thing, as the person has given it («Щука» on the side of a boat): only in a build in passes, where other eyes read the letters afterwards. Why not, null — it may be.
+ * The name is in the brief from his words, letter for letter and as a whole word.
+ */
+export function badNames(names, words) {
+  if (!Array.isArray(names) || names.length > 3) return "lettering — до трёх имён";
+  const all = words.join("\n");
+  for (const name of names) {
+    if (typeof name !== "string" || !/^[A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 -]{0,15}$/.test(name)) return "lettering — короткое имя, до 16 знаков";
+    if (!new RegExp("(?<![A-Za-zА-Яа-яЁё0-9])" + name + "(?![A-Za-zА-Яа-яЁё0-9])").test(all)) return "«" + name + "»: в брифе со слов человека такого имени нет, на предмете его не пишем";
+  }
+  return null;
+}
 /** The request to the generator: the subject is the engine's, all the rest — of the look, one for the whole site. */
 export function requestFor(item, b) {
   const colours = b.fields?.["look.colors"]?.value ?? b.look.palette?.say;
   // The colours are those of the site: «белая бумага, один насыщенный цвет» read as an order for the picture gave grey ones with a red spot beside full ones.
-  return [COLOUR[b.colour] ?? COLOUR[seriesColour(b)], item.subject.trim(), REST + (b.look.manner.figures === true && !["resume", "portfolio"].includes(b.kind) ? ROWED : ""), SCALE[item.scale] ?? null, "Manner: " + b.look.manner.prompt, colours ? "Colours of the site around the picture, to be in harmony with, they do not change the colour mode: " + colours + "." : null,
+  return [COLOUR[b.colour] ?? COLOUR[seriesColour(b)], item.subject.trim(), REST + (b.look.manner.figures === true && !["resume", "portfolio"].includes(b.kind) ? ROWED : ""), SCALE[item.scale] ?? null, "Manner: " + (item.lettering?.length ? b.look.manner.prompt.replace(NO_TEXT, "").trim() : b.look.manner.prompt),
+    item.lettering?.length ? "The only lettering in the picture, painted on the subject itself, each once, letter for letter, in the same alphabet: " + item.lettering.map(n => "«" + n + "»").join(", ") + ". No other text, numbers, logos or watermarks." : null, colours ? "Colours of the site around the picture, to be in harmony with, they do not change the colour mode: " + colours + "." : null,
     EMPTY[item.empty] ? "Composition: keep " + EMPTY[item.empty] + " calm and almost empty, one even tone — text will stand there; the subject is whole on the other side, away from the edges." : "Composition: the subject is whole and away from the edges."].filter(Boolean).join("\n");
 }
 
 export const picturesSchema = {type: "object", additionalProperties: false, required: ["items"], properties: {colour: {enum: ["full", "accent"], description: "Только когда вид выбираешь ты: вся серия полноцветная (full) или серая с одним цветом (accent)"}, items: {type: "array", minItems: 1, maxItems: 30, items: {type: "object", additionalProperties: false, required: ["place", "subject", "aspect", "alt"],
-  properties: {place: {type: "string", maxLength: 30}, scene: {type: "string", maxLength: 20}, scale: {enum: Object.keys(SCALE)}, subject: {type: "string", maxLength: 600}, aspect: {enum: Object.keys(ASPECTS)}, empty: {enum: ["left", "right", "top", "bottom", "none"]}, alt: {type: "string", maxLength: 200}}}}}};
+  properties: {place: {type: "string", maxLength: 30}, scene: {type: "string", maxLength: 20}, scale: {enum: Object.keys(SCALE)}, subject: {type: "string", maxLength: 600}, aspect: {enum: Object.keys(ASPECTS)}, empty: {enum: ["left", "right", "top", "bottom", "none"]}, alt: {type: "string", maxLength: 200}, lettering: {type: "array", maxItems: 3, items: {type: "string", maxLength: 16}, description: "Только при сборке в заходах: короткое имя из слов человека на самом предмете («Щука» на борту), буква в букву"}}}}}};
 
 /** The generator cannot work for this site: the look for a drawing by code, in words for the engine. */
 async function fallback(s, why) {
@@ -100,7 +116,7 @@ export async function sitePictures(s, items, {note, colour}) {
   if (!Array.isArray(items) || !items.length) return {refused: "items — список картинок: place, subject, aspect, empty, alt."};
   const off = picturesUnavailable(s);
   if (off) return {refused: await fallback(s, off)};
-  const limit = Number(b.pictureLimit) || 8, wrong = [], fresh = [], words = await personWords(s);
+  const limit = (Number(b.pictureLimit) || 8) + pictureRoom(s), wrong = [], fresh = [], words = await personWords(s);
   for (const item of items) {
     const at = item?.place;
     if (typeof at !== "string" || !PLACE.test(at)) { wrong.push("place — латинские буквы, цифры и дефис: hero, about, menu"); continue; }
@@ -113,6 +129,7 @@ export async function sitePictures(s, items, {note, colour}) {
     // As with an idea of its own: the engine may know better, so it is sent back twice at most.
     const alien = commonIdea(item.subject, [], words);
     if (alien && (s.picturesTold = (s.picturesTold ?? 0) + 1) <= 2) { wrong.push(at + ": " + alien + ". Возьми предмет или место, о котором он говорил"); continue; }
+    if (item.lettering?.length) { const bad = s.passes ? badNames(item.lettering, [saidText(s)]) : "надписей на картинках не делаем"; if (bad) { wrong.push(at + ": " + bad); continue; } }
     if (kept.size + fresh.length >= limit) { wrong.push(at + ": больше " + limit + " картинок за сборку не создаём"); continue; }
     fresh.push({...item, place: at, first: at === "hero" || (!kept.size && !fresh.length), state: "making"});
   }
@@ -226,7 +243,7 @@ export async function withPictures(s, target, values) {
 }
 
 /** What is on the site already, for a run that goes on after a restart. */
-export const picturesState = s => { const list = [...(s.pictures?.values() ?? [])].filter(p => p.url).map(({place, url, width, height, focus, alt, first, bytes, format}) => ({place, url, width, height, focus, alt, first, bytes, format})); return list.length ? list : undefined; };
+export const picturesState = s => { const list = [...(s.pictures?.values() ?? [])].filter(p => p.url).map(({place, url, width, height, focus, alt, first, bytes, format, lettering}) => ({place, url, width, height, focus, alt, first, bytes, format, lettering})); return list.length ? list : undefined; };
 export function resumePictures(s, list) {
   if (!Array.isArray(list)) return;
   s.pictures = new Map(list.filter(p => p && PLACE.test(p.place) && typeof p.url === "string" && typeof p.alt === "string").slice(0, 30).map(p => [p.place, {...p, state: "ready"}]));
