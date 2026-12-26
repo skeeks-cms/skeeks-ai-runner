@@ -22,6 +22,7 @@ import {planSchema, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
+import {draftScripts, scriptAlone, scriptsWait, withScripts} from "./page-scripts.mjs";
 import {replaceEverywhere, replaceSchema} from "./everywhere.mjs";
 import {askSections} from "./brief-turn.mjs";
 import {shellOf, shellTool} from "./shell.mjs";
@@ -142,6 +143,8 @@ function restTools(s, target, {note, refuse}) {
           if (early) return refuse(early);
           const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
           if (odd) return refuse(odd);
+          const script = site ? (tool.name === "cms_storage_file_upload" ? scriptAlone(s, args.filename) : null) ?? (run.auto ? null : scriptsWait(args)) : null;
+          if (script) return refuse(script);
           if (site) { const filled = await withPictures(s, target, args); if (filled.refused) return refuse(filled.refused); args = typesetArgs(filled.values); }
           if (!site && tool.name === "cms_ai_task_create") args.request_key = randomBytes(16).toString("hex");
           let made = "";
@@ -186,16 +189,20 @@ function propose(s, action, site, {note, refuse}) {
  */
 async function change(s, target, operation, action, {note, refuse}) {
   if (s.usage) s.usage.tools++;
-  const made = await act(s, target, operation);
+  const filled = await withScripts(s, target, operation);
+  if (filled.refused) return refuse(filled.refused);
+  // The file of the draft names a script by a word, what is written has its address: that is what the person confirms.
+  if (filled.operation !== operation) { operation = filled.operation; if (action.tool !== operation.tool) action = {tool: operation.tool, args: operation.args}; }
+  const said = answer => withNote(filled.note, answer), made = await act(s, target, operation);
   if (made.state === "ask") {
     const args = action.tool === operation.tool && !operation.file ? made.args : {...action.args, ...(action.args.publish !== undefined && made.args.publish !== undefined ? {publish: made.args.publish} : {})};
     action.attach?.();
     const {attach, ...rest} = action;
-    return propose(s, {...rest, args, ...(made.reason ? {reason: made.reason} : {})}, true, {note, refuse}) + (made.reason ? " Причина вопроса: " + made.reason : "");
+    return said(propose(s, {...rest, args, ...(made.reason ? {reason: made.reason} : {})}, true, {note, refuse})) + (made.reason ? " Причина вопроса: " + made.reason : "");
   }
   if (made.state === "done") {
     const data = made.data && typeof made.data === "object" ? Object.fromEntries(Object.entries(made.data).filter(([key]) => !/^(description_(full|short)|properties|property_definitions|changed_config|edit_url)$/.test(key))) : made.data;
-    return shrink({done: made.title, ...(made.notice ? {notice: made.notice} : {}), ...(made.record?.path ? {site_path: made.record.path} : {}), result: data}, 8000);
+    return said(shrink({done: made.title, ...(made.notice ? {notice: made.notice} : {}), ...(made.record?.path ? {site_path: made.record.path} : {}), result: data}, 8000));
   }
   if (made.state === "undone") return refuse(made.reason + " Посетитель видит прежнюю страницу. Найди ошибку в изменении и сделай его правильно, то же самое не повторяй.");
   if (made.state === "unknown") return refuse("Сайт не ответил, и неясно, выполнено ли изменение: " + made.reason + " Не повторяй его: сначала прочитай запись на сайте или найди её в списке.");
@@ -626,8 +633,8 @@ async function withDraft(s, rel, work) {
       return await handle.readFile();
     } finally { await handle.close(); }
   };
-  const html = (await read(rel)).toString("utf8");
   const prefix = "/" + randomBytes(12).toString("hex") + "/";
+  const html = draftScripts((await read(rel)).toString("utf8"), prefix);
   const types = {css: "text/css", js: "text/javascript", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
     gif: "image/gif", ico: "image/x-icon", avif: "image/avif", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf"};
   const fileOf = async address => {

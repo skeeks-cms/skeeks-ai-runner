@@ -9,6 +9,7 @@ import {picturesState, resumePictures} from "./site-pictures.mjs";
 import {foreignOn, judge, judgeBrief, judgeBriefSite, judgeSite, leavingLine, merge, pageError, report, verdict} from "./site-rules.mjs";
 import {expected, groundTexts, refreshBrief, saidText} from "./brief.mjs";
 import {unbounded} from "./passes.mjs";
+import {asleep, judgeScripts, liveScripts, resumeScripts, scriptsState, withoutScripts} from "./page-scripts.mjs";
 import {CLAIM_LIMITS, claimsOf, grounded, keyOf} from "./claims.mjs";
 import {judgeCommon} from "./common.mjs";
 
@@ -82,7 +83,7 @@ export function pageChanged(s, {tool, path, former = []}) {
 }
 
 /** For the checkpoint: a run that goes on after a restart knows what it has changed, though not how it looked. */
-export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff ? {building: !!s.building, off: s.sectionsOff ?? undefined, pictures: picturesState(s), colour: s.pictureColour, changed: [...(s.siteChanged ?? [])].slice(0, 60), claims: s.claimsTold || undefined, common: s.common?.length ? s.common.slice(0, 40) : undefined, grounds: s.grounds?.size ? [...s.grounds].slice(0, 40) : undefined, checks: s.siteChecks ?? 0, continued: s.siteContinued | 0} : undefined;
+export const checkState = s => s.siteChanged?.size || s.siteChecks || s.siteContinued || s.building || s.sectionsOff || scriptsState(s) ? {building: !!s.building, scripts: scriptsState(s), off: s.sectionsOff ?? undefined, pictures: picturesState(s), colour: s.pictureColour, changed: [...(s.siteChanged ?? [])].slice(0, 60), claims: s.claimsTold || undefined, common: s.common?.length ? s.common.slice(0, 40) : undefined, grounds: s.grounds?.size ? [...s.grounds].slice(0, 40) : undefined, checks: s.siteChecks ?? 0, continued: s.siteContinued | 0} : undefined;
 export function resumeCheck(s, state) {
   if (!state || typeof state !== "object") return;
   s.siteChanged = new Map((Array.isArray(state.changed) ? state.changed : []).filter(item => Array.isArray(item) && pathGiven(item[0])).map(([path, info]) => [path, {created: info?.created === true, was: pathGiven(info?.was) ? info.was : path}]));
@@ -90,6 +91,7 @@ export function resumeCheck(s, state) {
   s.siteContinued = Number(state.continued) | 0;
   s.claimsTold = state.claims === true;
   if (Array.isArray(state.common)) s.common = state.common.filter(c => c && typeof c.id === "string" && typeof c.question === "string");
+  resumeScripts(s, state.scripts);
   if (Array.isArray(state.grounds)) s.grounds = new Set(state.grounds.map(String).slice(0, 40));
   s.building = state.building === true && !!s.brief;
   resumePictures(s, state.pictures);
@@ -147,6 +149,11 @@ async function look(s, jobs, {site, signal, until, local = null}) {
         if (facts.drawing?.first) site.drawn = true;
         if (facts.title || facts.h1[0]) names.set(job.path, facts.h1[0] || facts.title);
         if (job.leaving) { if (facts.brief && foreignOn(site.brief, facts, facts.brief, {page: job.path, view: job.view})) site.foreign.add(job.path); continue; }
+        if (job.view === "phone" && !job.leaving) {
+          // The same page for one whose script has not come: it must be read and lead to the contacts.
+          if (liveScripts(page.html).size) findings.push(...judgeScripts(facts, await onePage(guard.browser, {html: withoutScripts(page.html), view: job.view, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: false, until}), {page: job.path, view: job.view}));
+          findings.push(...asleep(page.html, {page: job.path, view: job.view}));
+        }
         facts.gone = job.gone ?? [];
         findings.push(...judge(facts, {page: job.path, view: job.view, site: {...site, own}, file: !!local}));
         if (facts.brief) { findings.push(...judgeBrief(site.brief, facts, facts.brief, {page: job.path, view: job.view})); site.texts?.push(facts.text + "\n" + facts.links.map(l => l.raw).join("\n")); if (job.view === "desktop") { site.scenes?.push(...facts.brief.scenes); site.pressed?.push(...facts.brief.pressed ?? []); site.common?.push(...facts.common.map(c => ({...c, page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path}))); site.told?.push({page: job.path, name: site.names?.get(job.path) ?? facts.h1[0] ?? job.path, lines: [...facts.lines, ...facts.aside]}); } }
@@ -168,7 +175,7 @@ async function look(s, jobs, {site, signal, until, local = null}) {
 
 const POLICY = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'";
 /** Files a page may load: of the site itself only, by GET, of the kinds a page is made of; scripts — the published ones of the site. */
-const allowed = (type, path) => type === "script" ? /^\/assets\/[a-zA-Z0-9_./-]+\.js(\?|$)/.test(path) : ["stylesheet", "font", "image"].includes(type) && /\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)(\?|$)/i.test(path);
+const allowed = (type, path, live) => type === "script" ? live.has(path) || /^\/assets\/[a-zA-Z0-9_./-]+\.js(\?|$)/.test(path) : ["stylesheet", "font", "image"].includes(type) && /\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)(\?|$)/i.test(path);
 
 /**
  * How much of the first screen its motion changes for the eye, in percent: a sixth of the way beside the end. Not the very first moment: a flash from one dark tone to
@@ -192,14 +199,14 @@ export async function openedPage(browser, {html: body, view, url, own, asset, si
   const context = await browser.newContext(contextOf(view, browser.version()));
   const time = () => Math.max(1000, Math.min(25000, until - Date.now()));
   context.setDefaultTimeout(time());
-  const lost = new Map(), scripts = [];
+  const lost = new Map(), scripts = [], live = liveScripts(body);
   let served = false;
   try {
     await context.route("**/*", async route => {
       const request = route.request(), type = request.resourceType();
       if (!served && type === "document" && request.url() === url) { served = true; return route.fulfill({contentType: "text/html; charset=utf-8", body, headers: {"content-security-policy": POLICY, "referrer-policy": "no-referrer"}}); }
       const path = request.method() === "GET" ? own(request.url()) : null;
-      if (path === null || !allowed(type, path)) return route.abort().catch(() => {});
+      if (path === null || !allowed(type, path, live)) return route.abort().catch(() => {});
       const file = await asset(path).catch(() => ({status: 0}));
       if (!file.body) { if (file.status >= 400) lost.set(path, file.status); return route.abort().catch(() => {}); }
       if (type === "image") sizes.set(path, file.body.length);

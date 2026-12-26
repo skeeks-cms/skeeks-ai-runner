@@ -9,6 +9,7 @@ import {act, actsOver, settleOpen} from "./acts.mjs";
 import {sectionsOff} from "./brief-turn.mjs";
 import {afterSections, replaceConfirmed} from "./everywhere.mjs";
 import {memoryContext} from "./memory.mjs";
+import {scriptsOffered} from "./page-scripts.mjs";
 import {audienceOf, refusalText, wording} from "./audience.mjs";
 
 /**
@@ -513,7 +514,7 @@ function doneSummary(s) {
 export async function work(run, {engines, options, workspaces = null}) {
   const s = {run, chatId: run.chat, options, labels: [], screenshots: new Map(), pending: null, attachments: [], transferProposal: null, memory: null, memoryProposal: null, blobs: workspaces?.blobs ?? null,
     retention: workspaces?.config.storage?.retention ?? null};
-  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1, passes: 1});
+  const job = await run.bridge("agentStart", {brief: 2, skillFiles: 1, scripts: 1, passes: 1});
   if (job.done) return {done: true};
   run.markStarted();
   s.model = typeof job.model === "string" ? job.model : null;
@@ -536,6 +537,7 @@ export async function work(run, {engines, options, workspaces = null}) {
   // The studio pays for this run (cms-ai-service, SiteBuild): {mode: "build"|"talk", only} — with `only` nothing but the site or its brief comes out of it.
   s.free = job.free && ["build", "talk"].includes(job.free.mode) ? {mode: job.free.mode, only: job.free.only === true} : null;
   s.brief = run.targets.site && job.brief && typeof job.brief === "object" && Array.isArray(job.brief.kinds) ? job.brief : null;
+  s.scripts = run.targets.site ? scriptsOffered(job) : null;
   // A confirmed step of a build where every change is asked for: the build goes on in this run.
   s.building = !!s.brief && s.brief.state === "build" && !!job.confirmed;
   // A build of a site may run on another engine than its chat (cms-ai-service, SiteBuild::strong); the choice of the chat stays.

@@ -7,6 +7,7 @@ import {MAX_SOURCE, pictureNote, webPicture} from "./pictures.mjs";
 import {imageInfo} from "../images/index.mjs";
 import {typeset} from "./typeset.mjs";
 import {cleanPath, openFile, resolveInside} from "./workspace/paths.mjs";
+import {scriptAlone, scriptsWait} from "./page-scripts.mjs";
 
 /**
  * The project's site as a target of a run (README, «Цели поручения»): looking at its pages and sending files of the draft to
@@ -67,6 +68,8 @@ export async function preparePublish(s, {path, tree_id, parent_id, name, publish
   if (parent_id !== undefined && !String(name ?? "").trim()) return "Для нового раздела укажи name — его название.";
   if (page && !/\.html?$/i.test(rel)) return "В раздел отправляется HTML-страница. Файл другого вида отправь без tree_id и parent_id — он ляжет в хранилище сайта.";
   if (!page && SCRIPT.test(rel)) return "Файлы такого вида сайт не принимает.";
+  const alone = page ? null : scriptAlone(s, rel);
+  if (alone) return alone;
   const limit = Math.min(s.blobs.maxBytes, page ? MAX_PAGE : MAX_FILE);
   const tooLarge = (page ? "Страница" : "Файл") + " больше " + (page ? "500 КБ" : Math.floor(limit / 1048576) + " МБ") + " — на сайт так не отправить. " + (page ? "Картинки не вставляй в HTML, отправь их файлами." : "Уменьши файл.");
   if (stat.size > (page || original === true || !/\.(png|jpe?g|webp)$/i.test(rel) ? limit : MAX_SOURCE)) return tooLarge;
@@ -81,7 +84,8 @@ export async function preparePublish(s, {path, tree_id, parent_id, name, publish
     note = pictureNote(ready.changed);
     if (content.length > limit) return tooLarge;
   } else {
-    const html = content.toString("utf8"), local = localReferences(pageContent(html));
+    const html = content.toString("utf8"), local = localReferences(pageContent(html)), waits = s.run.auto ? null : scriptsWait(html);
+    if (waits) return waits;
     if (!pageContent(html)) return "В HTML-файле нет содержимого страницы.";
     if (local.length) return "Страница ссылается на файлы рабочей папки, на сайте их не будет: " + local.slice(0, 10).join(", ") + ". Сначала отправь их через site_publish, затем поставь в HTML адреса, которые вернул сайт.";
   }
@@ -119,11 +123,11 @@ export function sending({path, file, tree_id, parent_id, name, publish: publishe
     args: tree_id !== undefined ? {id: tree_id, attributes} : {parent_id, name, publish: published === true, attributes}};
 }
 
-/** An upload: the service learns the name, the size and, of a picture made of text, the text; the bytes go to the site only. */
+/** An upload: the service learns the name, the size and, of a picture made of text and of a script, the text; the bytes go to the site only. */
 export function uploading(filename, content, rest = {}) {
   // 200 KB a second is enough for the slowest link we saw; the run's heartbeat goes on meanwhile.
   return {tool: "cms_storage_file_upload", args: {...rest, filename}, send: {base64: content.toString("base64")}, timeoutMs: 20000 + Math.ceil(content.length / 200),
-    file: {name: filename, size: content.length, ...(extname(String(filename)).toLowerCase() === ".svg" && content.length <= MAX_PAGE ? {text: content.toString("utf8")} : {})}};
+    file: {name: filename, size: content.length, ...([".svg", ".js"].includes(extname(String(filename)).toLowerCase()) && content.length <= MAX_PAGE ? {text: content.toString("utf8")} : {})}};
 }
 
 /** What the site says of the made record, for the link under the answer: its own path only, the service adds the address. */

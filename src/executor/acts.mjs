@@ -4,6 +4,7 @@ import {siteRecord} from "./site.mjs";
 import {brokenPage, openPages} from "./pages.mjs";
 import {pageChanged, rememberPages} from "./site-check.mjs";
 import {intend, touch} from "./best.mjs";
+import {scriptTexts} from "./page-scripts.mjs";
 import {FILES, LISTS, fileKept, inOrder, numbersOf, restoreRecord, shows} from "./restore.mjs";
 
 /**
@@ -224,7 +225,7 @@ const merge = (args, patch = {}) => ({...args, ...patch, ...(plain(patch.attribu
 
 /**
  * One change: {tool, args, file?, send?} — `file` describes an upload to the service, `send` is what goes to the site only (its
- * bytes); `closing` — the former values of a pass cut off by a stop, the only change let through after it (best.mjs); `expect` — {field: fingerprint} of the record it was worked out from; `confirm` — the number of the action the employee has confirmed. Returns
+ * bytes); `check` — a question to the person becomes a refusal for the engine; `closing` — the former values of a pass cut off by a stop, the only change let through after it (best.mjs); `expect` — {field: fingerprint} of the record it was worked out from; `confirm` — the number of the action the employee has confirmed. Returns
  * {state: "done", title, data, record, notice, broken?} | {state: "undone", reason} | {state: "ask", title, reason, args} | {state: "no"|"refused"|"unknown", reason, repeat?}.
  */
 export function act(s, target, change) {
@@ -239,7 +240,7 @@ export async function actsOver(s) {
   await s.acting;
 }
 
-async function perform(s, target, {tool, args, file, send = {}, confirm, part, expect, closing = false, timeoutMs = 60000}) {
+async function perform(s, target, {tool, args, file, send = {}, check = false, confirm, part, expect, closing = false, timeoutMs = 60000}) {
   const run = s.run;
   if (s.actsClosed) return {state: "no", reason: "Поручение заканчивается, изменений больше не будет."};
   if (s.pending && !confirm) return {state: "no", reason: "Подтверждения сотрудника уже ждёт действие «" + s.pending.tool + "». Закончи работу."};
@@ -263,8 +264,9 @@ async function perform(s, target, {tool, args, file, send = {}, confirm, part, e
   catch (error) { if (error?.status === 507) return {state: "no", reason: error.message + " Прежнее состояние сохранить негде, сайт не изменён."}; throw error; }
 
   let answer;
+  const scripts = await scriptTexts(s, target, {tool, args});
   try {
-    answer = await run.bridge("agentAct", {ref, tool, args, ...(file ? {file} : {}), now: brief(former.record), parent: brief(former.parent) ?? null, beforeKey: key,
+    answer = await run.bridge("agentAct", {ref, tool, args, ...(file ? {file} : {}), ...(scripts ? {scripts} : {}), ...(check ? {check: true} : {}), now: brief(former.record), parent: brief(former.parent) ?? null, beforeKey: key,
       wanted, ...(confirm ? {confirm} : {}), ...(closing ? {closing: true} : {})});
   } catch (error) {
     if (error instanceof Stop) throw error;
