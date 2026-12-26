@@ -34,6 +34,33 @@ export function codexLimits(raw, at) {
   return {windows, other: (!!name && name !== "codex") || (typeof raw.limit_id === "string" && raw.limit_id !== "codex"), model: !!name && !["codex", "gpt-reserve"].includes(name)};
 }
 
+/**
+ * The answer of `account/rateLimits/read` of Codex's app-server (its documented protocol, the schema of 0.180): the same limits as in
+ * the journal under other names. The bucket «codex» is the ordinary limit; {windows} or null — not an answer about it.
+ */
+export function codexRateLimits(result, at) {
+  const own = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+  if (!own || typeof own !== "object") return null;
+  const window = w => w && typeof w === "object" ? {window_minutes: w.windowDurationMins, used_percent: w.usedPercent, resets_at: w.resetsAt} : null;
+  const found = codexLimits({limit_id: own.limitId, limit_name: own.limitName, primary: window(own.primary), secondary: window(own.secondary)}, at);
+  return found && !found.other ? {windows: found.windows} : null;
+}
+
+/** Periods of `agy usage --json` by their names (minutes). */
+const AGY_PERIODS = {"5h": 300, weekly: 10080};
+/**
+ * The answer of `agy usage --json` (Antigravity CLI 1.5.22 and newer; the publisher describes the command, not the fields): groups of models with a
+ * share left and the time of renewal. Only the group of Gemini: the other models of the plan are not connected here. Null — not that answer.
+ */
+export function antigravityUsage(text, at) {
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  if (data?.status !== "SUCCESS" || data.command?.name !== "usage" || !Array.isArray(data.command.data?.groups)) return null;
+  const buckets = data.command.data.groups.flatMap(group => Array.isArray(group?.buckets) ? group.buckets : []).filter(b => typeof b?.id === "string" && b.id.startsWith("gemini-"));
+  return {windows: buckets.map(b => typeof b.remaining_fraction === "number" && b.remaining_fraction >= 0 && b.remaining_fraction <= 1
+    ? limitWindow({window: AGY_PERIODS[b.window], usedPercent: (1 - b.remaining_fraction) * 100, resetsAt: typeof b.reset_time === "string" ? Math.floor(Date.parse(b.reset_time) / 1000) : null, at}) : null).filter(Boolean)};
+}
+
 /** When a spent limit is renewed: the latest of its full windows (all of them must be over), or null when it is not known. */
 export function renewedAt(windows, now = Date.now() / 1000) {
   const full = (windows ?? []).filter(w => w.usedPercent >= 100);
