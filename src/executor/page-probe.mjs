@@ -93,16 +93,18 @@ export async function facts({width, limit}) {
   out.text = all.slice(0, 60000);
 
   // What the page itself tells, block by block: a phrase cut by <b> is whole, a button and a link of a menu are no telling.
-  const blocks = new Map(), blockOf = el => { for (let e = el; e; e = e.parentElement) if (!/^(inline|contents)$/.test(getComputedStyle(e).display)) return e; return el; };
+  // `aside` — the same of the footer and of what opens after a press: questions, tabs.
+  const blocks = new Map(), beside = new Map(), blockOf = el => { for (let e = el; e; e = e.parentElement) if (!/^(inline|contents)$/.test(getComputedStyle(e).display)) return e; return el; };
   const told = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node; (node = told.nextNode()) && blocks.size < 600;) {
+  for (let node; (node = told.nextNode()) && blocks.size + beside.size < 900;) {
     const el = node.parentElement;
-    if (!node.data.trim() || !el || el.closest("script,style,noscript,template,textarea,option,svg,button,nav") || !shown(el) || zoneOf(el) !== "page") continue;
+    if (!node.data.trim() || !el || el.closest("script,style,noscript,template,textarea,option,svg,button,nav") || !["page", "footer"].includes(zoneOf(el))) continue;
     const link = el.closest("a"), box = blockOf(el);
     if (link && (link === box || link.contains(box) || link.innerText.trim() === box.innerText.trim())) continue;
-    blocks.set(box, (blocks.get(box) ?? "") + node.data);
+    const to = shown(el) && zoneOf(el) === "page" ? blocks : beside;
+    to.set(box, (to.get(box) ?? "") + node.data);
   }
-  out.lines = [...blocks.values()].map(t => t.replace(/\s+/g, " ").trim().slice(0, 600)).filter(Boolean);
+  [out.lines, out.aside] = [blocks, beside].map(m => [...m.values()].map(t => t.replace(/\s+/g, " ").trim().slice(0, 600)).filter(Boolean));
   // A frame with nothing in it: a place kept for a photo. A block that only holds the ground of others lies out of the flow or is hidden from readers.
   const line = side => side.width >= 1 && !/^(none|hidden)$/.test(side.style), sides = st => ["Top", "Right", "Bottom", "Left"].map(s => ({width: parseFloat(st["border" + s + "Width"]), style: st["border" + s + "Style"]})).filter(line);
   const drawsIt = (el, st) => st.backgroundImage !== "none" || ["::before", "::after"].some(p => { const x = getComputedStyle(el, p); return x.content !== "none" && x.content !== "normal" && (x.content.length > 2 || x.backgroundImage !== "none" || x.backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(x.borderTopWidth) > 0); });

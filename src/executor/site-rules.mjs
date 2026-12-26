@@ -149,12 +149,12 @@ const errors = n => plural(n, "ошибка", "ошибки", "ошибок");
 const list = found => found.slice(0, 3).map(f => f.what + " (" + f.where + ")").join("; ") + (found.length > 3 ? "; и ещё " + (found.length - 3) : "");
 
 /** The last line of the answer, for the person: {fresh, old: merged errors, pages, missed: [paths], failed: why}. Never better than it is. */
-export function verdict({fresh = [], old = [], pages = 0, missed = [], failed = null}) {
+export function verdict({fresh = [], old = [], pages = 0, missed = [], failed = null, aside = 0}) {
   if (failed) return "Проверка сайта не выполнена: " + failed + ".";
   const parts = [];
   const looked = plural(pages, "страница", "страницы", "страниц") + ", телефон и компьютер";
   if (fresh.length) parts.push((fresh.length === 1 ? "осталась " : "осталось ") + errors(fresh.length) + ": " + list(fresh));
-  else if (pages) parts.push((old.length ? "новых ошибок нет" : "ошибок не найдено") + " (" + looked + ")");
+  else if (pages) parts.push((aside ? "кроме названного ниже, ошибок не найдено" : old.length ? "новых ошибок нет" : "ошибок не найдено") + " (" + looked + ")");
   if (old.length) parts.push((old.length === 1 ? "была и раньше " : "были и раньше ") + errors(old.length) + ": " + list(old));
   if (missed.length) parts.push("не проверено: " + missed.slice(0, 5).join(", ") + (missed.length > 5 ? " и ещё " + (missed.length - 5) : ""));
   return "Проверка сайта: " + parts.join(". Кроме того, ") + ".";

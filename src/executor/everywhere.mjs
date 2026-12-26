@@ -2,6 +2,8 @@ import {Stop} from "./run.mjs";
 import {act, fieldOf, print, read} from "./acts.mjs";
 import {heardAs, personWords} from "./brief.mjs";
 import {REPLACED, replaceIn, ruleFor} from "./replace.mjs";
+import {strike} from "./strike.mjs";
+import {randomBytes} from "node:crypto";
 
 /**
  * One value of the brief changed all over the site with one button (README, «Правка по всему сайту»). The engine names the field and what the person wants there; what it was is
@@ -36,13 +38,14 @@ async function texts(s, target, fields, doubts) {
 }
 
 /** The change as it would be made on the site as it is now: {records — [{tool, id, name, from, to, values}], places — [{of — its record, name, what}], doubts — [{name, what}]}. */
-async function planned(s, target, changes) {
+async function planned(s, target, changes, remove = []) {
   const rules = changes.flatMap(c => c.was.map(was => ({field: c.field, ...ruleFor(c.field, was, c.now, c.with)}))).filter(r => !r.no);
   const places = new Map(), doubts = [], records = [], add = (of, name, what) => { const at = of + "|" + name; places.set(at, {of, name, what: [...new Set([...(places.get(at)?.what ?? []), ...what])]}); };
   for (const r of await texts(s, target, changes.map(c => c.field), doubts)) {
     const from = {}, to = {}, values = {};
     for (const [field, {value, plain: simple, kind, place}] of Object.entries(r.fields)) {
       let text = value; const kinds = new Set(), unsure = new Set();
+      for (const sentence of remove) if (!STRUCK.test(field)) { const done = strike(text, sentence, {plain: simple}); text = done.text; if (done.count) kinds.add("фраза"); done.doubts.forEach(d => unsure.add("«" + sentence.slice(0, 80) + "»: " + d)); }
       for (const rule of rules) { if (r.only && r.only !== rule.field) continue; const done = replaceIn(text, rule, {plain: simple}); text = done.text; done.kinds.forEach(k => kinds.add(k)); done.doubts.forEach(d => unsure.add(d)); }
       if (text !== value) { from[field] = print(value); to[field] = print(text); values[field] = text; add(keyOf(r), place ?? r.name, kind ? [kind] : [...kinds]); }
       for (const d of unsure) doubts.push({name: place ?? r.name, what: d});
@@ -56,7 +59,7 @@ async function planned(s, target, changes) {
 const keyOf = r => r.tool + ":" + r.id;
 const argsOf = ({tool, id, values}) => tool === "cms_tree_update" ? {id, attributes: values} : tool === "cms_theme_update" ? {id, config: Object.fromEntries(Object.entries(values).map(([k, v]) => [k.slice(7), v]))} : {id, ...values};
 const said = places => places.map(p => "«" + p.name + "»" + (p.what.length ? " (" + p.what.join(", ") + ")" : "")).join(", ");
-const unsureLine = doubts => doubts.length ? " Не заменено, проверьте сами: " + doubts.slice(0, 6).map(d => "«" + d.name + "» — " + d.what).join("; ") + "." : "";
+const unsureLine = doubts => doubts.length ? " Осталось, проверьте сами: " + doubts.slice(0, 6).map(d => "«" + d.name + "» — " + d.what).join("; ") + "." : "";
 const titles = changes => changes.map(c => REPLACED[c.field]).join(", ");
 
 /** The tool. Returns {text}, {refused}; `ask(action)` proposes the button and gives the words for the engine. */
@@ -91,6 +94,37 @@ export async function replaceEverywhere(s, target, args, {note, ask}) {
   return proposed(ask({tool: "site_replace", args: action}));
 }
 
+/** Fields a sentence is never taken from: a name for a search engine and a heading are not sentences of a story. */
+const STRUCK = /^(meta_title|meta_keywords|seo_h1|value|url)$/;
+const REMOVED = " Чего не было в ваших сообщениях, можно убрать кнопкой ниже: она уберёт фразы со всего сайта.";
+/** «Убрать это с сайта»: the action for the button, null — nothing of it can be taken out by the program. `remove` — sentences as they stand on the pages. */
+async function removal(s, target, remove) {
+  const plan = await planned(s, target, [], remove);
+  return plan.records.length ? {remove, places: plan.places, doubts: plan.doubts, records: plan.records.map(({values, ...r}) => r)} : null;
+}
+const waiting = (s, target, args, messageId) => ({id: randomBytes(32).toString("base64url"), tool: "site_replace", args, messageId, target: "site", site: target.origin});
+/**
+ * The end of a build: sentences the person has not said get a button of their own. One button at a time: when the old sections wait for theirs, this one comes right after it
+ * (afterSections). A site that does not answer costs the button, never the answer.
+ */
+export async function claimsAsked(s) {
+  const remove = s.building && s.run.targets.site ? (s.claims ?? []).slice(0, 5).map(c => c.text) : [];
+  if (!remove.length || (s.pending && s.pending.tool !== "site_sections_off")) return;
+  try {
+    const args = await removal(s, s.run.targets.site, remove);
+    if (!args) return;
+    if (s.pending) s.pending.args.then = {remove}; else s.pending = waiting(s, s.run.targets.site, args, s.messageId);
+    s.claimsButton = s.pending.args.then ? "after" : "now";
+  } catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("claims.button", {run: s.run.id, error}); }
+}
+/** The old sections are off: the button that waited behind theirs. Fields to add to agentFinish. */
+export async function afterSections(s, target, p, finish) {
+  const remove = (Array.isArray(p.args?.then?.remove) ? p.args.then.remove : []).filter(t => typeof t === "string").slice(0, 5);
+  if (!remove.length || finish.canceled) return finish;
+  try { const args = await removal(s, target, remove); return args ? {...finish, text: finish.text + REMOVED, pending: waiting(s, target, args, p.messageId ?? s.messageId)} : finish; }
+  catch (error) { if (error instanceof Stop) throw error; return finish; }
+}
+
 const CHANGED = "запись изменили после того, как вы увидели список";
 /** The records one by one. Stops at the first question of the service, when nothing is written yet. */
 async function written(s, target, records, {confirm}) {
@@ -114,8 +148,8 @@ async function remembered(s, changes, {done, left}) {
   try { const {brief} = await s.run.bridge("agentBrief", {set: changes.map(c => ({field: c.field, value: c.now, from: "said"})), placed: left.length ? [] : changes.map(c => c.field), replaced: changes.map(c => ({field: c.field, was: c.was[0], now: c.now}))}); if (plain(brief)) s.brief = {...s.brief, ...brief}; }
   catch (error) { if (error instanceof Stop) throw error; s.run.log.warn("brief.replaced", {run: s.run.id, error}); }
 }
-const told = (changes, {places: all, doubts}, {done, left}, places = all.filter(p => done.includes(p.of))) => (done.length ? "Заменено на сайте: " + changes.map(c => REPLACED[c.field] + " — " + c.now).join("; ") + "." + (places.length ? " Где: " + said(places) + "." : "") : "На сайте ничего не изменено.")
-  + (left.length ? " Не заменено: " + left.map(l => l.text).join("; ") + "." : "") + unsureLine(doubts) + (done.length ? " Всё вместе можно вернуть одной кнопкой." : "");
+const told = (changes, {places: all, doubts}, {done, left}, places = all.filter(p => done.includes(p.of))) => (done.length ? (changes.length ? "Заменено на сайте: " + changes.map(c => REPLACED[c.field] + " — " + c.now).join("; ") : "Убрано с сайта то, чего вы не говорили") + "." + (places.length ? " Где: " + said(places) + "." : "") : "На сайте ничего не изменено.")
+  + (left.length ? (changes.length ? " Не заменено: " : " Не убрано: ") + left.map(l => l.text).join("; ") + "." : "") + unsureLine(doubts) + (done.length && changes.length ? " Всё вместе можно вернуть одной кнопкой." : "");
 
 /**
  * The button was pressed. The site is read anew and the same rules give the same texts; a record that is not as it was shown is passed over. What is written already, by a
@@ -123,10 +157,11 @@ const told = (changes, {places: all, doubts}, {done, left}, places = all.filter(
  */
 export async function replaceConfirmed(s, target, p) {
   const changes = (Array.isArray(p.args?.changes) ? p.args.changes : []).filter(c => REPLACED[c?.field] && Array.isArray(c.was) && typeof c.now === "string"), shown = Array.isArray(p.args?.records) ? p.args.records.slice(0, PAGES + 50) : [];
-  if (!changes.length || !shown.length) return {finish: {text: "Действие не выполнено: список мест не сохранился. Попросите ещё раз.", failed: true}};
-  s.run.event("Меняю на сайте: " + titles(changes), "tool");
+  const remove = changes.length ? [] : (Array.isArray(p.args?.remove) ? p.args.remove : []).filter(t => typeof t === "string" && t.trim()).slice(0, 5);
+  if (!(changes.length || remove.length) || !shown.length) return {finish: {text: "Действие не выполнено: список мест не сохранился. Попросите ещё раз.", failed: true}};
+  s.run.event(remove.length ? "Убираю фразы с сайта" : "Меняю на сайте: " + titles(changes), "tool");
   let now;
-  try { now = await planned(s, target, changes); }
+  try { now = await planned(s, target, changes, remove); }
   catch (error) { if (error instanceof Stop) throw error; return {finish: {text: "Ничего не изменено: сайт сейчас не отвечает. Повторите чуть позже.", failed: true}}; }
   const found = new Map(now.records.map(r => [keyOf(r), r])), before = [], records = [];
   for (const [part, r] of shown.entries()) {
@@ -138,10 +173,10 @@ export async function replaceConfirmed(s, target, p) {
   const made = await written(s, target, records, {confirm: p.id});
   made.done.push(...before);
   // The site itself is asked what is left there, not the list.
-  const after = made.done.length && !made.stopped ? await planned(s, target, changes).catch(error => { if (error instanceof Stop) throw error; return null; }) : null;
+  const after = made.done.length && !made.stopped ? await planned(s, target, changes, remove).catch(error => { if (error instanceof Stop) throw error; return null; }) : null;
   const extra = (after?.records ?? []).filter(r => !shown.some(x => keyOf(x) === keyOf(r))).map(r => "«" + r.name + "»");
   if (extra.length) made.left.push({of: null, text: extra.join(", ") + " — место появилось после того, как вы увидели список"});
-  await remembered(s, changes, made);
+  if (changes.length) await remembered(s, changes, made);
   const places = Array.isArray(p.args.places) ? p.args.places : [];
   return {finish: {text: told(changes, {places, doubts: after?.doubts ?? now.doubts}, made), ...(made.stopped ? {canceled: true} : made.done.length ? {} : {failed: true})}};
 }

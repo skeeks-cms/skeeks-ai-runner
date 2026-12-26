@@ -146,6 +146,15 @@ async function sources(s) {
   return {words: words.map(String), heard: [...words, ...s.fileWords.texts, ...s.fileWords.site].map(String), files: s.fileWords.texts, pictures: s.fileWords.pictures};
 }
 
+/**
+ * What a claim of the site may rest on (claims.mjs): his words, his files, the contacts of his site and of the brief, what was read from his picture. Not the lists of the brief:
+ * half of an entry may be the engine's own words, and an invention would prove itself.
+ */
+export async function groundTexts(s) {
+  const {heard} = await sources(s);
+  return [...heard, ...Object.entries(s.brief?.fields ?? {}).filter(([field, f]) => f.from === "said" && (/^(contact\.|content\.date|about\.name)/.test(field) || /^прочитано с картинки/.test(f.check ?? ""))).map(([, f]) => typeof f.value === "string" ? f.value : JSON.stringify(f.value))];
+}
+
 /** Everything he has said, in the chat and into the brief: what a subject must come from. */
 export async function personWords(s) {
   const {words} = await sources(s);
