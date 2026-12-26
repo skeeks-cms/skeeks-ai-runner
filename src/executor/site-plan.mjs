@@ -19,7 +19,7 @@ export const planSchema = object({
   chosen: {type: "integer", minimum: 1, maximum: 3}, why: text(400),
   pages: {type: "array", minItems: 1, maxItems: 12, items: object({name: text(100), question: {...text(200), description: "Вопрос посетителя, на который отвечает страница"},
     sections: {type: "array", minItems: 1, maxItems: 20, items: object({id: {...text(30), description: "латиницей; на странице раздел помечен data-part=\"id\""}, facts: {type: "array", maxItems: 20, items: text(60)}, common: {...text(200), description: "Раздел из общих знаний о предмете, а не со слов человека: вопрос посетителя, на который он отвечает"},
-      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "move"])}}, ["name", "question", "sections"])},
+      move: {...text(300), description: "Приём раздела одной фразой: чем показан факт"}, script: {...text(300), description: "Только если посетитель сам двигает, считает или выбирает и на CSS этого не сделать: что он делает и что меняется (навык page_script)"}, picture: {...text(300), description: "Только если картинка делает факт видимым: что на ней"}}, ["id", "move"])}}, ["name", "question", "sections"])},
   ask: {type: "array", maxItems: 3, items: text(200), description: "До трёх вопросов человеку: чего не хватает, чтобы сайт убедил. Он ответит, если захочет, сборка его не ждёт"},
 }, ["ideas", "chosen", "why", "pages"]);
 
@@ -33,7 +33,7 @@ export function factsOf(b) {
 
 const alike = (a, b) => shareOf(a, b) >= 0.8 && shareOf(b, a) >= 0.8;
 /** {hard: [what makes it no plan], soft: [what could be better]}. `words` — of the person. */
-export function planTroubles(plan, b, words) {
+export function planTroubles(plan, b, words, scripts = true) {
   const hard = [], soft = [], questions = [], known = factsOf(b), used = new Set(), ids = new Set(), scenes = b.off?.includes("scenes") ? [] : b.scenes ?? [];
   const filled = (value, least) => typeof value === "string" && value.trim().length >= least;
   if (!plan || !Array.isArray(plan.ideas) || plan.ideas.length !== 3 || !plan.ideas.every(i => filled(i?.idea, 12) && filled(i?.gives, 8))) hard.push("ideas — ровно три сцены, у каждой idea и gives");
@@ -53,6 +53,8 @@ export function planTroubles(plan, b, words) {
       if (!ID.test(part?.id ?? "")) { hard.push(name + ": id раздела — латинские буквы, цифры и дефис"); continue; }
       if (ids.has(part.id)) hard.push("раздел " + part.id + " назван дважды");
       ids.add(part.id);
+      if (part.script !== undefined && !filled(part.script, 12)) hard.push(part.id + ": script — что посетитель делает руками и что от этого меняется");
+      else if (part.script && !scripts) hard.push(part.id + ": скриптов на этом сайте нет, покажи приём на CSS (radio, details, :has) и убери script");
       if (!filled(part.move, 10)) hard.push(part.id + ": move — приём раздела одной фразой");
       const facts = Array.isArray(part.facts) ? part.facts.map(String) : [], alien = facts.filter(f => !known.has(f));
       if (part.common !== undefined && !filled(part.common, 12)) hard.push(part.id + ": common — вопрос посетителя, на который отвечает раздел");
@@ -78,7 +80,7 @@ export function sitePlan(s, plan, words, {note}) {
   const p = s.passes;
   if (!p) return {refused: "План нужен только при сборке сайта: сначала site_brief с build: true."};
   if (p.now !== "plan") return {refused: "План уже принят, сборка идёт по нему. Продолжай свой заход."};
-  const {hard, soft} = planTroubles(plan, s.brief, words), tries = p.planTries = (p.planTries ?? 0) + 1;
+  const {hard, soft} = planTroubles(plan, s.brief, words, !!s.scripts && !s.scripts.off), tries = p.planTries = (p.planTries ?? 0) + 1;
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, pages: plan.pages};
   p.questions = [...new Set((Array.isArray(plan.ask) ? plan.ask : []).filter(q => typeof q === "string" && q.trim().length >= 8).map(q => q.replace(/\s+/g, " ").trim().slice(0, 200)))].slice(0, 3);

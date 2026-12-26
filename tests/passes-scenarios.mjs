@@ -2,7 +2,7 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -12,8 +12,9 @@ import {join} from "node:path";
 import {checks, ok, rosa, start, order, deliver, go as short, press, revert, journal, waitFor, sleep, over, flag, draft, prompt, gone, executor, sites} from "./approval-bench.mjs";
 import {factsOf, planTroubles, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, choose, chooseAll, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
-import {endLine, levelOf, passRefusal, pictureLimit, pictureRoom, unbounded} from "../src/executor/passes.mjs";
+import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, unbounded} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
+import {claimsAsked} from "../src/executor/everywhere.mjs";
 import {groundOf} from "../src/executor/claims.mjs";
 import {cutPart} from "../src/executor/strike.mjs";
 import {badNames, requestFor, sitePictures} from "../src/executor/site-pictures.mjs";
@@ -44,6 +45,9 @@ try {
     // What is known to everybody: a ground of its own, with the question it answers.
     const shared = {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}, more = {id: "hranit", common: "Как хранить хлеб, чтобы он не черствел?", move: "хлебница в разрезе"};
     ok(hard(clone(p => p.pages[0].sections.push(shared))) === "" && soft(clone(p => p.pages[0].sections.push(shared))) === "", "a section of common knowledge stands on the question it answers");
+    const slider = {...PLAN.pages[0].sections[0], script: "двигает ползунок и видит печь ночью и утром"}, live = p => { p.pages[0].sections[0] = slider; };
+    ok(hard(clone(live)) === "" && /скриптов на этом сайте нет/.test(planTroubles(clone(live), b, words, false).hard.join()) && /script — что посетитель делает/.test(hard(clone(p => p.pages[0].sections[0] = {...slider, script: "да"}))), "a section the visitor moves by hand: what he does, and only where scripts are allowed");
+    ok(/впиши разделу script/.test(ORDERS.plan({brief: b, passes: {now: "plan"}, scripts: {off: false}})) && !/script/.test(ORDERS.plan({brief: b, passes: {now: "plan"}})), "the plan is asked for it only then");
     ok(soft(clone(p => { p.pages[1].sections = [{...p.pages[1].sections[0], facts: ["contact.address"]}, shared, more]; })) === "" && /вся из общих знаний/.test(soft(clone(p => p.pages.push({name: "Советы", question: "Как выбрать хлеб?", sections: [shared, more, {...shared, id: "tretiy", common: "Почему корка трескается при выпечке?"}]})))), "a page may stand on both, but not on common knowledge alone when nobody has asked for it");
     ok(/common — вопрос посетителя/.test(hard(clone(p => p.pages[0].sections.push({...shared, common: "хлеб"})))) && /уже отвечает другой раздел/.test(soft(clone(p => p.pages[0].sections.push(shared, {...shared, id: "esche"})))) && /или на какой вопрос/.test(hard(clone(p => p.pages[0].sections.push({id: "pusto", move: "красивый раздел"})))), "without a question, twice the same one, neither a fact nor a question");
     ok(planTroubles(clone(p => p.pages[1].sections[0].facts = ["contact.address"]), brief({fields: {...FIELDS, "pages.list": field(["Главная", "Контакты"])}}), words).soft.length === 0, "a page the person has asked for needs no count");
@@ -68,9 +72,13 @@ try {
   }
 
   if (want("common")) {
-    const ground = groundOf(["Печём хлеб ночью. Ржаной 120 ₽"]), why = text => commonTrouble(text, ground);
+    const ground = groundOf(["Печём хлеб ночью. Ржаной 120 ₽"]), trouble = text => commonTrouble(text, ground), why = text => trouble(text)?.why ?? null;
     ok(["Ржаной хлеб плотнее пшеничного и дольше остаётся мягким", "Хлеб хранят в тканевом мешке, в холодильнике он черствеет быстрее", "Закваска — это мука и вода, в которых живут дрожжи", "Выбирайте ржаной, если любите кислинку", "Печём хлеб ночью"].every(t => why(t) === null), "what everybody knows, and his own words beside it, are no trouble");
-    ok(/от имени хозяина/.test(why("Мы замешиваем тесто вручную на старинной закваске")) && /цифра «36»/.test(why("Тесто на закваске поднимается 36 часов")) && /обещание/.test(why("Бесплатная доставка тёплого хлеба по всему району")) && /здоровье/.test(why("Ржаной хлеб лечит желудок и снижает давление")), "speaking for him, a figure, a promise and advice on health are");
+    ok(/от имени хозяина/.test(why("Мы замешиваем тесто вручную на старинной закваске")) && /величина «36»/.test(why("Тесто на закваске поднимается 36 часов")) && /обещание/.test(why("Бесплатная доставка тёплого хлеба по всему району")) && /здоровье/.test(why("Ржаной хлеб лечит желудок и снижает давление")), "speaking for him, a figure, a promise and advice on health are");
+    // Only quantities are forbidden: counting and names everybody uses are not, what cannot be told is a remark.
+    ok(["Три шага к хорошей корке", "5 вопросов перед покупкой хлеба", "1. Дайте хлебу остыть", "3 простых способа сохранить мякиш", "Лист А4 под буханку", "Масло обновляют раз в год"].every(t => trouble(t) === null), "counting, a list and «лист А4» are no trouble");
+    ok(["Ржаной легче на 15 %", "Дверь печи 80 см", "Хранится 3 дня", "Стоит от 90 рублей", "Мякиш остывает за 2 часа", "Пекут при 220°"].every(t => trouble(t)?.level === "error"), "a share, a size, a term, a price are errors: " + ["Ржаной легче на 15 %", "Дверь печи 80 см", "Хранится 3 дня", "Стоит от 90 рублей", "Мякиш остывает за 2 часа", "Пекут при 220°"].map(t => trouble(t)?.level));
+    ok(trouble("Кислинку ржаного впервые описали в 1360 словах")?.level !== "error" && trouble("Ржаная мука сорта 1370")?.level === "note" && trouble("Закваска зреет две-три недели в тёплом помещении")?.level === "note", "a number that may be anything is a remark");
     const part = (id, lines, question = "Чем ржаной хлеб отличается от пшеничного?") => ({id, question, lines, page: "/", name: "Главная"}), plan = {pages: [{sections: [{id: "rzhanoy", common: "Чем отличается?"}, {id: "pech", facts: ["f1"]}]}]}, line = "Окошко с металлическим лотком сохранилось с тех времён";
     const mine = judgeCommon([part("rzhanoy", ["Ржаной хлеб плотнее"]), part("pech", [line])], plan, ["Печём хлеб"]);
     ok(mine.parts.map(p => p.id).join() === "rzhanoy" && mine.keys.size === 1, "a mark on a section the plan has as his own lets nothing through");
@@ -381,6 +389,9 @@ try {
     const r = await go(build({plan: say("site_plan", PLAN2), sections: edit(1, HTML("", BREAD + SHARED)) + " " + edit(4, CONTACTS), eyes: ""}), options());
     ok(/общие сведения: «Чем ржаной хлеб отличается от пшеничного\?» \(главная страница\)/.test(r.finish.text) && !/этого не было в ваших сообщениях/.test(r.finish.text) && !r.events.some(e => /Возвращаюсь и исправляю/.test(e)), "it is not taken for an invention, and it is told: " + r.finish.text.slice(-400));
     ok(r.finish.pending?.tool === "site_replace" && r.finish.pending.args.parts[0].id === "rzhanoy" && /кнопкой ниже/.test(r.finish.text), "with a button of its own");
+    const alone = {building: true, confirmAll: true, claims: [], common: [{id: "rzhanoy", question: "Чем?", page: "/"}], run: {targets: {site: {origin: sites.origin("rosa")}}, log: {warn() { alone.tried = true; }}}};
+    await claimsAsked(alone);
+    ok(!alone.pending && !alone.tried && /Не нужны — напишите, уберу/.test(commonLine(alone)) && !/кнопк/.test(commonLine(alone)), "asked nothing at all, he is only told of them: they are allowed and are not taken out by themselves");
     const off = await press(r);
     ok(text(1) === HTML("", BREAD) && text(4) === CONTACTS && /Убраны разделы из общих сведений: «Чем ржаной/.test(off.finish.text), "the section is gone whole, all the rest is as it was: " + off.finish.text);
   }
@@ -390,7 +401,39 @@ try {
     const more = on("full", found(find({weight: "light"}), find({weight: "light", place: "низ"}), find({weight: "light", place: "верх"})));
     const r = await go(build({polish: [1, 2, 3].map(n => edit(1, HTML(TALL.repeat(n), BREAD))).concat(edit(1, HTML(TALL, BREAD)), edit(1, HTML(TALL.repeat(5), BREAD))), eyes: more, choice: "#choose=high"}), options({brief: brief({passes: {rounds: 5, light: true}, unbounded: true})}));
     ok(logged(r, "passes.choice").map(c => c.kept).join() === "after,after,after,before" && text(1) === HTML(TALL.repeat(3), BREAD), "goes on while it helps, stops at the first round that does not, of five: " + logged(r, "passes.choice").map(c => c.kept));
+    ok((r.told ?? []).length === 4 && /^Круг 1 готов, сайт стал лучше\. Поправил: /.test(r.told[0].text) && /^Круг 4 не сделал сайт лучше/.test(r.told[3].text) && r.told.every((t, i) => t.usage.input >= (r.told[i - 1]?.usage.input ?? 0) && "output" in t.usage), "after every round: what has changed and what it has taken: " + (r.told ?? []).map(t => t.text).join("|"));
     ok(r.events.filter(e => /^Смотрю на сайт свежим взглядом/.test(e)).length === 4 && existsSync(join(folder(r), "krug-3", "nahodki.md")), "every round begins with new eyes");
+  }
+  if (want("enough")) {
+    install(rosa);
+    // «Хватит» in the middle of a round: the last good state, an ordinary end, no more rounds.
+    const kept = HTML(TALL, BREAD), r = order(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " #hang", choice: "#choose=high"}), options({brief: brief({passes: {rounds: 5, light: true}, unbounded: true})}));
+    await deliver(r, TERM);
+    await waitFor(() => /Половина/.test(text(1)), PATIENCE, "the middle of a round");
+    r.enough = true;
+    await waitFor(() => r.finish, PATIENCE, "the end");
+    ok(text(1) === kept && !r.finish.failed && !r.finish.canceled && /Остановились на последнем удачном виде/.test(r.finish.text), "the round is taken back and the run ends as usual: " + r.finish.text.slice(-200));
+    ok(!logged(r, "passes.choice").length && r.events.filter(e => /^Довожу/.test(e)).length === 1, "nothing is compared and no round begins");
+  }
+  if (want("enough-early")) {
+    install(rosa);
+    // Pressed while the site is looked at: nothing of the polish begins.
+    const kept = HTML(TALL, BREAD), r = order(build({sections: edit(1, kept) + " " + edit(4, CONTACTS), polish: edit(1, HTML("<p>Половина</p>", BREAD))}), options());
+    await deliver(r, TERM);
+    await waitFor(() => r.events.some(e => /^Смотрю на сайт свежим/.test(e)), PATIENCE, "the pictures are being taken");
+    const launched = logged(r, "engine.started").length;
+    r.enough = true;
+    await waitFor(() => r.finish, PATIENCE, "the end");
+    ok(launched >= 3 && logged(r, "engine.started").length === launched, "no engine is started after it, not even to look: " + launched + " → " + logged(r, "engine.started").length);
+    ok(text(1) === kept && !r.finish.failed && !r.events.some(e => /^Довожу/.test(e)) && /последнем удачном виде/.test(r.finish.text), "the site as it was made: " + titles(r));
+  }
+  if (want("here")) {
+    install(rosa);
+    // The card has a stronger model than this chat: he is told, and nothing begins until he insists.
+    const level = {title: "Сильный · Terra", offer: "Сильный · Astra"}, weak = await go(WORDS + say("site_brief", {build: true}) + " #mcplist", options({brief: brief({level})}));
+    ok(!weak.briefs.some(b => b.build) && !weak.acts.length && !weak.events.some(e => /^Сборка:/.test(e)) && /«Сильный · Astra», а этот чат работает на модели слабее \(«Сильный · Terra»\)/.test(weak.finish.text), "told of both, not begun: " + weak.finish.text.slice(0, 400));
+    const own = await go(build({eyes: ""}).replace(say("site_brief", {build: true}), say("site_brief", {build: true, here: true})), options({brief: brief({level})}));
+    ok(own.briefs.some(b => b.build) && own.events.indexOf("Сборка: Сильный · Terra") >= 0 && own.events.indexOf("Сборка: Сильный · Terra") < own.events.findIndex(e => /^Продумываю|^План/.test(e)), "he insists: the model and the level are said before the first pass: " + own.events.slice(0, 4).join("|"));
   }
   if (want("watch")) {
     install(rosa);

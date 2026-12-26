@@ -113,8 +113,8 @@ const looked = s => ["phone", "desktop"].every(view => s.passSeen?.get("/|" + vi
 
 const HEAD = {plan: "разбор и план", first: "первый экран", sections: "разделы и страницы", polish: "доводка"};
 const order = (pass, lines) => "## Заход: " + HEAD[pass] + "\n" + lines.filter(Boolean).join("\n");
-const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цифр, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
-const ORDERS = {
+const RULES = "Правило правды: о самом человеке и его деле — цены, отзывы, сроки, места, люди, работы, «мы делаем» — только из его слов. Общеизвестное о предмете (чем ясень отличается от дуба, что взять на реку) писать можно, в разделе с data-common: без «мы», цен, размеров, сроков, процентов, имён и обещаний, коротко и верно; о здоровье, праве и безопасности — только к кому обратиться. На картинке ничего не движется само. В рисованной манере лодкой управляют мелкие гребцы вдали, без лиц (scale scene) — это лучше пустой; без людей она стоит на месте, без следа и брызг.";
+export const ORDERS = {
   plan: s => order("plan", [
     "Сайт пока не меняй, картинок не заказывай. Подумай, чем это дело можно показать так, чтобы посетитель удивился и понял.",
     "1. Человек прислал образец — посмотри его и выпиши приёмы: чем он показывает главное, как чередуются разделы, как поданы цифры, что можно нажать. Бери приёмы, а не вид, тексты, картинки и цвета. Образца нет — ищи в словах человека: что здесь можно увидеть в разрезе, пройти, сравнить, выбрать, посчитать.",
@@ -122,6 +122,7 @@ const ORDERS = {
     "3. Разложи факты по разделам, у каждого свой приём: река с отметками вместо таблицы маршрутов, лодки с именами вместо кнопок. Соседние строй по-разному, чередуй плотное и просторное. Картинка нужна там, где делает факт видимым; ценам, часам и расчёту хватает вёрстки.",
     "Факт человека — основа. Где его мало, чтобы посетитель решился, добавь раздел из общих знаний о предмете: сравнение, как выбрать, частый вопрос, порядок, непонятное слово. У такого раздела вместо facts — common, вопрос посетителя; facts можно добавить к нему. Не пересказывай очевидное: раздел нужен, если без него труднее решиться.",
     "4. Страница — отдельный вопрос посетителя, на который есть не меньше трёх опор: факты человека, хотя бы один, и разделы из общих знаний. Или страница, которую он попросил. Иначе это раздел. Число разделов и картинок не цель.",
+    s.scripts && !s.scripts.off ? "Где посетитель сам двигает, считает или выбирает и CSS не хватает, впиши разделу script: что он делает и что меняется. Лучше один такой раздел, но сильный; прочитай навык page_script." : null,
     "5. Чего не хватает, чтобы посетитель решился (сколько ехать, кому подойдёт, чем отличается), — до трёх коротких вопросов в ask. Не спрашивай того, что уже сказано, и личного.",
     "Навыки о виде прочитай сейчас: они понадобятся во всех заходах. Затем пришли site_plan и закончи ответ одной строкой."]),
   first: s => order("first", [
@@ -136,6 +137,7 @@ const ORDERS = {
     "- Закажи все остальные картинки одним вызовом, в той же манере, и верстай, не дожидаясь.",
     "- Раздел из общих знаний помечай ещё и data-common=\"вопрос из плана\".",
     "- Каждый раздел плана помечен data-part=\"id\". Приём из плана должен быть виден: не заменяй его карточками и таблицей.",
+    s.scripts && !s.scripts.off && s.passes.plan?.pages.some(page => page.sections.some(part => part.script)) ? "- Разделы со script из плана сделай по навыку page_script. Без скрипта страница остаётся целой: сцена раскрыта, варианты и цены видны." : null,
     "- Посмотри каждую страницу целиком на телефоне и компьютере, исправь. Затем site_check.",
     "- Ненужные старые разделы — site_sections_off, один раз.", RULES,
     "Ответ этого захода прочитает человек: итог по всему сайту, как велит навык site_brief."]),
@@ -172,6 +174,7 @@ async function checked(s, pages, skip = null) {
 async function unmade(s) {
   const plan = s.passes.plan, texts = [];
   if (!plan) return {lines: [], count: 0};
+  const live = texts => texts.join("").includes('type="text/sx-page"');
   for (const {family, id} of s.touched?.values() ?? []) if (family === "cms_tree") {
     const page = await read(s, s.run.targets.site, "cms_tree_get", {id});
     if (page.published !== false) texts.push(String(page.description_full ?? ""));
@@ -180,6 +183,9 @@ async function unmade(s) {
   let count = 0;
   for (const page of plan.pages) {
     const lost = page.sections.filter(part => !texts.some(text => has(text, part.id)));
+    // Meant to be moved by hand, and there is nothing to move: said once, a script that would not pass the rules is no reason to hold the site.
+    const still = s.scripts && !s.scripts.off ? page.sections.filter(part => part.script && !lost.includes(part) && !live(texts.filter(text => has(text, part.id)))) : [];
+    if (still.length) lines.push("«" + page.name + "»: " + still.map(part => part.id + " (" + part.script.slice(0, 100) + ")").join(", ") + " — по плану посетитель делает это сам, а скрипта на странице нет (навык page_script). Не вышло — покажи приём на CSS");
     count += lost.length;
     if (lost.length) lines.push("«" + page.name + "»: на опубликованных страницах нет " + lost.map(part => part.id + " (" + part.move.slice(0, 80) + ")").join(", "));
   }
@@ -221,7 +227,7 @@ export async function runPasses(s, kit, answer = "") {
     p.begun = true;
     await saveBuild(s);
     let said = await launch(ORDERS[p.now](s) + more), wrong = await gate();
-    if (wrong.length && left(s) > PASS_LIMITS.seconds.again) {
+    if (wrong.length && left(s) > PASS_LIMITS.seconds.again && !(run.enough && p.ready)) {
       run.event("Возвращаюсь и исправляю: " + wrong.length, "thinking");
       said = await launch(order(p.now, ["Продолжай этот заход."]) + troubles(wrong)) || said;
       wrong = await gate(true);
@@ -298,30 +304,36 @@ export async function runPasses(s, kit, answer = "") {
       }
       case "review": {
         p.round ||= 1;
-        if (left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
+        if (run.enough) p.enough = true;
+        if (p.enough || left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
         run.event(TITLES.review + (p.round > 1 ? ", круг " + p.round : ""), "step");
         const {light} = levelOf(s);
-        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question)}, kit.aside) : null; });
+        const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question)}, kit.aside) : null; });
         // The first look is worked off whole; a later one is only for what the level takes, and never for trifles.
         const {work, ask} = sift((seen?.items ?? []).filter(f => p.round === 1 || f.weight === "heavy" || (light && f.weight === "light")).slice(0, 12), s.brief);
         p.reviews.push({round: p.round, items: seen?.items ?? [], unused: seen?.unused ?? ""});
         Object.assign(p, {work, unused: seen?.unused ?? "", ask: [...new Set([...p.ask ?? [], ...ask])].slice(0, 3)});
+        if (run.enough) { p.enough = true; await go("end"); break; }
         await evidence(s, "krug-" + p.round + "/nahodki.md", "# Взгляд со стороны\n\n" + (seen ? findingsText(seen.items) + (seen.unused ? "\n\nНе использовано: " + seen.unused : "") : "Не сдан."));
         await go(work.length ? "polish" : "end");
         break;
       }
       case "polish": {
-        if (left(s) < PASS_LIMITS.seconds.polish) { await go("end"); break; }
+        if (run.enough) p.enough = true;
+        if (p.enough || left(s) < PASS_LIMITS.seconds.polish) { await go("end"); break; }
         if (p.cutOff) await backToBest(s, site, p.best);
         const before = s.passShots?.length ? s.passShots : await calmly(s, () => shotsOf(s, pagesOf(s), {all: unbounded(s)})), least = p.errors ?? 0;
         let more = 0;
         p.pictured = s.pictures?.size ?? 0;
         const rev = s.siteRev ?? 0;
         const {said: told, wrong} = await pass(async again => { const now = await checked(s, null); more = (now?.errors.length ?? 0) + (now?.broken.length ?? 0) * 100; return again || (now?.errors ?? []).length > least || now?.broken.length ? (now?.errors ?? []).map(said) : []; }, invented(s).map(line => "\n\n" + line).join(""));
+        // «Хватит» in the middle of a round: it is not finished, the last good state stays.
+        if (run.enough) { await undone(s, site, p, false); p.enough = true; await go("end"); break; }
         // Nothing was changed: there is nothing to choose from.
         if ((s.siteRev ?? 0) === rev) { await go("end"); break; }
         let after = null, choice = null;
-        if (more <= least) choice = await calmly(s, async () => { after = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return before?.length && after?.length ? (run.event("Сравниваю прежний сайт и новый", "tool"), chooseAll(before, after, await words(), kit.aside, lettersOf(s))) : null; });
+        if (more <= least) choice = await calmly(s, async () => { after = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return before?.length && after?.length && !run.enough ? (run.event("Сравниваю прежний сайт и новый", "tool"), chooseAll(before, after, await words(), kit.aside, lettersOf(s))) : null; });
+        if (run.enough && !choice) { await undone(s, site, p, false); p.enough = true; await go("end"); break; }
         // Worse by the program or by other eyes — the former site; nobody could compare — the one without new errors stays.
         const keep = more <= least && choice?.better !== "before";
         p.choices.push({round: p.round, better: choice?.better ?? null, why: choice?.why ?? "", letter: choice?.letter ?? null, errors: [least, more], kept: keep ? "after" : "before"});
@@ -329,6 +341,10 @@ export async function runPasses(s, kit, answer = "") {
         run.log.info("passes.choice", {run: run.id, round: p.round, better: choice?.better ?? "none", kept: keep ? "after" : "before", errorsBefore: least, errorsAfter: more});
         if (keep) { p.answer = told || p.answer; p.errors = more; p.best = await keepBest(s, site); s.passShots = after; }
         else { run.event("Оставляю прежний вид: он лучше", "tool"); await backToBest(s, site, p.best); }
+        // What has changed and what it has cost so far (the service turns the tokens into units).
+        const list = p.work.slice(0, 4).map(f => f.place.replace(/[.\s]+$/, "")).join("; ") + (p.work.length > 4 ? " и ещё " + (p.work.length - 4) : "");
+        run.event(keep ? "Круг " + p.round + " готов, сайт стал лучше. Поправил: " + list : "Круг " + p.round + " не сделал сайт лучше, оставляю прежний вид", "step", {usage: {input: s.usage.input, cached: s.usage.cached, output: s.usage.output, images: s.usage.images, model: s.usage.model || s.model || ""}});
+        if (run.enough) { p.enough = true; await go("end"); break; }
         // A round that has not made the site better is the last one, whatever is left: the next would only move things about.
         const {rounds, light} = levelOf(s), helped = keep && choice?.better === "after", room = p.round < rounds && left(s) > PASS_LIMITS.seconds.review;
         if (helped && room && light) { p.round++; await go("review"); if (await pause("review")) return paused(); break; }
@@ -383,7 +399,7 @@ function shown(s, p, url) {
 
 /** What the program tells the person beside the answer; null — nothing. */
 export function endLine(p) {
-  return [p.cut ? "Сайт готов и работает, но довести его до конца не удалось: помощник прервался." : null,
+  return [p.enough ? "Остановились на последнем удачном виде." : null, p.cut ? "Сайт готов и работает, но довести его до конца не удалось: помощник прервался." : null,
     p.lost ? "Не вошло разделов из задуманных: " + p.lost + "." : null,
     p.ask?.length ? "Чтобы сайт стал сильнее, расскажите: " + p.ask.map(t => t.replace(/[.\s]+$/, "")).join("; ") + "." : null].filter(Boolean).join(" ") || null;
 }

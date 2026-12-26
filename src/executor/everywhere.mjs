@@ -129,7 +129,8 @@ async function nextStep(s, target, steps) {
  */
 export async function claimsAsked(s) {
   if (!s.building || !s.run.targets.site) return;
-  const steps = stepsOf({remove: (s.claims ?? []).slice(0, 5).map(c => c.text), parts: s.common});
+  // «Подтверждать за меня» on a site being made (s.confirmAll): what stands here is done at once. Phrases nobody has said go; sections of common knowledge are allowed by the owner, so they are only named (commonLine).
+  const steps = stepsOf({remove: (s.claims ?? []).slice(0, 5).map(c => c.text), parts: s.confirmAll ? [] : s.common});
   if (!steps.length || (s.pending && s.pending.tool !== "site_sections_off")) return;
   try {
     const first = await nextStep(s, s.run.targets.site, steps);

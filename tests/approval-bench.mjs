@@ -88,8 +88,8 @@ export const service = http.createServer(async (req, res) => {
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
       case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
-      case "agentEvent": r.events.push(data.text); return send(200, {cancel: r.cancel, notes: []});
-      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: data.acceptsNotes ? (r.notes ?? []).splice(0) : []});
+      case "agentEvent": r.events.push(data.text); if (data.usage) (r.told ??= []).push({text: data.text, usage: data.usage}); return send(200, {cancel: r.cancel, notes: [], ...(r.enough ? {enough: true} : {})});
+      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: data.acceptsNotes ? (r.notes ?? []).splice(0) : [], ...(r.enough ? {enough: true} : {})});
       case "agentBack": {
         if (r.cancel) return send(200, {decision: "no", cancel: true});
         if (r.refuse) return send(200, {decision: "no", reason: r.refuse});

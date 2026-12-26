@@ -388,6 +388,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     const answered = new AbortController();
     // The pass is out of its time: ended the same way, the run goes on.
     let late = false;
+    run.onEnough = () => { if (s.passes?.ready) { late = true; answered.abort(); } };
     const lateTimer = until ? setTimeout(() => { late = true; answered.abort(); }, Math.max(1000, until - Date.now())) : null;
     let idleTimer = null, endTimer = null;
     const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => idle.abort(), engine.idleSeconds * 1000); };
@@ -530,6 +531,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
       clearTimeout(idleTimer);
       clearTimeout(endTimer);
       clearTimeout(lateTimer);
+      run.onEnough = null;
       if (!room) s.stopCommands?.();
       mcp.stop();
       await loginBack(copied, run.log, run.id);
