@@ -1,3 +1,4 @@
+import {liveScripts} from "./page-scripts.mjs";
 import {createRequire} from "node:module";
 import {VIEWS as viewports, browserLine, contextOf} from "./browser-guard.mjs";
 
@@ -64,7 +65,7 @@ async function captureOne({tree_id,viewport,selector,click_button,expected_text,
   try{
     const context=await browser.newContext(contextOf(viewport,browser.version()));
     const previewURL=pageURL || new URL("/__skeeks_preview__/"+tree_id,origin).href;
-    const imageResponses=new Map();
+    const imageResponses=new Map(),own=liveScripts(html);
     let served=false,failedAssets=0;
     await context.route("**/*",async route=>{
       const req=route.request(),url=new URL(req.url());
@@ -75,7 +76,7 @@ async function captureOne({tree_id,viewport,selector,click_button,expected_text,
           "referrer-policy":"no-referrer"
         }});
       }
-      const siteScript=req.resourceType()==="script" && /^\/assets\/[a-zA-Z0-9_./-]+\.js$/.test(url.pathname);
+      const siteScript=req.resourceType()==="script" && (/^\/assets\/[a-zA-Z0-9_./-]+\.js$/.test(url.pathname) || own.has(url.pathname));
       if(url.origin!==origin || req.method()!=="GET" || (!siteScript && (!["stylesheet","font","image"].includes(req.resourceType()) ||
         !/\.(css|woff2?|ttf|otf|png|jpe?g|webp|gif|ico|svg|avif)$/i.test(url.pathname))))return route.abort();
       try{
