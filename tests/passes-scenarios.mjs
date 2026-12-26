@@ -2,7 +2,7 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -76,6 +76,11 @@ try {
     ok(a.better === "after" && a.left.length === 1 && run.shot.image === "d" && (await run("Б", {better: "А", why, left: []})).better === "before" && (await run("Б", {better: "Б", why, left: []})).better === "after" && (await run("Б", {better: "равны", why, left: [find({shot: "Б-1-pc-1"})]})).left.length === 1, "the letter is turned into the state it stands for, both ways");
     const twice = await run("А", [{better: "А", why, left: [find({shot: "Б-1-pc-1"})]}, {better: "А", why, left: []}, {better: "Б", why, left: []}]);
     ok(run.answers[0].isError && twice.better === "after" && run.answers[2].isError, "what is left must be of the chosen one; the choice is made once");
+    // The letter is drawn anew every time, and the order is the same to a sign whichever it is: there is nothing to know it by.
+    const orders = new Set(), letters = new Set();
+    for (let i = 0; i < 60; i++) letters.add((await choose(pages(2), pages(2), "слова", async (text, tools) => { orders.add(text); await tools[1].call({better: "равны", why, left: []}); })).letter);
+    ok(letters.size === 2 && letters.has("А") && letters.has("Б"), "the newer one is under either letter: " + [...letters]);
+    ok(orders.size === 1 && !/нов(ый|ее) вариант|прежн|доводк/i.test([...orders][0]), "whoever chooses is given the same words whichever letter is the newer");
     ok(await run("А", []) === null, "nobody has chosen — null, not a victory");
   }
 
@@ -163,6 +168,20 @@ try {
     ok(text(2) === was && !rosa.pages.get(2).meta_title && text(1) === HTML(TALL, BREAD) && !logged(r, "passes.back.partial").length, "a page changed for the first time by the polish that has lost: " + text(2));
   }
 
+  if (want("lose-4")) {
+    install(rosa);
+    // The person has changed a page during the polish, after our own write to it. The polish has lost: his page stays, all the rest is as it was.
+    const HIS = '<div class="pg"><h1>Печём ночью, открываемся в семь</h1><p>Правка человека</p></div>', kept = HTML(TALL, BREAD), r = order(build({sections: edit(1, kept) + " " + edit(4, CONTACTS) + " " + css({css_code: "body{margin:0}.a{}"}),
+      polish: edit(1, HTML("<p>Половина</p>", BREAD)) + " " + edit(4, CONTACTS.replace("Как нас найти", "Адрес иначе")) + " " + css({css_code: "body{margin:9px}"}) + " #sleep=4", choice: "#choose=high"}), options());
+    await deliver(r, TERM);
+    await waitFor(() => rosa.theme.config.css_code === "body{margin:9px}", PATIENCE, "the last write of the polish");
+    rosa.pages.get(1).description_full = HIS;
+    await waitFor(() => r.finish, PATIENCE, "the end of the build");
+    ok(logged(r, "passes.choice")[0]?.kept === "before" && text(1) === HIS, "what the person has written meanwhile is not written over: " + text(1).slice(0, 120));
+    ok(text(4) === CONTACTS && rosa.theme.config.css_code === "body{margin:0}.a{}", "the rest of the polish is put back: " + JSON.stringify(rosa.theme.config));
+    ok(/cms_tree:1: description_full меняли без нас/.test(JSON.stringify(logged(r, "passes.back.partial"))), "and it is told what was left");
+  }
+
   const begin = async (text, when) => { const r = order(text, options()); await deliver(r, TERM); await waitFor(() => when(r), PATIENCE, "the moment to stop"); r.cancel = true; await waitFor(() => r.finish, PATIENCE, "the end of a stopped run"); return r; };
   if (want("stop-1")) {
     // In the polish: the best state is back though the run is being stopped, and the site counts as made.
@@ -211,9 +230,10 @@ try {
    * The same without chance: the executor is killed at one exact moment — `cutAct`: the change is allowed and is not on the site yet; `cutActed`: it is on the site and closed in the
    * journal, and our own file does not know it. The open actions are left as the service has them.
    */
-  const cut = async (text, more) => {
+  const cut = async (text, more, between = null) => {
     const r = order(text, options(more)); await deliver(r, TERM); await waitFor(() => r.cut, PATIENCE, "the cut");
     executor.kill("SIGKILL"); await gone(executor); await sleep(200); Object.assign(r, {redelivered: true, mark: r.events.length, cutAct: null, cutActed: null});
+    between?.();
     await start(); await deliver(r, TERM); await waitFor(() => r.finish, PATIENCE, "the end after the cut"); return r;
   };
   const KEPT = HTML(TALL, BREAD), HALF = "Половина", ready = {sections: edit(1, KEPT) + " " + edit(4, CONTACTS) + " " + css({css_code: "body{margin:0}.a{}"})}, half = data => JSON.stringify(data.args).includes(HALF), idle = pass("polish", "#fread=nothing");
@@ -248,6 +268,14 @@ try {
     ok(r.cut === "act" && ![...rosa.pages.values()].some(p => p.name === HALF) && text(1) === KEPT && whole(r) && !logged(r, "passes.reconciled").length, "a page that was only meant is not looked for any more");
   }
 
+  if (want("cut-foreign")) {
+    install(rosa);
+    // Both in one place: our own write our file does not know of, and another by the person before the executor is back.
+    const HIS = '<div class="pg"><h1>Печём ночью, открываемся в семь</h1><p>Правка человека</p></div>';
+    const r = await cut(build({...ready, polish: css({css_code: "body{margin:9px}"}) + " " + edit(1, HTML("<p>" + HALF + "</p>", BREAD))}) + " " + idle, {cutActed: half}, () => { rosa.pages.get(1).description_full = HIS; });
+    ok(text(1) === HIS && rosa.theme.config.css_code === "body{margin:0}.a{}", "after a crash too: his page stays, ours goes back: " + text(1).slice(0, 100));
+  }
+
   if (want("crash-1")) {
     install(rosa);
     const kept = HTML(TALL, BREAD), r = await again(build({sections: edit(1, HTML("<p>Начато</p>", BREAD)) + " #hang"}) + " " + pass("sections", edit(1, kept) + " " + edit(4, CONTACTS)), () => /Начато/.test(text(1)));
@@ -268,10 +296,13 @@ try {
     ok(r.events.filter(e => /^Возвращаюсь и исправляю/.test(e)).length === 2 && /Не вошло разделов из задуманных: 1\./.test(r.finish.text), "a first screen nobody has looked at and a section that is not there are each sent back once: " + r.finish.text.slice(-300));
   }
   if (want("trouble-2")) {
-    // A plan is not handed in at first, writes before it are refused.
+    // A plan is not handed in at first: neither a page, nor the theme, nor a picture gets through before it.
     install(rosa);
-    const r = await go(build({plan: edit(1, HTML())}) + " " + pass("plan", say("site_plan", PLAN)), options());
-    ok(/сайт пока не меняй/.test(r.finish.text + JSON.stringify(r.bodies)) || r.acts[0].args.attributes.description_full === HTML(), "nothing is written before the plan");
+    const early = "Рано", image = say("site_pictures", {items: [{place: "hero", subject: "старая печь", aspect: "16:9", alt: "Печь"}]});
+    const r = await go(build({plan: edit(1, HTML("<p>" + early + "</p>")) + " " + css({css_code: "/*" + early + "*/"}) + " " + image + " #keep=rano.txt"}) + " " + pass("plan", say("site_plan", PLAN)), options({brief: brief({pictures: "made", pictureLimit: 4, fields: {...FIELDS, "look.drawing": field("none")}})}));
+    const refused = readFileSync(join(draft(r), "rano.txt"), "utf8").split("\nmcp:").slice(1), planned = r.events.findIndex(e => /^План готов/.test(e));
+    ok(refused.length === 3 && refused.every(line => /ошибка:Сейчас заход «разбор и план»: сайт пока не меняй и картинок не заказывай/.test(line)), "before the plan every one of them is sent back: " + refused.map(l => l.slice(0, 60)).join(" | "));
+    ok(!rosa.writes.some(w => JSON.stringify(w.args).includes(early)) && !r.intents.some(i => JSON.stringify(i.args).includes(early)) && !r.events.slice(0, planned).some(e => /Создаю картинки/.test(e)) && planned > 0, "and the site has not changed: nothing has even been asked of the service");
     ok(titles(r).startsWith("Продумываю сайт|Собираю первый экран"), "the plan is asked for once more: " + titles(r));
   }
   if (want("trouble-3")) {

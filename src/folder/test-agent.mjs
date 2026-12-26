@@ -29,6 +29,7 @@
  *   #later=BASE64     directives for the turn after the check of the site (site-check.mjs, continuation)
  *   #pass=NAME:BASE64   directives for a launch of the pass NAME (plan, first, sections, polish), one after another
  *   #onfirst=, #onfull=, #onchoice=BASE64   directives for the sessions of other eyes; #choose=high|low|equal[:BASE64 of what is left]
+ *   #keep=PATH          write what the tools have answered so far to PATH of the draft
  *   #crash              the program fails by itself: «bwrap: …» and the MCP token on stderr, a line on stdout, exit 1
  *
  * A session file in SKEEKS_AI_TEST_HOME keeps the session id, the number of turns and, per message, how many
@@ -191,6 +192,7 @@ for (let index = start; index < directives.length; index++) {
       break;
     }
     case "later": state.later = Buffer.from(arg, "base64").toString("utf8"); break;
+    case "keep": writeFileSync(inside(arg), shown.join("\n")); break;
     case "sleep": await sleep(Number(arg) || 0); break;
     case "hang": await sleep(24 * 3600); break;
     case "steps":
