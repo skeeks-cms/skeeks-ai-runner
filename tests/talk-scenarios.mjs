@@ -94,6 +94,12 @@ try {
   ok(!(await factsOf({}, {heard: ["Хочу красивый сайт в тёплых тонах, покажите варианты"]})).untold.length && !(await factsOf({"contact.hours": "8:00–22:00"}, {heard: ["Открыты каждый день, с восьми утра до десяти вечера"]})).untold.length, "просьба о виде и записанные часы — не пропущенный факт");
   ok((await factsOf({}, {known: undefined})).untold.length === 0 && (await refused(talk, ask({known: [1]})))?.reason === "request", "без known напоминаний нет, негодное — отказ");
 
+  // ---------- ideas ----------
+  reply = () => [200, say({reply: "x", ideas: ["Показать первым готовое окно", "Обещать гарантию 25 лет"]})];
+  f = await talk(ask({heard: ["Чиним окна"]}));
+  ok(JSON.stringify(f.answer.ideas) === '["Показать первым готовое окно"]' && f.unheard["pages.ideas"]?.includes("25"), "идея с числом, которого человек не называл, убрана и названа", JSON.stringify(f));
+  ok(normalizeTalk({provider: "p", url: origin + "/c", model: "m", timeoutSeconds: 20, maxTokens: 16000}, {p: {baseUrl: origin, keyFile: "k"}}, []).timeoutSeconds === 20, "срок и длина ответа — с запасом на размышление");
+
   // ---------- places and time ----------
   let open; hold = new Promise(r => { open = r; }); most = 0;
   const small = createTalk({config: talkConfig({maxConcurrent: 2, maxWaiting: 1, waitSeconds: 1}), log});

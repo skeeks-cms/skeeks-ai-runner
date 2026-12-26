@@ -42,6 +42,8 @@ try {
     ok(/нет того, что рассказал человек: f2/.test(hard(clone(p => p.pages[0].sections[0].facts = ["f1"]))), "a fact of the person that is forgotten is named");
     ok(/показаны одним приёмом/.test(soft(clone(p => p.pages[0].sections[1].move = "печь, огонь в которой растёт к утру"))), "neighbours made the same way");
     ok(/держится на 1 опорах/.test(soft(clone(p => p.pages[1].sections[0].facts = ["contact.address"]))) && soft(clone(p => p.pages[1].sections[0].facts = ["content.goods"])) === "", "a page of one fact is a section, three goods are enough for a page");
+    const wished = brief({fields: {...FIELDS, "pages.ideas": field(["Печь разгорается к утру"]), "look.moves": field(["крупные цифры"]), "pages.refused": field(["карусель"])}}), order = b => ORDERS.plan({brief: b, passes: {now: "plan"}});
+    ok(/таких фактов в брифе нет — pages\.ideas/.test(planTroubles(clone(p => p.pages[0].sections[1].facts = ["pages.ideas"]), wished, words).hard.join()) && /pages\.ideas — согласованные идеи.*look\.moves.*pages\.refused — чего он не хочет/.test(order(wished)) && !/пожелания/.test(order(b)), "what was agreed upon in a talk is told to the plan, and is no ground for a section");
     // What is known to everybody: a ground of its own, with the question it answers.
     const shared = {id: "rzhanoy", common: "Чем ржаной хлеб отличается от пшеничного?", move: "два ломтя рядом, подписи к мякишу"}, more = {id: "hranit", common: "Как хранить хлеб, чтобы он не черствел?", move: "хлебница в разрезе"};
     ok(hard(clone(p => p.pages[0].sections.push(shared))) === "" && soft(clone(p => p.pages[0].sections.push(shared))) === "", "a section of common knowledge stands on the question it answers");

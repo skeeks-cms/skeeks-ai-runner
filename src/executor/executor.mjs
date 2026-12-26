@@ -16,6 +16,8 @@ import {codeRevision} from "./revision.mjs";
 import {deliveryTargets} from "./targets.mjs";
 import {createWebView} from "./web-view.mjs";
 import {createTalk} from "./talk.mjs";
+import {createSampleLook} from "./sample-look.mjs";
+import {browserUnavailable} from "./tools.mjs";
 import {createLimitsCheck} from "./limits-check.mjs";
 
 /**
@@ -146,6 +148,9 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     // What the closed environment has for documents (sandbox/tools.mjs, probed at the start): the engine is told of it.
     tools,
   };
+
+  // A site a guest likes (sample-look.mjs): the talk's own look, after the runs.
+  const look = talk && config.talk.look && options.webView ? createSampleLook({config: config.talk.look, talk, webView: options.webView, unavailable: () => browserUnavailable(options.browser), log}) : null;
 
   function remember(run, state) {
     recent.set(key(run.service, run.id), {state, lease: run.lease, finishedAt: Date.now(), answerRejected: run.answerRejected === true});
@@ -282,6 +287,12 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
         try { return send(200, await talk.talk(await body(req))); }
         catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request", ...(error.usage ? {usage: error.usage} : {})}); }
       }
+      if (url.pathname === "/talk/look" && req.method === "POST" && look) {
+        if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
+        try { return send(202, look.start(await body(req), service.id)); } catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request"}); }
+      }
+      const looked = /^\/talk\/look\/([0-9a-f]{32})$/.exec(url.pathname);
+      if (looked && req.method === "GET" && look) { const found = look.result(looked[1], service.id); return found ? send(200, found) : send(404, {error: "Не найдено."}); }
       if (req.method === "POST" && url.pathname === "/limits") {
         const asked = await body(req, 1000);
         if (asked?.version !== 1) return send(400, {error: "Некорректный запрос лимитов."});

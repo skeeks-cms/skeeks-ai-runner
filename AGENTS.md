@@ -63,11 +63,12 @@ node tests/site-scenarios.mjs         # 50, с --playwright 53: цели пор�
 node tests/approval-scenarios.mjs     # 53: режим «Подтверждать за меня» — запись внутри поручения, сбои, отдельная сессия без CRM
 node tests/check-scenarios.mjs        # 5 без браузера (6 на Linux); с --playwright=<модуль> 65: проверка сайта, по одной поломке на правило, проверка в конце поручения (--part — по частям)
 node tests/brief-scenarios.mjs        # 213 с --playwright=<модуль>, части --part=said|page|drawing|pictures|scenes|runs-1…runs-7 идут одновременно: бриф сайта, сцены, картинки, рисунок, сверка с ним, старые разделы
-node tests/passes-scenarios.mjs       # 120 с --playwright=<модуль>, части --part=… независимы, не больше четырёх сразу: сборка в заходах — план, взгляд, выбор, остановки, сбой в точный момент
+node tests/passes-scenarios.mjs       # 121 с --playwright=<модуль>, части --part=… независимы, не больше четырёх сразу: сборка в заходах — план, взгляд, выбор, остановки, сбой в точный момент
 node tests/replace-scenarios.mjs     # 40: правка одного значения по всему сайту — правила полей, места, кнопка, изменённая страница, остановка, возврат
 node tests/script-scenarios.mjs       # 25 (--part=write), с --playwright ещё 9 (--part=look): скрипты страниц — метка, отказы, возврат, страница со скриптом и без
 node tests/revert-scenarios.mjs       # 60: возврат прежнего, сломанная страница, картинки (нужен Python с Pillow; общая заготовка — tests/approval-bench.mjs)
 node tests/limits-scenarios.mjs       # 81; в закрытой среде Linux (SKAI_SANDBOX=linux) 80: остаток подключений без поручения, подставные поставщики и программы
+node tests/look-scenarios.mjs         # 20 без браузера; с --playwright=<модуль> 34: образцы и свой сайт гостя — что понято о странице, места, враждебная страница, журнал
 node tests/context-scenarios.mjs      # 26: окно модели, сжатие, большие обращения; codex-window-real.mjs --codex=<программа> 8 — настоящая Codex с подставной моделью, без входа
 node tests/web-scenarios.mjs          # 7 без браузера; с --playwright=<модуль> 23: просмотр сайтов через посредника
 node tests/backup-scenarios.mjs       # 28 (29 на Linux): резервные копии с подставной программой restic, права файлов секретов
