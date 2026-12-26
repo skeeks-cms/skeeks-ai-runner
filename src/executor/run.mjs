@@ -152,6 +152,8 @@ export class Run {
     if (!answer || typeof answer !== "object") return;
     if (answer.done) this.stop("fenced");
     if (answer.cancel) this.stop("cancel");
+    // «Хватит»: the site is ready and the person wants no more rounds; the run ends by itself, with its last good state (passes.mjs).
+    if (answer.enough && !this.enough) { this.enough = true; this.onEnough?.(); }
     if (Array.isArray(answer.notes) && answer.notes.length) this.notes.push(...answer.notes.map(String));
   }
 
@@ -183,8 +185,8 @@ export class Run {
   }
 
   /** Progress event in order; it also brings the stop request and the employee's notes. */
-  event(text, type = "step") {
-    this.events = this.events.then(() => this.bridge("agentEvent", {text, type, ...ACCEPTS_NOTES}))
+  event(text, type = "step", more = {}) {
+    this.events = this.events.then(() => this.bridge("agentEvent", {text, type, ...more, ...ACCEPTS_NOTES}))
       .then(answer => this.absorb(answer)).catch(() => {});
   }
 

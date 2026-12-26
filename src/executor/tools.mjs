@@ -16,7 +16,9 @@ import {act} from "./acts.mjs";
 import {ownPath, pathGiven, siteCheck} from "./site-check.mjs";
 import {composeSchema, kitSkill, referencesOf, siteCompose} from "./site-compose.mjs";
 import {MEMORY, memoryProposal} from "./memory.mjs";
-import {briefSchema, siteBrief, tooEarly} from "./brief.mjs";
+import {briefSchema, siteBrief, tooEarly, personWords} from "./brief.mjs";
+import {passRefusal, passesOffered, seenPage, unbounded} from "./passes.mjs";
+import {planSchema, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
@@ -137,7 +139,7 @@ function restTools(s, target, {note, refuse}) {
         }
         if (isWrite(tool)) {
           if (site && s.free?.only && s.free.mode === "talk") return refuse(ONLY_TALK);
-          const early = site ? tooEarly(s, tool.name, args) : null;
+          const early = site ? tooEarly(s, tool.name, args) ?? passRefusal(s, "write", args) : null;
           if (early) return refuse(early);
           const odd = site && tool.name !== "cms_storage_file_upload" ? drawingRefusal(args, {building: !!s.building, own: ownPath(s)}) : null;
           if (odd) return refuse(odd);
@@ -256,7 +258,7 @@ export function runTools(s) {
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): проверить страницу сейчас нельзя. Опиши в ответе, что проверка в браузере не выполнена.");
         const {path, attach, ...rest} = args, looks = s.options.browser.check?.looks ?? 30;
-        if ((s.looks ?? 0) >= looks) return refuse("За одно поручение можно посмотреть страницы не больше " + looks + " раз: этот просмотр не выполнен." + (site ? " Ошибки найдёт site_check." : ""));
+        if ((s.looks ?? 0) >= looks && !unbounded(s)) return refuse("За одно поручение можно посмотреть страницы не больше " + looks + " раз: этот просмотр не выполнен." + (site ? " Ошибки найдёт site_check." : ""));
         s.looks = (s.looks ?? 0) + 1;
         let shot;
         if ([path || undefined, args.tree_id, args.site_path].filter(v => v !== undefined).length > 1) return refuse("Укажи одно: " + (site ? "site_path, " : "") + (run.target ? "tree_id или " : "") + "path.");
@@ -264,6 +266,7 @@ export function runTools(s) {
         else if (args.site_path !== undefined) {
           if (!site) return refuse("У этого поручения нет сайта проекта.");
           shot = await previewSite(s, rest);
+          seenPage(s, args.site_path, args.viewport);
         } else if (!run.target) return refuse("Укажи, что открыть: " + (site ? "site_path — страницу сайта проекта, " : "") + "path — HTML-файл из рабочей папки.");
         else shot = await previewTree(s, rest);
         if (!shot.base64) return shrink(shot.evidence);
@@ -307,7 +310,7 @@ export function runTools(s) {
         const unavailable = await browserUnavailable(s.options.browser);
         if (unavailable) return refuse("Браузер на исполнителе не запускается (" + unavailable + "): открыть страницу сейчас нельзя. Скажи об этом сотруднику.");
         s.webViews = (s.webViews ?? 0) + 1;
-        if (s.webViews > webView.limits.perRun) return refuse("В одном поручении можно открыть не больше " + webView.limits.perRun + " страниц: остальные не открыты.");
+        if (s.webViews > webView.limits.perRun && !unbounded(s)) return refuse("В одном поручении можно открыть не больше " + webView.limits.perRun + " страниц: остальные не открыты.");
         // The address is shown in the run's progress: what leaves the machine is seen by the person.
         note("Открываю страницу: " + String(args.url ?? "").slice(0, 300));
         const shot = await webView.view(args, {run: run.id, crm: !!run.target});
@@ -417,11 +420,18 @@ export function runTools(s) {
         "decide — человек написал «решай сам»; off и on — правила проверки, которые человек отменил или вернул; again — другой вид; build: true — начать сборку: программа выберет вид и вернёт всё для вёрстки. Отвечает, чего не хватает и чего не спрашивать.",
       inputSchema: briefSchema(s.brief.kinds, s.brief.fieldsAll),
       async call(args) { const {text, refused} = await siteBrief(s, args, {note}); return refused ? refuse(refused) : say(text); },
-    }, ...(s.brief.pictures !== undefined ? [{
+    }, ...(passesOffered(s) ? [{
+      name: "site_plan",
+      description: "План сайта, до первой правки: три главные сцены и выбранная, страницы, разделы — на каких фактах брифа стоит каждый и каким приёмом показан. facts — id сцен из scenes и имена полей брифа (content.goods, contact.phone). Программа проверит план и скажет, что не так.",
+      inputSchema: planSchema,
+      async call(args) { const {text, refused} = sitePlan(s, args, await personWords(s), {note}); return refused ? refuse(refused) : say(text); },
+    }] : []), ...(s.brief.pictures !== undefined ? [{
       name: "site_pictures",
       description: "Создать картинки для сайта проекта, все одним вызовом и до вёрстки. items — [{place — имя места, первая hero; subject — предмет или сцена из слов человека, одной фразой, без стиля; aspect; empty — где ровное пустое поле под текст; alt}]. Манеру, палитру и запреты добавит программа. Ответ сразу: верстай, не дожидаясь, а адрес пиши словом — src=\"picture:hero\" или url(picture:hero).",
       inputSchema: picturesSchema,
       async call({items, colour}) {
+        const early = passRefusal(s, "site_pictures", {items});
+        if (early) return refuse(early);
         s.imageLimits ??= windows => { const account = s.options.images?.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); };
         const {text, refused} = await sitePictures(s, items, {note, colour});
         return refused ? refuse(refused) : say(text);
@@ -452,6 +462,8 @@ export function runTools(s) {
       inputSchema: composeSchema,
       async call(args) {
         if (s.pending && args.publish) return refuse(WAITING(s.pending.tool));
+        const early = passRefusal(s, "site_compose");
+        if (early) return refuse(early);
         let words = "";
         try {
           const {text, refused} = await siteCompose(s, kit, args, {note, ask: action => { words = propose(s, action, true, {note, refuse}); return true; }});
@@ -465,6 +477,8 @@ export function runTools(s) {
       inputSchema: object({path: {type: "string"}, tree_id: {type: "integer", minimum: 1}, parent_id: {type: "integer", minimum: 1}, name: {type: "string", maxLength: 200}, publish: {type: "boolean"}, original: {type: "boolean"}}, ["path"]),
       async call(args) {
         if (s.pending) return refuse(WAITING(s.pending.tool));
+        const early = passRefusal(s, "write");
+        if (early) return refuse(early);
         const ready = await preparePublish(s, args);
         if (typeof ready === "string") return refuse(ready);
         const page = ready.args.tree_id !== undefined || ready.args.parent_id !== undefined, odd = page ? drawingRefusal(ready.content.toString("utf8"), {building: !!s.building, own: ownPath(s)}) : null;

@@ -194,6 +194,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     }
     const run = new Run({delivery, token, config, log, service});
     runs.set(key(service, run.id), run);
+    // Sites being made in passes on this machine besides this one: such a run holds its place for most of an hour (passes.mjs).
+    run.builds = () => [...runs.values()].filter(other => other !== run && other.building).length;
     log.info("run.accepted", {run: run.id, chat: run.chat, project: run.project.id, targets: Object.keys(run.targets).join(",") || "none", approval: run.auto ? "auto" : undefined, action: run.revert ? "revert" : undefined, limitSeconds: run.timeLimitSeconds, replaced: current ? true : undefined});
     execute(run);
     return [202, {accepted: true, run: run.id}];

@@ -63,7 +63,7 @@ export async function fileKept(s, target, id, used = 0) {
 }
 
 /** A value of the record with what matters for the way back: a setting of the theme is saved or is the theme's own. */
-const valueOf = (record, field) => ({value: fieldOf(record, field), saved: !field.startsWith("config.") || Object.hasOwn(plain(record?.config) ? record.config : {}, field.slice(7))});
+export const valueOf = (record, field) => ({value: fieldOf(record, field), saved: !field.startsWith("config.") || Object.hasOwn(plain(record?.config) ? record.config : {}, field.slice(7))});
 const same = (a, b) => a.saved === b.saved && print(a.value) === print(b.value);
 
 /** What the field must become: {to} | {is: true} — it is that already | {to, stopped: true} — only a part of the way | {foreign: true}. */
@@ -103,7 +103,7 @@ async function filesBack(s, target, field, now, items) {
 }
 
 /** The write that puts these values: {field: {value, saved}} → arguments of <family>_update. */
-function argumentsOf(family, id, back) {
+export function argumentsOf(family, id, back) {
   const args = {id}, put = (group, key, value) => { (args[group] ??= {})[key] = value; };
   for (const [field, {value, saved}] of Object.entries(back)) {
     if (field.startsWith("config.")) { if (saved) put("config", field.slice(7), value); else (args.unset ??= []).push(field.slice(7)); }

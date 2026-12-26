@@ -30,7 +30,7 @@ const MOOD = /пахн|аромат|запах|уют|тепл(?:о|ая|ый|о
 const DOES = /(?:^|[^а-я])(?:мы|я|наш[а-я]*|у нас|мой|моя|мое|мои)(?![а-я])|[а-я]{2,}(?:аем|яем|уем|аю|яю|ирую|ашу)(?![а-я])|(?:вар|гото|готов|стро|дерз|держ|воз|уч|суш|шь|леп|пил)им(?![а-я])|печем|(?:сво|на)им (?:рук|сил)/;
 
 const wordsOf = text => (flat(text).match(/[a-zа-я]{4,}/g) ?? []).filter(w => !EMPTY.has(w));
-const sentences = line => line.split(/(?<=[.!?…])\s+(?=[А-ЯЁA-Z«„"\d])/).map(s => s.trim()).filter(Boolean);
+export const sentences = line => line.split(/(?<=[.!?…])\s+(?=[А-ЯЁA-Z«„"\d])/).map(s => s.trim()).filter(Boolean);
 
 /** What the words of the person give: stems and numbers. */
 export function groundOf(texts) {

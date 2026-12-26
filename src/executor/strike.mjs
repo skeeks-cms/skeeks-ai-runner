@@ -42,3 +42,25 @@ export function strike(source, sentence, {plain = false} = {}) {
   const [B, A] = ["(?:(?<=>)" + MARK + " ?)", " ?" + MARK + "( ?)(?=<\\/(?:p|li|div|span|figcaption|blockquote)>)"];
   return {text: count ? out.replace(new RegExp(B, "g"), "").replace(new RegExp(A, "gi"), "").replace(new RegExp(" ?" + MARK + "( ?)", "g"), "$1") : text, count, doubts: [...doubts]};
 }
+
+const VOIDS = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i;
+/** A whole section by its mark data-part, with everything in it: {text, count, anchors — ids that went with it}. A section that is not closed as it should be stays. */
+export function cutPart(source, id) {
+  let text = String(source ?? ""), count = 0;
+  const anchors = [], opening = new RegExp("<([a-z][\\w-]*)\\b(?=[^>]*\\sdata-part\\s*=\\s*(?:\"" + escape(id) + "\"|'" + escape(id) + "'|" + escape(id) + "(?=[\\s>])))(?:\"[^\"]*\"|'[^']*'|[^\"'>])*>", "i");
+  for (let m; (m = opening.exec(text)) && count < 5;) {
+    const rest = text.slice(m.index);
+    let depth = 0, end = -1;
+    for (const tag of rest.matchAll(PIECES)) {
+      const name = /^<\/?([a-z][\w-]*)/i.exec(tag[0])?.[1]?.toLowerCase();
+      if (!name || tag[1] || name !== m[1].toLowerCase() || VOIDS.test(name) || /\/>$/.test(tag[0])) continue;
+      depth += tag[0][1] === "/" ? -1 : 1;
+      if (depth === 0) { end = tag.index + tag[0].length; break; }
+    }
+    if (end < 0) break;
+    anchors.push(...[...rest.slice(0, end).matchAll(/\sid\s*=\s*["']?([^"'\s>]+)/gi)].map(a => a[1]));
+    text = text.slice(0, m.index) + rest.slice(end);
+    count++;
+  }
+  return {text, count, anchors};
+}

@@ -410,6 +410,11 @@ export async function cells({withIt, without, size, over = 12}) {
  * has motion switched off, so whatever still runs by the clock was not stopped. `shape` — where the main picture of the first screen is
  * about the heading; null — it cannot be told for sure.
  */
+/** Sections of common knowledge (common.mjs): [{id, question, lines}], as they are read. */
+export function commonParts() {
+  return [...document.querySelectorAll("[data-common]")].slice(0, 40).map(el => ({id: (el.dataset.part ?? "").slice(0, 40), question: el.dataset.common.slice(0, 200), lines: el.innerText.split("\n").map(t => t.replace(/\s+/g, " ").trim().slice(0, 600)).filter(Boolean)}));
+}
+
 export function brief({families}) {
   scrollTo(0, 0);
   const {shown, words, zoneOf} = window.__skai, W = innerWidth, H = innerHeight, out = {};

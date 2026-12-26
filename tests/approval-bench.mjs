@@ -46,7 +46,7 @@ export const chatOf = r => chats.get(r.chat) ?? chats.set(r.chat, {history: [], 
 let actNumber = 0;
 export function decide(r, data) {
   const text = JSON.stringify(data.args) + (data.file?.name ?? ""), rows = r.acts;
-  if (r.cancel) return {decision: "no", cancel: true, reason: "Поручение остановлено, ничего не изменено."};
+  if (r.cancel && !data.closing) return {decision: "no", cancel: true, reason: "Поручение остановлено, ничего не изменено."};
   const same = rows.find(a => a.ref === data.ref);
   if (same) return {decision: "no", reason: "Это действие уже передавалось.", repeat: same.state};
   if (rows.some(a => a.state === "doing")) { r.overlap = true; return {decision: "no", reason: "Предыдущее изменение ещё не закончено."}; }
@@ -88,8 +88,8 @@ export const service = http.createServer(async (req, res) => {
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
           .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
       case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
-      case "agentEvent": r.events.push(data.text); return send(200, {cancel: r.cancel, notes: []});
-      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: []});
+      case "agentEvent": r.events.push(data.text); if (data.usage) (r.told ??= []).push({text: data.text, usage: data.usage}); return send(200, {cancel: r.cancel, notes: [], ...(r.enough ? {enough: true} : {})});
+      case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: data.acceptsNotes ? (r.notes ?? []).splice(0) : [], ...(r.enough ? {enough: true} : {})});
       case "agentBack": {
         if (r.cancel) return send(200, {decision: "no", cancel: true});
         if (r.refuse) return send(200, {decision: "no", reason: r.refuse});
@@ -109,12 +109,16 @@ export const service = http.createServer(async (req, res) => {
         const own = data.confirm ? null : await r.judge?.(data), answer = own ? data.check && own.decision === "ask" ? {decision: "no", reason: own.reason} : own : decide(r, data);
         r.intents.push(data);
         if (r.holdAct) await sleep(r.holdAct);
+        // The moment a scenario stops at: decided and written down here, the executor never hears of it.
+        if (r.cutAct?.(data)) { r.cut = "act"; return; }
         return send(200, answer);
       }
       case "agentActed": {
         if (r.holdActed) { await sleep(r.holdActed); if (r.lease !== data.lease) return; }
         const act = [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).find(a => a.ref === data.ref && a.state === "doing");
         if (act) { Object.assign(act, {state: data.state, reported: data}); if (data.state === "done") chat.done.push({id: chat.done.length + 1, act, mode: r.auto ? "auto" : "ask", run: r.id, title: act.title, path: data.path ?? null, number: data.object ?? null}); }
+        // The change is on the site and closed here, the executor has not been answered yet.
+        if (act && r.cutActed?.(act)) { r.cut = "acted"; return; }
         return send(200, {saved: !!act});
       }
       case "file": { const f = (r.files ?? []).find(x => x.id === data.fileId); return send(200, f ? {name: f.name, base64: f.base64} : {ok: true}); }
