@@ -11,7 +11,7 @@ import {calmly, chooseAll, findingsText, gapsWork, lookAt, lookAtAll, shotsOf, s
 import {plainText} from "./site-rules.mjs";
 import {shareOf, stemsOf} from "./scene-rules.mjs";
 import {checkState, errorsNow, pageChanged, resumeCheck, unsaid, UNSAID} from "./site-check.mjs";
-import {alike, LONG, planText, pricesOf} from "./site-plan.mjs";
+import {alike, LONG, planReturned, planText, pricesOf} from "./site-plan.mjs";
 
 /**
  * The first site of a project is made in passes (README, «Сборка в заходах»; the owner, 26.12.2026): plan → first screen → sections → another pair of eyes →
@@ -329,6 +329,7 @@ export async function runPasses(s, kit, answer = "") {
     for (;;) switch (p.now) {
       case "plan":
         if (!p.plan) { run.event(TITLES.plan, "step"); await saveBuild(s); await launch(ORDERS.plan(s)); }
+        if (!p.plan && planReturned(s, await personWords(s), {note: text => run.event(text, "tool")})) run.log.info("passes.plan.returned", {run: run.id});
         if (!p.plan) run.log.warn("passes.noplan", {run: run.id});
         if (p.plan) await evidence(s, "plan.md", planNote(p.plan));
         if (p.plan?.art) await run.bridge("agentBrief", {art: p.plan.art, pictures: 1}).catch(error => { if (error instanceof Stop) throw error; run.log.warn("passes.art", {run: run.id, error}); });

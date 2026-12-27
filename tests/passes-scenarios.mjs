@@ -2,7 +2,7 @@
  * A site made in passes (passes.mjs, site-plan.mjs, review.mjs, best.mjs; README, «Сборка в заходах»): what is a plan; what is a finding; the pictures of a page; then whole
  * builds: the program keeps the order whatever the engine says, a polish that has lost is put back to the letter, a stop, a crash and a spent engine in any pass.
  *
- *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|said|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|wait|ask|gap|style|style-more|style-stop|style-fail|old]
+ *   node tests/passes-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--part=plan|eyes|shots|win|lose-1|lose-2|lose-3|lose-4|stop-1|stop-2|said|stop-3|stop-4|crash-1|crash-2|cut-page|cut-page-before|cut-theme|cut-new|cut-new-before|cut-foreign|common|common-off|max|enough|enough-early|here|watch|trouble-1|trouble-2|trouble-3|trouble-4|trouble-5|trouble-6|wait|ask|gap|style|style-more|style-stop|style-fail|old]
  *
  * The parts do not depend on each other and may go at the same time (no more than four). Writes "OK: N checks" last; exit 1 on a failure.
  */
@@ -442,11 +442,21 @@ try {
     // A plan is not handed in at first: neither a page, nor the theme, nor a picture gets through before it.
     install(rosa);
     const early = "Рано", image = say("site_pictures", {items: [{place: "hero", subject: "старая печь", aspect: "16:9", alt: "Печь"}]});
-    const r = await go(build({plan: edit(1, HTML("<p>" + early + "</p>")) + " " + css({css_code: "/*" + early + "*/"}) + " " + image + " #keep=rano.txt"}) + " " + pass("plan", say("site_plan", PLAN)), options({brief: brief({pictures: "made", pictureLimit: 4, fields: {...FIELDS, "look.drawing": field("none")}})}));
+    const r = await go(build({plan: edit(1, HTML("<p>" + early + "</p>")) + " " + css({css_code: "/*" + early + "*/"}) + " " + image + " #keep=rano.txt"}) + " " + pass("plan", say("site_plan", PLAN) + " " + say("site_plan", PLAN)), options({brief: brief({pictures: "made", pictureLimit: 4, fields: {...FIELDS, "look.drawing": field("none")}})}));
     const refused = readFileSync(join(draft(r), "rano.txt"), "utf8").split("\nmcp:").slice(1), planned = r.events.findIndex(e => /^План готов/.test(e));
     ok(refused.length === 3 && refused.every(line => /ошибка:Сейчас заход «разбор и план»: сайт пока не меняй и картинок не заказывай/.test(line)), "before the plan every one of them is sent back: " + refused.map(l => l.slice(0, 60)).join(" | "));
     ok(!rosa.writes.some(w => JSON.stringify(w.args).includes(early)) && !r.intents.some(i => JSON.stringify(i.args).includes(early)) && !r.events.slice(0, planned).some(e => /Создаю картинки/.test(e)) && planned > 0, "and the site has not changed: nothing has even been asked of the service");
     ok(titles(r).startsWith("Продумываю сайт|Собираю первый экран"), "the plan is asked for once more: " + titles(r));
+  }
+  if (want("trouble-6")) {
+    // Sent back with remarks and never handed in again: that plan is the plan. One that was refused is none, and does not push the good one out.
+    install(rosa);
+    const bad = structuredClone(PLAN); bad.pages[0].sections[1].facts = ["content.reviews"];
+    const once = await go(build({plan: say("site_plan", PLAN) + " " + say("site_plan", bad), eyes: ""}), options());
+    ok(once.events.filter(e => /^План готов: Главная — разделов 2, Контакты — разделов 1/.test(e)).length === 1 && !logged(once, "passes.noplan").length && logged(once, "passes.plan.returned").length === 1 && /буханки в разрезе/.test(readFileSync(join(folder(once), "plan.md"), "utf8")) && !once.finish.failed, "a plan with remarks only is not lost: " + once.events.slice(0, 8).join("|"));
+    install(rosa);
+    const never = await go(build({plan: say("site_plan", bad), eyes: ""}), options());
+    ok(!never.events.some(e => /^План готов/.test(e)) && logged(never, "passes.noplan").length === 1 && !existsSync(join(folder(never), "plan.md")), "a refused one is not taken");
   }
   if (want("trouble-3")) {
     // The provider refuses after the milestone: the site is made, before it — a failure, and the pass is kept.

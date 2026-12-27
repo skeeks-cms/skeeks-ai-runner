@@ -141,14 +141,30 @@ export function sitePlan(s, plan, words, {note}) {
   if (!p) return {refused: "План нужен только при сборке сайта: сначала site_brief с build: true."};
   if (p.now !== "plan") return {refused: "План уже принят, сборка идёт по нему. Продолжай свой заход."};
   const asked = styleAsked(s), {hard, soft} = planTroubles(plan, s.brief, words, !!s.scripts && !s.scripts.off, asked), tries = p.planTries = (p.planTries ?? 0) + 1;
+  // Sent back for its quality alone, it is still a plan: kept in case the engine hands in no other (planReturned).
+  if (!hard.length) p.returned = plan;
   if (hard.length || (soft.length && tries <= PATIENCE)) return {refused: "План не принят: " + [...hard, ...soft].slice(0, 12).join("; ") + ". Факты, на которых может стоять раздел: " + [...factsOf(s.brief).keys()].join(", ") + ". Исправь и пришли снова целиком."};
   const missed = !soft.length && !p.planAsked ? unasked(plan, s.brief) : null;
   if (missed) { p.planAsked = true; return {refused: missed + "."}; }
+  accept(s, plan, note);
+  return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};
+}
+
+/** The pass is over and no plan is accepted: the last one that had remarks and no refusal is taken as it is — a site without any plan is worse. Looked at again, the brief may have grown since. */
+export function planReturned(s, words, {note}) {
+  const p = s.passes, plan = p.returned;
+  if (p.plan || !plan || planTroubles(plan, s.brief, words, !!s.scripts && !s.scripts.off, styleAsked(s)).hard.length) return false;
+  accept(s, plan, note);
+  return true;
+}
+
+function accept(s, plan, note) {
+  const p = s.passes, asked = styleAsked(s);
+  delete p.returned;
   p.plan = {sample: plan.sample ?? [], ideas: plan.ideas, chosen: plan.chosen, why: plan.why, art: !asked && s.brief.look?.manner ? cleanArt(plan.art) : null, pages: plan.pages, glance: plan.glance, visitor: plan.visitor};
   p.style = asked ? {...openStyles(plan.hero, plan.styles), glance: plan.glance.map(g => g.say)} : null;
   p.questions = [...new Set(plan.visitor.filter(v => v.by === "ask").map(questionOf))].slice(0, ASKS);
   note("План готов: " + plan.pages.map(page => page.name.trim() + " — разделов " + page.sections.length).join(", ").slice(0, 300));
-  return {text: "План принят. Больше в этом заходе ничего не делай: закончи ответ одной строкой, следующий заход начнёт программа."};
 }
 
 /** The plan in words for the next passes. */
