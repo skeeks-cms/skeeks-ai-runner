@@ -631,8 +631,8 @@ async function steps(s, run, job, options, folder) {
     if (result.finish?.pending && s.confirmAll) {
       // Pressed before the site was marked: what comes after it needs no button any more.
       s.pending = result.finish.pending;
-      const more = await settleAsked(s);
-      result.finish = {...result.finish, pending: s.pending, ...(s.pending ? {} : {text: [withoutButton(result.finish.text), ...more].join("\n\n")})};
+      const {texts: more} = await settleAsked(s);
+      result.finish = {...result.finish, pending: s.pending, ...(s.pending ? {} : {text: [withoutButton(result.finish.text), ...more].filter(Boolean).join("\n\n")})};
     }
     if (result.finish) return run.finish(result.finish);
     outcome = result.outcome;

@@ -145,10 +145,11 @@ async function look(s, jobs, {site, signal, until, local = null}) {
       }
       try {
         if (!guard?.browser.isConnected()) { peak = Math.max(peak, guard?.peak() ?? 0); await guard?.close(); guard = await launchGuarded(chromium, {channel: options.browser.channel, memoryMb: check.memoryMb, measure: options.browser.measure}); if (signal?.aborted) close(); }
-        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until, families: site.brief ? [...new Set([site.brief.fonts?.heading, site.brief.fonts?.text].filter(Boolean))] : null, drawn: !!site.brief && job.path === "/" && !job.leaving, made: site.brief?.made ?? null});
+        const facts = await onePage(guard.browser, {...page, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: job.view === "phone" && site.menu !== false && !local, until, families: site.brief ? [...new Set([site.brief.fonts?.heading, site.brief.fonts?.text].filter(Boolean))] : null, drawn: !!site.brief && job.path === "/" && !job.leaving, press: !!site.controls && !job.leaving, made: site.brief?.made ?? null});
         if (facts.drawing?.first) site.drawn = true;
         if (facts.title || facts.h1[0]) names.set(job.path, facts.h1[0] || facts.title);
         if (job.leaving) { if (facts.brief && foreignOn(site.brief, facts, facts.brief, {page: job.path, view: job.view})) site.foreign.add(job.path); continue; }
+        site.controls?.push(...(facts.controls ?? []).map(c => ({...c, key: job.path + "|" + job.view + "|" + c.key})));
         if (job.view === "phone" && !job.leaving) {
           // The same page for one whose script has not come: it must be read and lead to the contacts.
           if (liveScripts(page.html).size) findings.push(...judgeScripts(facts, await onePage(guard.browser, {html: withoutScripts(page.html), view: job.view, url: local?.url ?? new URL(job.path, origin).href, origin, own, asset, sizes, limit: check.maxHeightPx, menu: false, until}), {page: job.path, view: job.view}));
@@ -220,7 +221,7 @@ export async function openedPage(browser, {html: body, view, url, own, asset, si
   } finally { await context.close().catch(() => {}); }
 }
 
-async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null, drawn = false, made = null}) {
+async function onePage(browser, {html: body, view, url, origin, own, asset, sizes, limit, menu, until, refs, families = null, drawn = false, made = null, press = false}) {
   return openedPage(browser, {html: body, view, url, own, asset, sizes, until}, async (page, {context, time, lost, scripts}) => {
     await page.evaluate(() => Promise.race([document.fonts.ready.then(() => true), new Promise(r => setTimeout(r, 3000))]));
     await page.evaluate(probe.install);
@@ -253,7 +254,8 @@ async function onePage(browser, {html: body, view, url, origin, own, asset, size
       facts.texts.forEach((text, i) => { text.contrast = ratios[i]; });
       await paper.close();
     }
-    return {...facts, covered, lost: [...lost], scripts, heavy: [...sizes].filter(([path, bytes]) => bytes > HEAVY && facts.images.some(i => own(i.src) === path)), menu: menu ? await page.evaluate(probe.openMenu) : null};
+    const opened = menu ? await page.evaluate(probe.openMenu) : null, controls = press ? await page.evaluate(probe.controls).catch(() => []) : [];
+    return {...facts, controls, covered, lost: [...lost], scripts, heavy: [...sizes].filter(([path, bytes]) => bytes > HEAVY && facts.images.some(i => own(i.src) === path)), menu: opened};
   });
 }
 
@@ -320,7 +322,7 @@ async function run(s, paths, {signal, must = [], menuWanted = true, compare = nu
   if (compare) for (const job of jobs) if (job.view === "desktop" && job.html) Object.assign(job, await compare(job.html, job.path).catch(error => { if (error instanceof Stop) throw error; return {}; }));
   if (signal?.aborted) throw signal.reason;
   const [broken, unknown] = await Promise.all([deadLinks(s, texts, own, signal), siteFetch(new URL("/net-takoi-stranitsy-" + randomBytes(5).toString("hex"), s.run.targets.site.origin), {timeoutMs: 15000, stand: stand(s), headers: headers("desktop")}).then(r => r.status, () => null)]);
-  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, scenes: want ? [] : null, pressed: want ? [] : null, foreign: new Set(), said: saidText(s), told: [], common: [], names: around.names};
+  const want = expected(s), site = {broken, shop: around.shop, phones: around.phones, menu: true, brief: want, texts: want ? [] : null, scenes: want ? [] : null, pressed: want ? [] : null, foreign: new Set(), said: saidText(s), told: [], common: [], names: around.names, controls: s.building && s.confirmAll && menuWanted ? [] : null};
   const seen = await look(s, jobs, {site, signal, until});
   for (const [path, why] of seen.missed) if (!leaving.has(path)) missed.set(path, why);
   s.run.log.info("site.check", {run: s.run.id, pages: pages.length, missed: missed.size || undefined, seconds: Math.round((Date.now() - started) / 100) / 10, memoryMb: seen.peak || undefined});
@@ -350,7 +352,7 @@ export function unsaid(s) {
   if (list.length) s.claimsTold = true;
   return list.map(c => ({page: c.name, text: c.text.slice(0, 200)}));
 }
-export const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Второй раз не назову, а что останется — покажу человеку.";
+export const UNSAID = "Этого нет в словах человека. Выдуманное о нём и его деле убери, а не перепиши другими словами; пересказ его слов оставь. Фраза стоит там, где посетитель нажимает или двигает, — элемент не убирай, скрипт их считает: поставь на её место слова человека или общеизвестное. Второй раз не назову, а что останется — покажу человеку.";
 /** The line of the answer: up to five sentences word for word, with the page. */
 export function claimsLine(s) {
   const all = (s.building ? s.claims : s.guesses) ?? [], list = all.filter((c, i) => !c.place || all.findIndex(one => one.place && one.word.slice(0, 5) === c.word.slice(0, 5)) === i), page = c => " (" + (c.page === "/" ? "главная страница" : "страница «" + String(c.name).slice(0, 40) + "»") + ")";
@@ -443,7 +445,7 @@ export async function finalCheck(s, {unavailable = null} = {}) {
       const missed = changed.filter(path => now.missed.has(path)), told = {fresh: merge(fresh, label), old: merge(old.filter(f => !fresh.some(n => n.id === f.id)), label)};
       if (!changed.length && !now.pages.length) return {line: null, leaving, fresh: []};
       const mine = told.fresh.filter(f => f.rule !== PROMISE);
-      return {line: verdict({...told, fresh: mine, aside: told.fresh.length - mine.length, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), leaving, fresh: told.fresh, engine: merge(fresh), unsaid: s.building ? unsaid(s) : []};
+      return {line: verdict({...told, fresh: mine, aside: told.fresh.length - mine.length, pages: s.building ? now.pages.length : now.pages.filter(p => changed.includes(p)).length, missed, failed: missed.length && missed.length === changed.length ? now.missed.get(missed[0]) : null}), leaving, fresh: told.fresh, engine: merge(fresh), errors: errors.map(f => f.id + "|" + f.page), controls: now.site.controls ?? [], unsaid: s.building ? unsaid(s) : []};
     });
     return result ?? {line: verdict({failed: "сейчас проверяются другие сайты"}), fresh: []};
   } catch (error) {

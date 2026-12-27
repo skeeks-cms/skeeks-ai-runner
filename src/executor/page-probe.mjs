@@ -410,9 +410,39 @@ export async function cells({withIt, without, size, over = 12}) {
  * has motion switched off, so whatever still runs by the clock was not stopped. `shape` — where the main picture of the first screen is
  * about the heading; null — it cannot be told for sure.
  */
-/** Sections of common knowledge (common.mjs): [{id, question, lines}], as they are read. */
+/**
+ * Sections of common knowledge (common.mjs): [{id, question, lines}], as they are read — and all that waits for a press in them, block by block, as facts() takes it: of three captions a script shows one,
+ * and the other two are of the same section (proba-28).
+ */
 export function commonParts() {
-  return [...document.querySelectorAll("[data-common]")].slice(0, 40).map(el => ({id: (el.dataset.part ?? "").slice(0, 40), question: el.dataset.common.slice(0, 200), lines: el.innerText.split("\n").map(t => t.replace(/\s+/g, " ").trim().slice(0, 600)).filter(Boolean)}));
+  const blockOf = el => { for (let e = el; e; e = e.parentElement) if (!/^(inline|contents)$/.test(getComputedStyle(e).display) || /^(P|LI|DIV|H[1-6]|DD|DT|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName)) return e; return el; };
+  const flat = t => t.replace(/\s+/g, " ").trim().slice(0, 600), all = root => {
+    const blocks = new Map(), walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node; (node = walker.nextNode()) && blocks.size < 300;) { const el = node.parentElement; if (node.data.trim() && el && !el.closest("script,style,noscript,template,textarea,option,svg,button,nav")) { const box = blockOf(el); blocks.set(box, (blocks.get(box) ?? "") + node.data); } }
+    return [...blocks.values()];
+  };
+  return [...document.querySelectorAll("[data-common]")].slice(0, 40).map(el => ({id: (el.dataset.part ?? "").slice(0, 40), question: el.dataset.common.slice(0, 200), lines: [...new Set([...el.innerText.split("\n"), ...all(el)].map(flat).filter(Boolean))]}));
+}
+
+/**
+ * What a visitor presses, moves and chooses on the page, and whether anything comes of it: [{key — the section, the kind, the words, works}]. Looked at last: the page is not the same afterwards.
+ * A judgement is only in the comparison of two such lists (confirm-all.mjs): a button that does nothing may be meant so.
+ */
+export async function controls() {
+  const {shown, words, zoneOf} = window.__skai, out = [], seen = el => shown(el) ? el : [...el.labels ?? []].find(shown);
+  const list = [...document.querySelectorAll("button,select,summary,input[type=range],input[type=radio],input[type=checkbox],[role=button],[role=tab]")].filter(el => seen(el) && zoneOf(el) === "page" && !el.closest("form,a[href]")).slice(0, 30);
+  for (const el of list) {
+    const place = el.closest("[data-part],section,article") ?? document.body, sign = () => place.outerHTML + "\n" + place.innerText + "\n" + [...place.querySelectorAll("input,select")].map(i => i.value + i.checked).join();
+    const key = [place.dataset?.part ?? place.id ?? "", el.localName, el.type ?? "", (words(seen(el), 40) || el.getAttribute("aria-label") || "").trim()].join("|"), was = sign();
+    try {
+      if (el.localName === "select") { el.selectedIndex = (el.selectedIndex + 1) % Math.max(1, el.options.length); el.dispatchEvent(new Event("change", {bubbles: true})); }
+      else if (el.type === "range") { el.value = el.value === el.max ? el.min : el.max || "100"; for (const e of ["input", "change"]) el.dispatchEvent(new Event(e, {bubbles: true})); }
+      else el.click();
+    } catch {}
+    await new Promise(r => setTimeout(r, 60));
+    out.push({key, works: sign() !== was});
+  }
+  return out;
 }
 
 export function brief({families}) {

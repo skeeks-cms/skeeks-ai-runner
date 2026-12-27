@@ -13,6 +13,7 @@ import {checks, pictures, ok, rosa, start, order, deliver, go as short, press, r
 import {factsOf, planTroubles, pricesOf, sitePlan} from "../src/executor/site-plan.mjs";
 import {album, badFindings, badGaps, choose, chooseAll, findingsText, gapsWork, lookAtAll, lookOrder, sift, shotsOf} from "../src/executor/review.mjs";
 import {artTroubles, withArt} from "../src/executor/art.mjs";
+import * as style from "../src/executor/style.mjs";
 import {choiceOf, contrastOf, mockOf, siteStyle, styleAsked, styleTroubles} from "../src/executor/style.mjs";
 import {ORDERS, endLine, levelOf, passRefusal, pictureLimit, pictureRoom, roomOf, unbounded, repeated} from "../src/executor/passes.mjs";
 import {commonLine, commonTrouble, judgeCommon} from "../src/executor/common.mjs";
@@ -240,6 +241,17 @@ try {
     const [page, none] = [(await shotsOf(s, [{path: "/", name: "Главная"}, {path: "/net-takoi-x", name: "Нет"}])), null];
     ok(page.length === 1 && page[0].views.desktop.screens.length >= 3 && page[0].views.desktop.screens.length <= 6 && page[0].views.phone.screens.length >= 3, "screen by screen, on both windows; a page that does not open is left out: " + page[0].views.desktop.screens.length);
     const {chromium} = createRequire(import.meta.url)(pw), b = await chromium.launch({channel: flag("channel") || undefined}), tab = await b.newPage();
+    // proba-28: «Ремонтируе|м механическ|ие часы», and the same words once more under it.
+    const drawn = await b.newPage({viewport: {width: 1200, height: 750}}), mockFor = async (heading, glance) => {
+      await drawn.setContent(mockOf({action: "позвонить", look: {fonts: {heading: "Georgia", text: "Arial"}}, fields: {"about.name": field("Второй ход"), "pages.heading": field(heading)}}, {hero: HERO, glance}, {...STYLES[0], format: "png"}, Buffer.from("x")));
+      if (style.fitHeading) await drawn.evaluate(style.fitHeading);
+      return drawn.evaluate(() => { const h = document.querySelector("h1"), node = h.firstChild, broken = [...node.data.matchAll(/[^\s]+/g)].filter(m => { const r = document.createRange(); r.setStart(node, m.index); r.setEnd(node, m.index + m[0].length); return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size > 1; }).map(m => m[0]), column = h.parentElement;
+        return {broken, heading: h.textContent, under: document.querySelector("p")?.textContent ?? "", wide: h.scrollWidth > h.clientWidth, tall: column.scrollHeight > 750, size: parseFloat(getComputedStyle(h).fontSize)}; });
+    };
+    const watch = await mockFor("Ремонтируем механические часы. Если детали нет, выточим её сами.", ["Ремонтируем механические часы.", "Если детали нет, выточим её сами.", "Бесплатный осмотр при вас, около десяти минут."]);
+    ok(!watch.broken.length && !watch.wide && !watch.tall && watch.under === "Бесплатный осмотр при вас, около десяти минут", "no word is broken and nothing is said twice: " + JSON.stringify(watch));
+    const monster = await mockFor("Электрогидравлическое оборудование для сельскохозяйственных предприятий и высокопроизводительных предпринимателей", ["от 900 ₽"]), brief2 = await mockFor("Печём ночью", ["7:00–21:00"]);
+    ok(!monster.broken.length && !monster.wide && !monster.tall && monster.size < 40 && /…$/.test(monster.heading) && brief2.size === 58 && brief2.under === "7:00–21:00", "a long word makes the heading smaller, a short one keeps its size: " + JSON.stringify(monster));
     const tone = (image, x, y) => tab.evaluate(async ({image, x, y}) => { const i = new Image(); i.src = "data:image/jpeg;base64," + image; await i.decode(); const c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const g = c.getContext("2d"); g.drawImage(i, 0, 0); return [...g.getImageData(x, y, 1, 1).data].slice(0, 3); }, {image, x, y});
     const green = await tone(page[0].views.desktop.screens[1], 700, 500), foot = await tone(page[0].views.desktop.screens[1], 60, 890), end = await tone(page[0].views.desktop.screens.at(-1), 700, 700);
     await b.close();

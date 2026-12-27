@@ -3,12 +3,14 @@
  * asks about; the mark taken off in the middle; a button pressed before; a restart; the ordinary mode beside it. With --rules the changes are judged by the real rules of
  * a quick site (cms-hosting, tests/site-rules-http.php).
  *
- *   node tests/confirm-all-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--rules=<url>] [--part=pass|middle|restart]
+ *   node tests/confirm-all-scenarios.mjs --playwright=<module> [--channel=chrome] [--mode=none|linux] [--rules=<url>] [--part=pass|middle|restart|lathe|hands|undo|strike]
  */
 import {readFileSync} from "node:fs";
 import {deliver, draft, ended, flag, go, mak, ok, order, over, press, revert, rosa, sites, start} from "./approval-bench.mjs";
 import {checks} from "./approval-bench.mjs";
 import {join} from "node:path";
+import {MARK, fingerprint} from "../src/executor/page-scripts.mjs";
+import {strike} from "../src/executor/strike.mjs";
 
 const RULES = flag("rules"), want = part => !flag("part") || flag("part") === part;
 let failed;
@@ -67,6 +69,50 @@ try {
   ok(off(mak) && !pressed.finish.pending && !mak.pages.get(1).description_full.includes(F) && /Убрано с сайта/.test(pressed.finish.text) && !/кнопк/i.test(pressed.finish.text.replaceAll(WAY, "")) && pressed.acts[0].confirm === usual.finish.pending.id && !pressed.acts.at(-1).confirm, "the second button of the chain is not needed any more: " + pressed.finish.text);
 
   }
+  // ---------- a section that works under the visitor's hand (proba-28, 27.12.2026) ----------
+  const LATHE = readFileSync(new URL("fixtures/lathe.js", import.meta.url), "utf8"), wake = html => html.replace(MARK, '<script src="$1" integrity="$2" defer></script>');
+  const scripted = (name, code) => { const src = "/uploads/" + name + ".js"; rosa.files.set(src, Buffer.from(code)); return '<script type="text/sx-page" src="' + src + '" integrity="' + fingerprint(code) + '"></script>'; };
+  const awake = () => { install(rosa); const page = rosa.page; rosa.page = path => { const html = page(path); return typeof html === "string" ? wake(html) : html; }; };
+  const NOTES = ["Заготовку зажимают в цанге станка. Снаружи оставляют конец, который предстоит обточить.", "Резец подводят к вращающейся заготовке и снимают тонкую стружку.", "Тонкие концы оси называют цапфами. На них ось вращается в опорах."];
+  const lathe = (notes, common = ' data-common="Как вытачивают часовую ось?"') => '<section data-part="turning"' + common + ' data-lathe><h3>Как вытачивают часовую ось</h3><div data-controls hidden role="group"><button type="button" data-step>Заготовка</button><button type="button" data-step>Резец</button><button type="button" data-step>Готовая ось</button></div>'
+    + '<div data-view><div data-plate>Станок</div><div data-plate>Ось</div></div><div aria-live="polite">' + notes.map(n => "<p data-note>" + n + "</p>").join("") + "</div></section>";
+  const page1 = body => '<div class="pg"><h1>Вниз по реке</h1>' + OK_ + body + "</div>", body1 = () => rosa.pages.get(1).description_full, build1 = html => go(TALK + BUILD + " " + edit(1, html), {site: "rosa", ...made});
+  if (want("lathe")) {
+    awake();
+    // The exact case: a script shows one caption of three, the other two were taken for inventions and cut out; the script counts them and stops.
+    const whole = page1(lathe(NOTES) + "<section><h2>Лодки</h2><p>Лодки двухместные.</p><p>" + F + "</p></section>" + scripted("lathe", LATHE)), r = await build1(whole);
+    ok(NOTES.every(n => body1().includes(n)) && !NOTES.some(n => r.finish.text.includes(n.slice(0, 40))), "what everybody knows of turning an axle is no invention, shown or waiting for a press: " + r.finish.text.slice(-500));
+    ok(!body1().includes(F) && body1() === whole.replace("<p>" + F + "</p>", "") && /Убрано с сайта то, чего вы не говорили/.test(r.finish.text), "an invention beside it goes, and nothing else");
+    ok(r.events.some(e => /Проверяю сайт после последних правок/.test(e)) && r.events.findLastIndex(e => /Проверяю сайт после/.test(e)) > r.events.findIndex(e => /Убираю фразы/.test(e)), "the site is looked at after the last change");
+    // A price nobody has named is caught in that very section, though it waits for a press.
+    awake();
+    const dear = [NOTES[0], "Выточить такую ось стоит 900 ₽ и занимает два дня.", NOTES[2]], priced = await build1(page1(lathe(dear) + scripted("lathe", LATHE)));
+    ok(/из общих знаний — величина «900»[^\n]*Выточить такую ось/.test(priced.finish.text) && !priced.finish.text.includes(NOTES[0].slice(0, 40)) && [NOTES[0], NOTES[2]].every(n => body1().includes(n)), "a price is, in the same section: " + priced.finish.text.slice(-600));
+  }
+  if (want("hands")) {
+    awake();
+    // No common knowledge: three inventions about him in a section with buttons. They are named, the section goes on working.
+    const mine = ["Пётр Ильич обучался точению в Женеве.", F, "Каждую ось мастер полирует войлоком вечером."], whole = page1(lathe(mine, "") + scripted("lathe", LATHE)), r = await build1(whole);
+    ok(body1() === whole && mine.every(n => r.finish.text.includes(n)) && /Проверьте на сайте: этого не было в ваших сообщениях/.test(r.finish.text) && !/Убрано с сайта/.test(r.finish.text), "nothing is cut out from under his hand, it is said in words: " + r.finish.text.slice(-500));
+  }
+  if (want("undo")) {
+    awake();
+    // A script that leans on a paragraph of quite another section: nothing in the markup tells of it, only the look afterwards does.
+    const code = 'const list = [...document.querySelectorAll(".facts p")], button = document.querySelector("#more"), sum = document.querySelector("#sum");\nif (list.length === 2) button.addEventListener("click", () => { sum.textContent = String(list.length); });\n';
+    const whole = page1('<section class="facts"><h2>Лодки</h2><p>Лодки двухместные.</p><p>' + F + '</p></section><section><h2>Счёт</h2><button id="more" type="button">Посчитать лодки</button><p id="sum">0</p></section>' + scripted("sum", code)), r = await build1(whole);
+    ok(body1() === whole && /убрал и вернул: без них перестаёт работать: «Посчитать лодки»/.test(r.finish.text) && r.finish.text.includes(F) && !/Убрано с сайта/.test(r.finish.text) && !r.finish.failed, "worse after it — the sentence is back and named: " + r.finish.text.slice(-600));
+    ok(r.acts.filter(a => a.tool === "cms_tree_update" && a.state === "done").length === 3 && /Возвращаю фразы/.test(r.events.join("|")), "both changes are in the journal: " + r.acts.length);
+    const back = await revert(r);
+    ok(body1() === "<h1>Мой сайт</h1>", "«Вернуть как было» leads to the site before the build: " + back.finish.text.slice(0, 200));
+  }
+  if (want("strike")) {
+    const cut = (html, text) => strike(html, text), tail = '<script type="text/sx-page" src="/uploads/a.js" integrity="x"></script>', calm = "<section><p>Да.</p><p>" + F + "</p></section>";
+    ok(cut(lathe([NOTES[0], F, NOTES[2]]) + tail, F).count === 0 && /нажимает или двигает/.test(cut(lathe([NOTES[0], F, NOTES[2]]) + tail, F).doubts[0]) && cut(calm + lathe(NOTES) + tail, F).count === 1, "a sentence in a section with buttons stays, in the one beside it goes");
+    ok(cut('<section><div data-slide="1">' + "<p>" + F + "</p></div></section>" + tail, F).count === 0 && cut('<section><p hidden>' + F + "</p></section>" + tail, F).count === 0 && cut('<section data-part="a" data-common="Как?" data-scene="f1"><p>' + F + "</p></section>" + tail, F).count === 1, "by the marks a script finds things with; the marks of the build are not those");
+    ok(cut('<section><input type="radio" name="a" id="x"><label for="x">1</label><p>' + F + "</p></section>", F).count === 0 && cut('<section><div data-aos="fade"><p>' + F + "</p></div></section>", F).count === 1 && cut("<section><details><summary>Как?</summary><p>Да. " + F + "</p></details></section>", F).count === 1, "a switch of styles alone too; without a script a mark holds nothing");
+    ok(cut("<div><button>1</button></div>" + calm, F).count === 0 && cut("<section><button>1</button></section>" + calm, F).count === 1, "a button outside of any section may hold any of them");
+  }
+
   if (want("middle")) {
   // ---------- the site is handed over in the middle ----------
   install(rosa); install(mak);

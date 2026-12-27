@@ -121,13 +121,28 @@ export async function fontsOf(look) {
     return out.join("\n");
   } catch { return ""; }
 }
+/** Up to `most` characters, never the half of a word: whole sentences while they fit, then whole words. */
+export function headingOf(value, most = 70) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (text.length <= most) return text;
+  let out = "";
+  for (const sentence of text.split(/(?<=[.!?…])\s+/)) { if ((out + " " + sentence).trim().length > most) break; out = (out + " " + sentence).trim(); }
+  return out || text.slice(0, most + 1).replace(/[\s,;:—–-]+\S*$/, "") + "…";
+}
+/** The short facts under it: what the heading has said already is not said again. */
+export const factsUnder = (glance, heading) => (glance ?? []).map(t => String(t).replace(/\s+/g, " ").trim().replace(/\.$/, "")).filter(t => t && shareOf(t, heading) < 0.6).slice(0, 3);
+/** In the page: the heading is made smaller until its longest word is whole and all of the column is in sight. */
+export function fitHeading() {
+  const h1 = document.querySelector("h1"), column = h1.parentElement;
+  for (let size = 58; size > 20 && (h1.scrollWidth > h1.clientWidth || column.scrollHeight > column.clientHeight); size -= 2) h1.style.fontSize = size - 2 + "px";
+}
 /** How the first screen may look: the picture with the heading, the font and the colours. An example, not the layout of the site. */
 export function mockOf(b, st, one, image, faces = "") {
-  const v = field => b.fields?.[field]?.value, {background, text: ink, accent} = one.colors, fonts = b.look?.fonts, on = contrastOf(accent, "#ffffff") >= contrastOf(accent, "#111111") ? "#ffffff" : "#111111", say = (st.glance ?? []).slice(0, 3).join(" · ");
+  const v = field => b.fields?.[field]?.value, {background, text: ink, accent} = one.colors, fonts = b.look?.fonts, on = contrastOf(accent, "#ffffff") >= contrastOf(accent, "#111111") ? "#ffffff" : "#111111", heading = headingOf(v("pages.heading") ?? v("about.what")), say = factsUnder(st.glance, heading).join(" · ");
   const wide = ["16:9", "3:2", "4:3"].includes(st.hero.aspect);
   return '<!doctype html><html lang="ru"><meta charset="utf-8"><style>' + faces + "*{box-sizing:border-box}body{margin:0;width:1200px;height:750px;overflow:hidden;background:" + background + ";color:" + ink + ";font:400 22px/1.45 '" + esc(fonts?.text ?? "Arial") + "',Arial,sans-serif}"
-    + "main{display:grid;grid-template-columns:" + (wide ? "42% 58%" : "50% 50%") + ";height:750px}div{padding:44px 40px 44px 56px;display:flex;flex-direction:column}b{font-size:24px}h1{margin:auto 0 18px;font:600 58px/1.08 '" + esc(fonts?.heading ?? "Georgia") + "',Georgia,serif;overflow-wrap:anywhere}p{margin:0 0 26px}"
-    + "span{align-self:flex-start;margin-bottom:auto;padding:16px 28px;border-radius:12px;background:" + accent + ";color:" + on + ";font-weight:600}img{width:100%;height:750px;object-fit:cover}</style><main><div><b>" + esc(v("about.name") ?? v("about.what") ?? "") + "</b><h1>" + esc(line(v("pages.heading") ?? v("about.what") ?? "", 90)) + "</h1><p>" + esc(say) + "</p><span>"
+    + "main{display:grid;grid-template-columns:" + (wide ? "42% 58%" : "50% 50%") + ";height:750px}div{min-width:0;height:750px;padding:44px 40px 44px 56px;display:flex;flex-direction:column}b{font-size:24px}h1{margin:auto 0 18px;font:600 58px/1.08 '" + esc(fonts?.heading ?? "Georgia") + "',Georgia,serif;overflow-wrap:normal;word-break:normal;hyphens:none}p{margin:0 0 26px}"
+    + "span{align-self:flex-start;margin-bottom:auto;padding:16px 28px;border-radius:12px;background:" + accent + ";color:" + on + ";font-weight:600}img{width:100%;height:750px;object-fit:cover}</style><main><div><b>" + esc(v("about.name") ?? v("about.what") ?? "") + "</b><h1>" + esc(heading) + "</h1>" + (say ? "<p>" + esc(say) + "</p>" : "") + "<span>"
     + esc(b.action ? b.action[0].toUpperCase() + b.action.slice(1) : "Связаться") + '</span></div><img alt=""' + (one.focus ? ' style="object-position:' + Math.round((one.focus[0] + one.focus[1]) / 2 * 100) + '% 50%"' : "") + ' src="data:image/' + (one.format ?? "webp") + ";base64," + image.toString("base64") + '"></main></html>';
 }
 /** Pictures for the card, into the draft of the chat: with the words of the site, or, if the browser cannot, as they are. */
@@ -150,6 +165,7 @@ export async function showStyles(s) {
         for (const one of list) {
           const page = await context.newPage();
           await page.setContent(mockOf(s.brief, st, one, await picture(s, one), faces), {timeout: 20000});
+          await page.evaluate(fitHeading);
           await put(one, await page.screenshot({type: "jpeg", quality: 84, timeout: 20000}), "jpg");
           await page.close();
         }
