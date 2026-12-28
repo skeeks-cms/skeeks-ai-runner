@@ -11,6 +11,7 @@ import {normalizeWeb} from "./web-view.mjs";
 import {normalizeCheck} from "./site-check.mjs";
 import {normalizeTalk} from "./talk.mjs";
 import {normalizeContext} from "../folder/context.mjs";
+import {normalizeBlind} from "../folder/sight.mjs";
 
 /**
  * Configuration of the executor: one JSON file (config/executor.example.json describes every field).
@@ -208,6 +209,7 @@ function folderEngine(id, raw, config, base, problems) {
     if (engine.ownerUserIds?.length !== 1) problems.push(label + ".ownerUserIds — ровно один номер: личной подпиской пользуется только её владелец");
   }
   engine.context = normalizeContext(raw.context, label + ".context", problems);
+  engine.blind = normalizeBlind(raw.blind, label + ".blind", problems);
   engine.idleSeconds = int(raw.idleSeconds, 1200, 5, 7200, label + ".idleSeconds", problems);
   if (raw.limits !== undefined) {
     if (!raw.limits || typeof raw.limits !== "object" || Array.isArray(raw.limits)) problems.push(label + ".limits — пределы запуска (memoryMb, cpuPercent, tasks, diskMb, fileMb)");

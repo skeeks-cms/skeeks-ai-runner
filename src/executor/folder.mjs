@@ -18,6 +18,7 @@ import {PROJECT_NOTE, RECORD_NOTE, knowledge} from "./agent.mjs";
 import {pathsOf} from "../folder/index.mjs";
 import {keepLimits, troubleText} from "../folder/limits.mjs";
 import {COMPACT_NOW, contextFacts, contextPlan, longCalls} from "../folder/context.mjs";
+import {BLIND_LINES, isBlind, withoutPictures} from "../folder/sight.mjs";
 import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
 import {documentsLine} from "./sandbox/tools.mjs";
@@ -175,6 +176,8 @@ export function promptParts(ctx, s, {currentUser, site, skills, policy, outcome,
     "- Факты о данных подтверждай результатами инструментов. Вопрос сотруднику задавай ответом, только если без него не обойтись.",
     "- Отвечай по-русски. Закончи коротким итогом: что сделано, какие файлы изменены, что осталось или ждёт подтверждения.",
   ])});
+  // Only for a model without sight (sight.mjs); another model of the chat gets the full text anew (mustBeFull).
+  if (s.blind) parts.push({name: "base", lines: T(BLIND_LINES)});
   parts.push({name: "skeeks", lines: site.globalRules.trim() ? ["", say("## Правила SkeekS"), site.globalRules.trim()] : []});
   parts.push({name: "projectRules", lines: site.projectRules.trim() ? ["", say("## Правила проекта"), site.projectRules.trim()] : []});
   parts.push({name: "skills", lines: skills.length ? ["", say("## Навыки (полный текст — skill_read)"), ...skills.map(skill => "- " + skill.name + " — " + skill.description)] : []});
@@ -231,6 +234,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   let promptRecord = null, compacted = false;
   // The window of the model and the point of folding the history up (context.mjs); «Сжать» — the first launch of a going session folds it up at once.
   const plan = contextPlan(engine.kind, s.model || engine.defaultModel, engine.context);
+  s.blind = isBlind(engine.kind, s.model || engine.defaultModel, engine.blind);
   let foldNow = s.compactNow === true && !!session;
   const earlier = missed(s, pointer, session);
   s.usage = resumed?.usage && typeof resumed.usage === "object" ? resumed.usage : {input: 0, cached: 0, output: 0, calls: 0, tools: 0, images: 0, model: "", costUsd: 0, costKnown: true};
@@ -296,7 +300,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
    */
   async function turn(text, continuing, {room = null, until = null} = {}) {
     const ws = room ?? s.workspace, home = room?.home ?? join(s.workspace.engineDir, engine.home), savePointer = room ? async () => {} : keepPointer;
-    const mcp = createMcpServer({tools: room?.tools ?? tools, log: run.log, run: run.id, instructions: (s.say ?? (t => t))(mcpInstructions(run))});
+    const mcp = createMcpServer({tools: s.blind ? withoutPictures(room?.tools ?? tools, s.say) : room?.tools ?? tools, log: run.log, run: run.id, instructions: (s.say ?? (t => t))(mcpInstructions(run))});
     let answer = null, last = null, held = null, failure = null, trouble = null, stderr = "", stdout = "", notes = [], secrets = [mcp.token, ...run.secrets], launchStartedAt = Date.now();
     // What the program's output reported in this launch (compared with its journal afterwards).
     const launchSeen = {input: 0, cached: 0, output: 0, calls: 0, costUsd: 0};

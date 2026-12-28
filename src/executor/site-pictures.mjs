@@ -108,7 +108,12 @@ async function fallback(s, why) {
     ? (b.look.hero ? "Вид изменён: первый экран — " + b.look.hero.say + "; движение — " + b.look.motion + ". " : "") + "Запиши pages.drawing (один предмет из слов человека). " + drawingRules(b.look)
     : "Первый экран — " + (b.look?.hero?.say ?? "на буквах и цвете") + ". Обойдись фото человека, буквами и цветом.");
 }
-export const picturesUnavailable = s => !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;
+/**
+ * The service has a number of pictures of its own for the day (agentStart.pictures.left, cms-ai-service «Клиенты на ключе API»): clients draw with the studio's connection.
+ * Without the field there is no number. An order of several pictures begun before the end is finished.
+ */
+export const picturesSpent = s => Number.isInteger(s.picturesLeft) && (Number(s.usage?.images) | 0) >= s.picturesLeft;
+export const picturesUnavailable = s => picturesSpent(s) ? "картинки на сегодня закончились, завтра их снова можно создавать" : !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;
 
 /** The tool. Returns {text} or {refused}. */
 export async function sitePictures(s, items, {note, colour}) {

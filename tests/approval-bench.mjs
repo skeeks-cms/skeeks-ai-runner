@@ -19,7 +19,7 @@ export const MODE = flag("mode") ?? (process.platform === "linux" ? "linux" : "n
 if (closed) mkdirSync(join(homedir(), "tmp"), {recursive: true, mode: 0o700});
 export const dir = mkdtempSync(join(closed ? join(homedir(), "tmp") : tmpdir(), "skeeks-ai-approval-test-"));
 process.on("exit", () => { try { rmSync(dir, {recursive: true, force: true}); } catch {} });
-export const ROOT = join(dir, "workspaces"), BRIDGE = randomBytes(24).toString("hex"), // New every time: the program of the package itself, this file too, is seen in the closed environment.
+export const ROOT = join(dir, "workspaces"), BRIDGE = flag("executor") ? readFileSync(flag("bridge-file"), "utf8").trim() : randomBytes(24).toString("hex"), // New every time: the program of the package itself, this file too, is seen in the closed environment.
   MARK = "МЕТКА-CRM-" + randomBytes(6).toString("hex"), CODED = Buffer.from(MARK).toString("base64");
 /** --engine=antigravity: the same orders through the adapter of Antigravity and its test double (fake-antigravity.mjs), under the name «test». */
 const agyLogin = join(dir, "agy-login", ".gemini", "antigravity-cli");
@@ -86,8 +86,8 @@ export const service = http.createServer(async (req, res) => {
         site: r.site, approval: r.auto ? "auto" : "ask", ...(r.confirmAll ? {confirmAll: true} : {}), ...(r.oldService ? {} : {journal: true}), siteDone: chat.done.filter(d => d.act.back?.state !== "done").map(({act, ...d}) => d),
         siteReverted: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["done", "partial"].includes(a.back?.state)).map(a => ({run: a.back.run, title: a.title, path: a.reported.path, number: a.reported.object, state: a.back.state, hidden: a.reported.way === "hide", reason: a.back.reason})),
         openActions: [...runs.values()].filter(x => x.chat === r.chat).flatMap(x => x.acts).filter(a => ["doing", "unknown"].includes(a.state))
-          .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)}))});
-      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: "test", engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
+          .map(a => ({ref: a.ref, tool: a.tool, title: a.title, id: a.args.id ?? null, beforeKey: a.beforeKey, wanted: a.wanted, age: Math.floor((Date.now() - a.at) / 1000)})), ...(r.start ?? {})});
+      case "get": return send(200, {id: r.chat, site_id: 6, ai_project_id: PROJECT, owner_id: 1, engine: chatEngine, engine_sessions: {}, catalog_revs: {}, history: chat.history, files: r.files ?? []});
       case "agentEvent": r.events.push(data.text); if (data.usage) (r.told ??= []).push({text: data.text, usage: data.usage}); return send(200, {cancel: r.cancel, notes: [], ...(r.enough ? {enough: true} : {})});
       case "agentHeartbeat": return send(200, {cancel: r.cancel, notes: data.acceptsNotes ? (r.notes ?? []).splice(0) : [], ...(r.enough ? {enough: true} : {})});
       case "agentBack": {
@@ -139,11 +139,13 @@ export const service = http.createServer(async (req, res) => {
   if (name === "index") return send(200, {success: true, tools: [{name: "cms_company_get", required_scope: "cms.company.read"}]});
   return send(200, {success: true, data: {id: 5, name: MARK}});
 });
-await new Promise(r => service.listen(0, "127.0.0.1", r));
+await new Promise(r => service.listen(Number(flag("service-port")) || 0, "127.0.0.1", r));
 export const SERVICE = "http://127.0.0.1:" + service.address().port;
 
 // ---------- the executor ----------
-export const PORT = 21000 + Math.floor(Math.random() * 900), EXEC = "http://127.0.0.1:" + PORT;
+export const PORT = 21000 + Math.floor(Math.random() * 900), EXEC = flag("executor") ?? "http://127.0.0.1:" + PORT;
+/** --executor=<url> --bridge-file=<key> --service-port=<port>: an executor that works already and knows this service (client-bench.mjs); its settings are its own. */
+export const PROJECT = Number(flag("project")) || 6;
 export const keyFile = join(dir, "bridge.key"), configFile = join(dir, "executor.json");
 writeFileSync(keyFile, BRIDGE);
 try { chmodSync(keyFile, 0o600); } catch {}
@@ -164,8 +166,17 @@ const settings = () => writeFileSync(configFile, JSON.stringify({...generator,
 }));
 export const journal = [];
 export let executor;
-export async function start() {
+/** `more` — a real engine instead of the test double (client-bench.mjs): sections of the settings and `engineOf`, the engine of every chat. */
+let chatEngine = "test";
+export async function start(more = null) {
+  if (flag("executor")) { chatEngine = more?.engineOf ?? chatEngine; await waitFor(() => fetch(EXEC + "/health/live").then(r => r.ok, () => false), 15000, "the executor answers"); return; }
   settings();
+  if (more) {
+    const {engineOf, ...own} = more, config = JSON.parse(readFileSync(configFile, "utf8")), sandbox = own.sandbox ?? {}, linux = {...config.sandbox.linux, ...sandbox.linux};
+    chatEngine = engineOf ?? chatEngine;
+    linux.readOnlyPaths = [...config.sandbox.linux.readOnlyPaths, ...(sandbox.linux?.readOnlyPaths ?? [])];
+    writeFileSync(configFile, JSON.stringify({...config, ...own, runs: {...config.runs, ...own.runs}, browser: own.browser ?? config.browser, sandbox: {...config.sandbox, ...sandbox, linux}}));
+  }
   executor = spawn(process.execPath, [BIN, "serve", "--config", configFile], {stdio: ["ignore", "pipe", "pipe"]});
   for (const stream of [executor.stdout, executor.stderr]) stream.setEncoding("utf8").on("data", d => journal.push(...d.split("\n").filter(Boolean)));
   await waitFor(() => fetch(EXEC + "/health/live").then(r => r.ok, () => false), 60000, "the executor listens");
@@ -185,9 +196,9 @@ export function order(text, {site = "rosa", auto = true, chat = null, ...extra} 
 export async function deliver(r, extra = {}) {
   r.lease = randomBytes(32).toString("base64url");
   const crm = r.crmKey && !r.revert;
-  const targets = [...(crm ? [{kind: "crm", url: SERVICE, key: r.crmKey}] : []), {kind: "site", url: sites.origin(r.code), key: r.siteKey}];
+  const targets = [...(crm ? [{kind: "crm", url: SERVICE, key: r.crmKey}] : []), ...(r.noSite ? [] : [{kind: "site", url: sites.origin(r.code), key: r.siteKey}])];
   const response = await fetch(EXEC + "/runs", {method: "POST", headers: {"content-type": "application/json", authorization: "Bearer " + r.link, "x-skeeks-ai-bridge": BRIDGE},
-    body: JSON.stringify({version: r.revert ? 4 : r.auto ? 3 : 2, ...(r.revert ? {action: "revert"} : r.auto ? {approval: "auto"} : {}), run: r.id, chat: r.chat, lease: r.lease, project: {kind: "project", id: 6}, workspace: {project: 6, chat: r.chat, mode: "project"}, targets, timeLimitSeconds: 600, ...extra})});
+    body: JSON.stringify({version: r.revert ? 4 : r.auto ? 3 : 2, ...(r.revert ? {action: "revert"} : r.auto ? {approval: "auto"} : {}), run: r.id, chat: r.chat, lease: r.lease, project: {kind: "project", id: PROJECT}, workspace: {project: PROJECT, chat: r.chat, mode: "project"}, targets, timeLimitSeconds: 600, ...extra})});
   return {status: response.status, body: await response.json()};
 }
 export const ended = r => waitFor(() => r.finish, 80000, "the end of run " + r.id + ": " + r.message.slice(0, 90));

@@ -21,7 +21,7 @@ import {passRefusal, passesOffered, seenPage, unbounded} from "./passes.mjs";
 import {siteStyle, stylesSchema} from "./style.mjs";
 import {planSchemaOf, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
-import {picturesSchema, sitePictures, withPictures} from "./site-pictures.mjs";
+import {picturesSchema, picturesSpent, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
 import {draftScripts, scriptAlone, scriptsWait, withScripts} from "./page-scripts.mjs";
 import {replaceEverywhere, replaceSchema} from "./everywhere.mjs";
@@ -336,6 +336,7 @@ export function runTools(s) {
         if (s.building && s.brief?.pictures) return refuse(s.brief.pictures === "made" ? "Картинки для сайта закажи одним вызовом site_pictures: так они выйдут в одной манере." : "Для этого сайта картинки не создаются: нарисуй предмет кодом, <svg class=\"drawing\">.");
         const images = s.options.images;
         if (!images) return refuse("Создание картинок на исполнителе не настроено. Не ставь программы для рисования и не отправляй описание на сторонние сайты: скажи сотруднику, что картинку сейчас создать нельзя, и опиши, какой она должна быть.");
+        if (picturesSpent(s)) return refuse("Картинки на сегодня закончились, завтра их снова можно создавать. Не ищи обходных путей (программы для рисования, сторонние сайты): скажи об этом сотруднику и сделай остальное.");
         const unavailable = images.unavailable();
         if (unavailable) return refuse("Создание картинок сейчас недоступно (" + unavailable + "). Не ищи обходных путей: скажи сотруднику, что картинку создать не удалось.");
         if (!s.workspace) return refuse("У поручения нет рабочей папки: картинку некуда положить.");

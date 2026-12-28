@@ -61,7 +61,7 @@ export async function createFolderEngine(kind, options = {}) {
     id: options.id ?? adapter.id ?? kind,
     auth, network: options.network === false ? false : {allow: options.network?.allow ?? []},
     programCost: options.programCost ?? auth.type === "none",
-    context: options.context ?? {}, limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
+    context: options.context ?? {}, blind: options.blind ?? null, limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
     version() {
       if (!adapter.versionCommand) return "встроенная программа";
       const [command, ...args] = adapter.versionCommand;

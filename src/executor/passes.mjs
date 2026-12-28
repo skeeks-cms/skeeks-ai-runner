@@ -381,7 +381,8 @@ export async function runPasses(s, kit, answer = "") {
         await pass(async again => {
           if (!s.siteChanged?.has("/")) return ["главная страница не записана на сайт"];
           const now = await checked(s, ["/"], LATER), wrong = [...(now?.errors ?? []).map(said), ...await unseen(s), ...(looked(s) ? [] : ["после последней правки ты не посмотрел первый экран на телефоне и компьютере (browser_check, site_path \"/\")"])];
-          if (again || wrong.length || left(s) < PASS_LIMITS.seconds.review) return wrong;
+          // A model without sight has nothing to look with: the checks by the program stay (sight.mjs).
+          if (again || wrong.length || s.blind || left(s) < PASS_LIMITS.seconds.review) return wrong;
           // A short look before everything else is built on it.
           run.event("Смотрю на первый экран свежим взглядом", "tool");
           const seen = await calmly(s, async () => { const shots = await shotsOf(s, [{path: "/", name: "Главная"}]); return shots?.length ? lookAt(shots.map(firstOnly), await words(), {kind: "first", least: 0, letters: lettersOf(s), art: artOf(s)}, kit.aside) : null; });
@@ -419,7 +420,7 @@ export async function runPasses(s, kit, answer = "") {
       case "review": {
         p.round ||= 1;
         if (run.enough) p.enough = true;
-        if (p.enough || left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
+        if (p.enough || s.blind || left(s) < PASS_LIMITS.seconds.review || p.round > levelOf(s).rounds) { await go("end"); break; }
         run.event(TITLES.review + (p.round > 1 ? ", круг " + p.round : ""), "step");
         const {light} = levelOf(s);
         const seen = await calmly(s, async () => { s.passShots = await shotsOf(s, pagesOf(s), {all: unbounded(s)}); return s.passShots?.length && !run.enough ? lookAtAll(s.passShots, await words(), {kind: "full", least: p.round > 1 ? 0 : 3, letters: lettersOf(s), common: (s.common ?? []).map(c => c.question), asked: p.questions ?? [], art: artOf(s)}, kit.aside) : null; });
