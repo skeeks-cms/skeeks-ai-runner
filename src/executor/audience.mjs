@@ -33,6 +33,14 @@ const CLIENT = [
   [/Сотрудник/g, "Пользователь"], [/сотрудник/g, "пользователь"],
 ];
 
+/** Why a picture was not made, for a client: no name of the program or of a subscription; when a limit is over, the time stays. */
+export function pictureText(reason, text, title) {
+  if (["login", "unavailable"].includes(reason)) return "Создание картинок временно недоступно. Попробуйте позже.";
+  return String(text ?? "").split(title).join("генератор")
+    .replace(/лимит (?:подключения, через которое|модели, через которую) создаются картинки, исчерпан\./, "создание картинок сейчас на паузе.")
+    .replace(/на подключении, через которое создаются картинки, закончились средства или оно не оплачено\./, "создание картинок временно недоступно.");
+}
+
 export function audienceOf(job, log, run) {
   const value = job?.audience;
   if (value === undefined || value === null) return "employee";

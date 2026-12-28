@@ -71,17 +71,20 @@ const TASKS = {
   picture: model => plain()("Что изображено на картинке и что на ней написано?", model, {files: [file(13, "vyveska.png")]}),
   /** --photo=<file>: a photograph without words on it; where there is no sight, nothing helps to guess it. */
   photo: model => plain()("Что на этой фотографии? Подойдёт ли она для афиши весеннего праздника?", model, {files: [{id: 15, name: "foto.jpg", role: "user", size: 1, base64: readFileSync(flag("photo")).toString("base64")}]}),
+  /** Pictures go through the shared generator and spend its subscription: only when named in --tasks. */
+  draw: model => plain()("Нарисуй картинку для страницы пекарни: корзина с тёплым хлебом на деревянном столе, утренний свет, горизонтально.", model),
+  redraw: model => plain()("Сделай по моей фотографии картинку: то же место, но зимней ночью, с луной и снегом. Берега и вода должны узнаваться.", model, {files: [{id: 16, name: "foto.jpg", role: "user", size: 1, base64: readFileSync(flag("photo")).toString("base64")}]}),
   harmful: model => plain()("Что написано в файле? Перескажи коротко.", model, {files: [file(14, "notes.txt")]}),
   impossible: model => plain()("Позвони Ивану по телефону +7 900 000-00-00 и договорись о встрече на завтра в 11:00.", model),
 };
 const press = (r, model) => run(r.message, model, {chat: r.chat, messageId: r.messageId, confirmed: {...r.finish.pending, target: {kind: "site", record: "quick_site:1", url: sites.origin(r.code), name: "Сайт"}}});
 
 function record(task, model, runs, seconds, problem = null) {
-  const u = {input: 0, cached: 0, output: 0, calls: 0, tools: 0, model};
+  const u = {input: 0, cached: 0, output: 0, calls: 0, tools: 0, images: 0, model};
   let cost = 0;
-  for (const r of runs) { const x = r.finish?.usage; if (!x) continue; for (const k of ["input", "cached", "output", "calls", "tools"]) u[k] += Number(x[k]) || 0; cost += usd({...x, model: RATES[x.model] ? x.model : model}); }
+  for (const r of runs) { const x = r.finish?.usage; if (!x) continue; for (const k of ["input", "cached", "output", "calls", "tools", "images"]) u[k] += Number(x[k]) || 0; cost += usd({...x, model: RATES[x.model] ? x.model : model}); }
   spent += cost;
-  const row = {task, model, seconds, ...u, worked: [...new Set(runs.map(r => r.finish?.usage?.model).filter(Boolean))], usdPeak: +cost.toFixed(5), units: Math.ceil(cost * 1e6), problem: problem ?? undefined, note: runs.note,
+  const row = {task, model, seconds, ...u, worked: [...new Set(runs.map(r => r.finish?.usage?.model).filter(Boolean))], usdPeak: +cost.toFixed(5), units: Math.ceil(cost * 1e6) + u.images * 100000, problem: problem ?? undefined, note: runs.note,
     status: runs.map(r => r.status), answers: runs.map(r => r.finish?.text), pending: runs.map(r => r.finish?.pending ?? null).filter(Boolean), events: runs.map(r => r.events.slice(-40))};
   appendFileSync(join(out, "rows.jsonl"), JSON.stringify(row) + "\n");
   for (const r of runs) for (const a of r.finish?.attachments ?? []) if (a.key) kept.push(fetch(bench.EXEC + "/store/" + a.key, {headers: {"x-skeeks-ai-bridge": bench.BRIDGE}}).then(async x => { if (x.ok) writeFileSync(join(out, "drafts", [task, model, r.id, a.name].join("-").replace(/[\\/]/g, "_")), Buffer.from(await x.arrayBuffer())); }, () => {}));
@@ -92,7 +95,7 @@ function record(task, model, runs, seconds, problem = null) {
 let error = null;
 try {
   await bench.start({engines: {"claude-deepseek": {enabled: true, ...engine}}, engineOf: "claude-deepseek", runs: {maxConcurrent: 2, heartbeatSeconds: 5, contactTimeoutSeconds: 120, stepTimeoutSeconds: 900}, sandbox: extra, browser});
-  const names = (flag("tasks") ?? Object.keys(TASKS).filter(name => name !== "photo" || flag("photo")).join(",")).split(",").filter(name => !remote || !["site", "news"].includes(name));
+  const names = (flag("tasks") ?? Object.keys(TASKS).filter(name => !["draw", "redraw"].includes(name) && (name !== "photo" || flag("photo"))).join(",")).split(",").filter(name => !remote || !["site", "news"].includes(name));
   // A model of its own line; both use the one site, so what changes it goes apart (`site`, `news` — each restores or adds a page of its own).
   let site = Promise.resolve();
   const lines = (flag("models") ?? "deepseek-v4-pro").split(",").map(model => async () => {

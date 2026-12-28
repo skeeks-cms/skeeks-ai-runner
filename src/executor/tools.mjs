@@ -7,6 +7,7 @@ import {cleanPath, resolveInside, openFile} from "./workspace/paths.mjs";
 import {mkdir, writeFile} from "node:fs/promises";
 import {dirname} from "node:path";
 import {human} from "./workspace/storage.mjs";
+import {pictureText} from "./audience.mjs";
 import {ImageFailure} from "./images.mjs";
 import {ASPECTS, EXTENSIONS, imageInfo} from "../images/index.mjs";
 import {brief} from "../folder/index.mjs";
@@ -21,7 +22,7 @@ import {passRefusal, passesOffered, seenPage, unbounded} from "./passes.mjs";
 import {siteStyle, stylesSchema} from "./style.mjs";
 import {planSchemaOf, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
-import {picturesSchema, picturesSpent, sitePictures, withPictures} from "./site-pictures.mjs";
+import {noPicturesWhy, picturesSchema, picturesSpent, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
 import {draftScripts, scriptAlone, scriptsWait, withScripts} from "./page-scripts.mjs";
 import {replaceEverywhere, replaceSchema} from "./everywhere.mjs";
@@ -336,7 +337,7 @@ export function runTools(s) {
         if (s.building && s.brief?.pictures) return refuse(s.brief.pictures === "made" ? "Картинки для сайта закажи одним вызовом site_pictures: так они выйдут в одной манере." : "Для этого сайта картинки не создаются: нарисуй предмет кодом, <svg class=\"drawing\">.");
         const images = s.options.images;
         if (!images) return refuse("Создание картинок на исполнителе не настроено. Не ставь программы для рисования и не отправляй описание на сторонние сайты: скажи сотруднику, что картинку сейчас создать нельзя, и опиши, какой она должна быть.");
-        if (picturesSpent(s)) return refuse("Картинки на сегодня закончились, завтра их снова можно создавать. Не ищи обходных путей (программы для рисования, сторонние сайты): скажи об этом сотруднику и сделай остальное.");
+        if (picturesSpent(s)) return refuse(noPicturesWhy(s) + " Картинка не создана. Не ищи обходных путей (программы для рисования, сторонние сайты): скажи об этом сотруднику и сделай остальное.");
         const unavailable = images.unavailable();
         if (unavailable) return refuse("Создание картинок сейчас недоступно (" + unavailable + "). Не ищи обходных путей: скажи сотруднику, что картинку создать не удалось.");
         if (!s.workspace) return refuse("У поручения нет рабочей папки: картинку некуда положить.");
@@ -366,7 +367,7 @@ export function runTools(s) {
           if (!(error instanceof ImageFailure)) throw error;
           const seconds = error.seconds ?? Math.round((Date.now() - started) / 1000);
           // A generator that is not signed in or does not start is the studio's matter: a client is told only that it is away.
-          const why = s.audience === "client" && ["login", "unavailable"].includes(error.reason) ? "Создание картинок временно недоступно. Попробуйте позже." : error.message;
+          const why = s.audience === "client" ? pictureText(error.reason, error.message, images.provider.title) : error.message;
           run.event("Картинка не создана за " + seconds + " с: " + brief(why, 300), "tool");
           return refuse(why + " Не ищи обходных путей (программы для рисования, сторонние сайты): скажи сотруднику, что картинка не создана и почему.");
         }

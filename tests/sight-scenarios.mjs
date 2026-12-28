@@ -6,6 +6,7 @@
  */
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
+import {pictureText} from "../src/executor/audience.mjs";
 import * as bench from "./approval-bench.mjs";
 import {BLIND_LINES, BLIND_NOTE, isBlind, normalizeBlind, withoutPictures} from "../src/folder/sight.mjs";
 
@@ -16,10 +17,10 @@ try {
   ok(isBlind("claude", "other", ["other"]) && !isBlind("claude", "deepseek-v4-pro", []), "the settings say it for others and take it back");
   const problems = [];
   ok(normalizeBlind(undefined, "x", problems) === null && normalizeBlind(["a"], "x", problems).length === 1 && !problems.length && ["a", {}, [1], [""]].every(bad => normalizeBlind(bad, "x", problems) === null) && problems.length === 4, "a wrong list is named");
-  const [picture, words, plain] = withoutPictures([{name: "a", call: async () => ({text: "{\"width\":390}", image: "AAAA", isError: false})}, {name: "b", call: async () => ({text: "x", isError: true})}, {name: "c", call: async () => "строка"}]);
+  const [picture, worded, plain] = withoutPictures([{name: "a", call: async () => ({text: "{\"width\":390}", image: "AAAA", isError: false})}, {name: "b", call: async () => ({text: "x", isError: true})}, {name: "c", call: async () => "строка"}]);
   const seen = await picture.call({});
   ok(!("image" in seen) && seen.text.startsWith("{\"width\":390}") && seen.text.includes(BLIND_NOTE) && picture.name === "a", "the measurements stay, the picture is replaced with words");
-  ok((await words.call({})).text === "x" && await plain.call({}) === "строка", "an answer without a picture is not touched");
+  ok((await worded.call({})).text === "x" && await plain.call({}) === "строка", "an answer without a picture is not touched");
 
   bench.pictures();
   await bench.start({engines: {test: {enabled: true, mode: "folder", network: false, blind: ["slepaya"]}}});
@@ -35,8 +36,16 @@ try {
   ok(prompt(blind).includes(BLIND_LINES[1]) && !prompt(sees).includes(BLIND_LINES[1]), "the prompt says it to the one that does not see, and to nobody else");
   // Pictures a day (agentStart.pictures): the same start of a run says it.
   const draw = async pictures => { const r = order(call("image_generate", {prompt: "кофейня"}), {auto: false, start: {audience: "client", ...pictures}}); await deliver(r); return ended(r).then(() => r); };
-  const [none, some, free] = [await draw({pictures: {left: 0}}), await draw({pictures: {left: 2}}), await draw({})];
-  ok(none.finish.text.includes("закончились") && !none.finish.usage.images && some.finish.usage.images === 1 && free.finish.usage.images === 1, "no pictures left for today: refused before the generator; with some left or without a number it draws");
+  const [none, some, free] = [await draw({pictures: {left: 0, why: "Юнитов на картинку не хватает: одна стоит 100 тыс."}}), await draw({pictures: {left: 2}}), await draw({})];
+  ok(none.finish.text.includes("Юнитов на картинку не хватает") && none.status === "succeeded" && !none.finish.usage.images && some.finish.usage.images === 1 && free.finish.usage.images === 1, "no pictures left for today: refused before the generator; with some left or without a number it draws");
+  const over = order(call("image_generate", {prompt: "FAKE:limit"}), {auto: false, start: {audience: "client"}});
+  await deliver(over);
+  await ended(over);
+  ok(over.status === "succeeded" && !over.finish.usage.images && /создание картинок сейчас на паузе/.test(over.finish.text) && !/codex|подключени/i.test(over.finish.text), "the limit of the generator is over: said plainly, not counted as a picture, the order itself goes on to its end");
+  const title = "Codex (подписка ChatGPT)", bad = /codex|chatgpt|подписк|подключени|модел/i;
+  const words = [["refused", "Картинка не создана: лимит подключения, через которое создаются картинки, исчерпан. Попробуйте снова после 18:40 по московскому времени."], ["refused", "Картинка не создана: лимит модели, через которую создаются картинки, исчерпан. Попробуйте снова позже."],
+    ["refused", "Картинка не создана: на подключении, через которое создаются картинки, закончились средства или оно не оплачено."], ["timeout", "Картинка не создана: " + title + " не уложился в 300 с."], ["login", "Создание картинок недоступно: нет входа " + title + " на машине исполнения."]].map(([reason, text]) => pictureText(reason, text, title));
+  ok(words.every(text => !bad.test(text)) && words[0].includes("18:40") && /300 с/.test(words[3]), "a picture that has failed, in the words of a client: no program and no subscription, the time stays: " + words[0]);
   console.log("OK: " + bench.checks + " checks");
 } catch (failure) { error = failure; }
 finally { await bench.over(error); }

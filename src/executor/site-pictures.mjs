@@ -109,11 +109,12 @@ async function fallback(s, why) {
     : "Первый экран — " + (b.look?.hero?.say ?? "на буквах и цвете") + ". Обойдись фото человека, буквами и цветом.");
 }
 /**
- * The service has a number of pictures of its own for the day (agentStart.pictures.left, cms-ai-service «Клиенты на ключе API»): clients draw with the studio's connection.
- * Without the field there is no number. An order of several pictures begun before the end is finished.
+ * How many pictures the service lets this run make (agentStart.pictures: {left, why}, cms-ai-service «Картинки клиентов»): clients draw with the studio's connection. What
+ * bounds it — the day, the person, his units — the service knows and says in `why`. Without the field there is no number. An order of several pictures begun before the end is finished.
  */
 export const picturesSpent = s => Number.isInteger(s.picturesLeft) && (Number(s.usage?.images) | 0) >= s.picturesLeft;
-export const picturesUnavailable = s => picturesSpent(s) ? "картинки на сегодня закончились, завтра их снова можно создавать" : !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;
+export const noPicturesWhy = s => s.picturesWhy || "Больше картинок в этом поручении создать нельзя.";
+export const picturesUnavailable = s => picturesSpent(s) ? noPicturesWhy(s).replace(/\.$/, "") : !s.options.images ? "создание картинок не настроено" : s.options.images.unavailable() ? "создание картинок временно недоступно" : null;
 
 /** The tool. Returns {text} or {refused}. */
 export async function sitePictures(s, items, {note, colour}) {

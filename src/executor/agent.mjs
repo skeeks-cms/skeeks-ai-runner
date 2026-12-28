@@ -560,6 +560,7 @@ export async function work(run, {engines, options, workspaces = null}) {
   s.site = siteContext(job.site);
   s.siteDone = Array.isArray(job.siteDone) ? job.siteDone : [];
   s.picturesLeft = Number.isInteger(job.pictures?.left) ? Math.max(0, job.pictures.left) : null;
+  s.picturesWhy = typeof job.pictures?.why === "string" ? job.pictures.why.slice(0, 300) : null;
   s.siteReverted = Array.isArray(job.siteReverted) ? job.siteReverted : [];
   if (run.auto) {
     // The service gives none of these to a run without the CRM; were it wrong, the engine still would not get them.
