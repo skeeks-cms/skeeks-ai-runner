@@ -15,6 +15,7 @@ import {createLog} from "../src/executor/log.mjs";
 import {createSandbox, normalizeSandbox} from "../src/executor/sandbox/index.mjs";
 import {loginBack, loginIn} from "../src/executor/login.mjs";
 import {createFolderEngine} from "../src/folder/index.mjs";
+import {claudeFolder} from "../src/folder/claude.mjs";
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let checks = 0;
@@ -193,6 +194,14 @@ try {
   ok(!JSON.stringify(executor.readiness()).includes("amounts"), "HTTP: состояние службы без ключа об остатках не говорит");
   executor.runs.clear(); executor.drain();
   ok((await post("bridge"))[1].reason === "draining", "HTTP: перед перезапуском проверок нет");
+
+  // Claude Code reports a refusal as an answer and one turn, both without tokens: counted as a call, it costs the person the least units of a run for nothing.
+  const callsOf = events => { const reader = claudeFolder({}).reader({}); return events.flatMap(e => reader.push(JSON.stringify(e))).filter(e => e.type === "usage").reduce((sum, e) => sum + e.calls, 0); };
+  const said = (id, input, output) => ({type: "assistant", message: {id, model: "m", content: [{type: "text", text: "x"}], usage: {input_tokens: input, output_tokens: output}}});
+  const over = (turns, input, output, more) => ({type: "result", subtype: "success", session_id: "s", num_turns: turns, usage: {input_tokens: input, output_tokens: output}, ...more});
+  const no = {is_error: true, api_error_status: 402, result: "API Error: 402 Insufficient Balance"};
+  ok(callsOf([said("e", 0, 0), over(1, 0, 0, no)]) === 0, "Claude Code: отказ на первом обращении — ни одного обращения к модели, платить не за что");
+  ok(callsOf([said("a", 10, 5), over(1, 10, 5)]) === 1 && callsOf([said("a", 10, 5), said("e", 0, 0), over(1, 10, 5, no)]) === 1, "Claude Code: обычный ответ и отказ посреди работы считаются как раньше");
 
   const text = lines.join("\n");
   ok(!/SECRET|sk-secret|12\.34|0\.12|eyJ|example\.org|amounts/.test(text) && lines.some(l => l.includes('"limits.checked"')), "журнал: ключа, сумм и слов поставщика нет, итог проверки есть", lines.filter(l => /SECRET|sk-secret|12\.34|eyJ/.test(l)).slice(0, 2));

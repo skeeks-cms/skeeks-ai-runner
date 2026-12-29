@@ -71,7 +71,7 @@ node tests/passes-scenarios.mjs       # 123 с --playwright=<модуль>, ча
 node tests/replace-scenarios.mjs     # 40: правка одного значения по всему сайту — правила полей, места, кнопка, изменённая страница, остановка, возврат
 node tests/script-scenarios.mjs       # 25 (--part=write), с --playwright ещё 9 (--part=look): скрипты страниц — метка, отказы, возврат, страница со скриптом и без
 node tests/revert-scenarios.mjs       # 60: возврат прежнего, сломанная страница, картинки (нужен Python с Pillow; общая заготовка — tests/approval-bench.mjs)
-node tests/limits-scenarios.mjs       # 81; в закрытой среде Linux (SKAI_SANDBOX=linux) 80: остаток подключений без поручения, подставные поставщики и программы
+node tests/limits-scenarios.mjs       # 83; в закрытой среде Linux (SKAI_SANDBOX=linux) 82: остаток подключений без поручения, подставные поставщики и программы
 node tests/look-scenarios.mjs         # 20 без браузера; с --playwright=<модуль> 34: образцы и свой сайт гостя — что понято о странице, места, враждебная страница, журнал
 node tests/context-scenarios.mjs      # 26: окно модели, сжатие, большие обращения; codex-window-real.mjs --codex=<программа> 8 — настоящая Codex с подставной моделью, без входа
 node tests/web-scenarios.mjs          # 7 без браузера; с --playwright=<модуль> 23: просмотр сайтов через посредника
