@@ -1098,7 +1098,7 @@ try {
     await restart({quota: {diskFullPercent: 100}});
     // The place of a company (workspace/spaces.mjs): two runs at once, each within its own bound, together above the company's.
     const taken = await (await fetch(EXEC + "/workspaces/6/usage?fresh=1", {headers: {"x-skeeks-ai-bridge": KEY}})).json();
-    const space = {id: 1761, limit: taken.used + 6 * 1048576, projects: [6]};
+    const space = {id: 1761, limit: taken.used - taken.history + 6 * 1048576, projects: [6]};
     const [first, second, quiet] = await Promise.all([go(42, "#sleep=2 #fbig=big/a.bin:4000 #sleep=12", {chat: 3042, space}), go(43, "#sleep=2 #fbig=big/b.bin:4000 #sleep=12", {chat: 3043, space}), go(44, "#sleep=6", {chat: 3044, space})]);
     const stopped = [first, second].filter(r => r.status === "failed" && /^Место закончилось: занято .* на все проекты\..*Работа остановлена, сделанное осталось в черновике\.$/.test(r.finish.text));
     ok(stopped.length === 2 && committed(3042).includes("big/a.bin"), "two runs of a company grow above its place together: both are stopped while they work, what they made stays: " + first.finish.text);
