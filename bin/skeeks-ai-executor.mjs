@@ -117,11 +117,13 @@ async function check() {
   } else out("Браузер: выключен");
   if (config.images) {
     const images = await createImages(config.images, {});
-    const state = images.check(), c = config.images;
-    out("Картинки (image_generate): " + (state.ok ? "готово — " + images.provider.title + " " + state.version + ", вход из " + images.provider.auth.dir
+    const state = await images.check(), c = config.images;
+    if (images.provider.remote) out("Картинки (image_generate): " + (state.ok ? "готово — рисует студийный сервер " + c.settings.url : "не работает — " + state.problem + "; служба запустится, image_generate будет отказывать с этой причиной") + "; до " + c.parallel + " сразу, очередь " + c.queue);
+    else out("Картинки (image_generate): " + (state.ok ? "готово — " + images.provider.title + " " + state.version + ", вход из " + images.provider.auth.dir
       : "не работает — " + state.problem + "; служба запустится, image_generate будет отказывать с этой причиной") +
       "; " + (c.parallel > 1 ? "до " + c.parallel + " сразу" : "по одной") + ", срок " + c.timeoutSeconds + " с, память " + c.memoryMb + " МБ, очередь " + c.queue + (images.provider.network.allow.length ? "" : "; узлы поставщика не заданы (network.allow) — в закрытой среде генерация не дойдёт до него"));
   } else out("Картинки (image_generate): выключено — нет раздела images и движка Codex в режиме folder со входом по подписке");
+  if (config.draw) out("Рисование для других серверов: " + config.draw.clients.map(c => c.id + " (до " + c.parallel + " сразу)").join(", ") + "; свой ключ у каждого, открывает только рисование");
   if (config.workspaces) {
     const git = spawnSync(config.workspaces.git, ["--version"], {encoding: "utf8", timeout: 15000, windowsHide: true});
     out("Рабочие папки: " + config.workspaces.root + "; " + (git.error || git.status !== 0 ? "недоступны — не запускается " + config.workspaces.git : String(git.stdout).trim()));

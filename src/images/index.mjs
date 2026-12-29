@@ -16,12 +16,17 @@
  *   reader()                   → {push(line) → events, end() → events}: {type: "message"|"usage"|"error", …}
  *   failure(text, {limitUntil, scope}) → {text, login?} for a known refusal (no sign-in, a spent limit) or null
  *   limits(home)               → {limits, limitUntil, limitScope} the generation recorded, or null (optional)
+ *
+ * A provider that runs no program here (`remote: true`, executor.mjs — another executor of the studio) has instead of them
+ *   check()                    → a promise of {ok, version?, problem?, account?}
+ *   draw({prompt, references, aspect, maxBytes, limitSeconds, signal, onLimits, fail}) → {content, format, width, height, seconds, usage}
  */
-export const IMAGE_PROVIDERS = ["codex"];
+export const IMAGE_PROVIDERS = ["codex", "executor"];
 
 export async function createImageProvider(kind, options = {}) {
   switch (kind) {
     case "codex": return (await import("./codex.mjs")).codexImages(options);
+    case "executor": return (await import("./executor.mjs")).executorImages(options);
     default: throw new Error("Неизвестный поставщик картинок: " + kind);
   }
 }

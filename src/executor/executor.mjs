@@ -12,6 +12,7 @@ import {startSandbox} from "./sandbox/index.mjs";
 import {probeTools} from "./sandbox/tools.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
 import {createImages} from "./images.mjs";
+import {createDraw} from "./draw.mjs";
 import {codeRevision} from "./revision.mjs";
 import {deliveryTargets} from "./targets.mjs";
 import {createWebView} from "./web-view.mjs";
@@ -149,6 +150,9 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     tools,
   };
 
+  // Pictures for another executor of the studio, by a key that opens nothing else (draw.mjs).
+  const draw = config.draw && images ? createDraw({config: config.draw, images, root: config.workspaces.root, version: code.version, log}) : null;
+
   // A site a guest likes (sample-look.mjs): the talk's own look, after the runs.
   const look = talk && config.talk.look && options.webView ? createSampleLook({config: config.talk.look, talk, webView: options.webView, unavailable: () => browserUnavailable(options.browser), log}) : null;
 
@@ -216,7 +220,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     return {run: id, state: "unknown"};
   }
 
-  function readiness() {
+  function readiness(backup) {
     const engines = {};
     for (const id of Object.keys(config.engines)) engines[id] = problems[id] ? "недоступен: " + problems[id] : "готов";
     for (const [id] of loaded) engines[id] ??= "готов";
@@ -227,6 +231,9 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       // Every service: its name, its CRM and its share — never a key.
       services: services.map(s => ({id: s.id, url: s.url, main: s.main || undefined, runs: runsOf(s), maxConcurrent: s.maxConcurrent})),
       disk: main?.storage.disk ? {percent: main.storage.disk.percent, limit: main.storage.disk.limit} : undefined,
+      // The last backup, for the CRM to see that it is late; null — none is set up. No name of the store, no path.
+      backup: backup === undefined ? undefined : backup === null ? null : {at: backup.at ?? null, ok: backup.ok === true},
+      draw: draw ? draw.state() : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
       images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem,
@@ -263,7 +270,18 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       return send(403, {error: "Адрес не допущен."});
     }
     if (req.method === "GET" && url.pathname === "/health/live") return send(200, {status: "ok"});
-    if (req.method === "GET" && url.pathname === "/health/ready") { const r = readiness(); return send(r.status === "ready" ? 200 : 503, r); }
+    if (req.method === "GET" && url.pathname === "/health/ready") {
+      images?.provider.remote && images.unavailable();
+      const answer = backup => { const r = readiness(backup); send(r.status === "ready" ? 200 : 503, r); };
+      const main = folders.get(primary.id) ?? [...folders.values()][0] ?? null;
+      // Set up but not made yet — «none so far», not «unknown».
+      return config.backup === undefined ? answer(undefined) : config.backup === null || !main ? answer(null) : void main.storage.backupState().then(state => answer(state ?? {at: null, ok: false}));
+    }
+    // Another executor, not a service: its key is no service's and opens only this.
+    if (draw && /^\/draw(\/|$)/.test(url.pathname)) {
+      draw.route(req, res, url, send, draining).catch(error => send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason}));
+      return;
+    }
     // The service is the one whose key the request carries; everything below sees only its runs and folders.
     const presented = req.headers["x-skeeks-ai-bridge"];
     const service = services.filter(s => sameKey(presented, s.bridgeKey))[0];
@@ -326,7 +344,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
     })().catch(error => send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя."}));
   }
 
-  return {accept, status, readiness, drain, handler, runs, services, code, get draining() { return draining; }};
+  return {accept, status, readiness, drain, handler, runs, services, code, draw, get draining() { return draining; }};
 }
 
 /**
@@ -362,7 +380,7 @@ export async function serve({config, log}) {
   let images = null;
   if (config.images) {
     images = await createImages(config.images, {sandbox, log});
-    images.unavailable();
+    if (images.provider.remote) await images.refresh(); else images.unavailable();
     if (images.state.ok) log.info("images.ready", {provider: images.provider.id, version: images.state.version});
     else log.error("images.unavailable", {provider: images.provider.id, problem: images.state.problem});
   }
@@ -409,6 +427,7 @@ export async function serve({config, log}) {
     stopping = true;
     log.info("executor.stopping", {signal});
     await executor.drain();
+    executor.draw?.close();
     for (const ws of workspaces.values()) ws.storage.stop();
     server.close();
     tlsServer?.close();

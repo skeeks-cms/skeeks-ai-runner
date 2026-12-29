@@ -6,6 +6,7 @@ import {normalizeWorkspaces} from "./workspace/store.mjs";
 import {normalizeSandbox, hostRule} from "./sandbox/config.mjs";
 import {normalizeBackup} from "./backup.mjs";
 import {normalizeImages} from "./images.mjs";
+import {normalizeDraw} from "./draw.mjs";
 import {normalizeSites, siteHost} from "./targets.mjs";
 import {normalizeWeb} from "./web-view.mjs";
 import {normalizeCheck} from "./site-check.mjs";
@@ -373,7 +374,9 @@ export function normalize(raw, base = process.cwd()) {
     config.engines[id] = engine;
   }
   // The shared picture generator of every engine (images.mjs, the image_generate tool); null — the tool refuses.
-  config.images = normalizeImages(raw.images, config.engines, value => expand(value, base), problems);
+  config.images = normalizeImages(raw.images, config.engines, value => expand(value, base), problems, secretFile);
+  // Drawing for the executors of the studio that have no subscription of their own (draw.mjs); null — nobody.
+  config.draw = normalizeDraw(raw.draw, config, value => expand(value, base), problems, secretFile);
   // A talk with a guest without an engine (talk.mjs); null — POST /talk answers 404, as an executor that does not know it.
   config.talk = normalizeTalk(raw.talk, config.sandbox.gateway.providers, problems);
   if (!Object.keys(config.engines).length) problems.push("engines — не включён ни один движок (enabled: true)");

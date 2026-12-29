@@ -22,6 +22,9 @@ import {masked} from "./mask.mjs";
  * - the result is found and checked by its bytes (PNG, JPEG, WebP), never trusted by the provider's word;
  * - refusals told as they are (no sign-in, a spent limit, the time, no file) with the tail of the provider's
  *   output in the executor's journal, not in the answer.
+ *
+ * A machine without a subscription has its pictures drawn by the studio's one (provider `executor`, src/images/executor.mjs): the same line, limits
+ * and refusals here, the launch there (draw.mjs).
  */
 const IMAGE_FILE = /\.(png|jpe?g|webp)$/i;
 
@@ -36,7 +39,7 @@ const int = (value, fallback, min, max, label, problems) => {
  * folder mode signed in by a subscription exists: its program, sign-in folder and provider hosts are used. Off —
  * `enabled: false`, or nothing to take them from (the tool then refuses with that reason).
  */
-export function normalizeImages(raw, engines, expand, problems) {
+export function normalizeImages(raw, engines, expand, problems, secretFile = null) {
   if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) { problems.push("images — объект настроек инструмента картинок"); return null; }
   const r = raw ?? {};
   if (r.enabled === false) return null;
@@ -45,6 +48,7 @@ export function normalizeImages(raw, engines, expand, problems) {
   if (!IMAGE_PROVIDERS.includes(provider)) { problems.push("images.provider — один из поставщиков: " + IMAGE_PROVIDERS.join(", ")); return null; }
   const own = r[provider] ?? {};
   if (!own || typeof own !== "object" || Array.isArray(own)) { problems.push("images." + provider + " — объект настроек поставщика"); return null; }
+  if (provider === "executor") return {...remote(own, expand, problems, secretFile), ...limitsOf(r, problems)};
   // The engine to borrow the program and the sign-in from: named, or the first Codex engine in the folder mode with a subscription.
   let named = r.engine !== undefined ? engines[r.engine] ?? null : null;
   if (r.engine !== undefined && (!named || named.kind !== provider || named.mode !== "folder")) { problems.push("images.engine — ключ включённого движка " + provider + " в режиме folder"); named = null; }
@@ -78,13 +82,32 @@ export function normalizeImages(raw, engines, expand, problems) {
     // The connection whose limit the generator spends (agentFinish.limits): only when the sign-in is that engine's own.
     account: engine?.auth?.type === "subscription" && engine.auth.dir === authDir ? Object.keys(engines).find(key => engines[key] === engine) ?? null : null,
     provider, settings, engine: engine ? r.engine ?? Object.keys(engines).find(key => engines[key] === engine) : null,
+    ...limitsOf(r, problems),
+  };
+}
+
+const limitsOf = (r, problems) => ({
     timeoutSeconds: int(r.timeoutSeconds, 300, 30, 1800, "images.timeoutSeconds", problems),
     memoryMb: int(r.memoryMb, 700, 128, 65536, "images.memoryMb", problems),
     parallel: int(r.parallel, 3, 1, 6, "images.parallel", problems),
     queue: int(r.queue, 3, 0, 20, "images.queue", problems),
     queueWaitSeconds: int(r.queueWaitSeconds, 300, 5, 3600, "images.queueWaitSeconds", problems),
     maxMb: int(r.maxMb, 20, 1, 200, "images.maxMb", problems),
-  };
+});
+
+/** images.executor: {url, keyFile} — the studio's executor that draws for this one. The key goes as a header: https, or this machine and private networks. */
+function remote(own, expand, problems, secretFile) {
+  let url = "";
+  try {
+    const parsed = new URL(own.url), host = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!["http:", "https:"].includes(parsed.protocol)) throw Error();
+    if (parsed.protocol === "http:" && !/^(localhost|::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) problems.push("images.executor.url — нужен https://: ключ рисования по открытому http не отправляется");
+    url = parsed.origin;
+  } catch { problems.push("images.executor.url — адрес студийного исполнителя, например https://ai.example:18765"); }
+  const keyFile = typeof own.keyFile === "string" && own.keyFile ? expand(own.keyFile) : null;
+  if (!keyFile) problems.push("images.executor.keyFile — файл ключа рисования (у студийного исполнителя он же в draw.clients)");
+  return {provider: "executor", account: null, engine: null, settings: {url, key: keyFile ? secretFile?.(keyFile, "images.executor.keyFile", problems) ?? null : null,
+    pollMs: int(own.pollMs, 1500, 50, 30000, "images.executor.pollMs", problems), lostSeconds: int(own.lostSeconds, 60, 1, 600, "images.executor.lostSeconds", problems)}};
 }
 
 
@@ -97,11 +120,12 @@ export async function createImages(cfg, {sandbox, log = null}) {
   log ??= {debug() {}, info() {}, warn() {}, error() {}};
   const provider = await createImageProvider(cfg.provider, cfg.settings);
   const parallel = cfg.parallel ?? 1, line = [];
-  let active = 0;
+  let active = 0, asking = null;
   const images = {
     provider, config: cfg, state: null,
     /** {ok, version?, problem?}: the program answers its version and the sign-in file is there. */
     check() {
+      if (provider.remote) return provider.check();
       const version = provider.version();
       if (!version) return {ok: false, problem: "программа " + cfg.settings.bin + " не запускается"};
       const missing = provider.loginFiles.filter(name => !existsSync(join(provider.auth.dir, ...name.split("/"))));
@@ -110,8 +134,21 @@ export async function createImages(cfg, {sandbox, log = null}) {
     },
     /** The reason the generator cannot work now, or null; a failed check is repeated at most once a minute. */
     unavailable() {
+      if (provider.remote) {
+        // Asked in the background, never waited for: the last answer counts, and before the first one the picture itself will tell.
+        if (Date.now() - (images.state?.at ?? 0) > 60000) images.refresh();
+        return images.state && !images.state.ok ? images.state.problem : null;
+      }
       if (!images.state || (!images.state.ok && Date.now() - (images.state.at ?? 0) > 60000)) images.state = {...images.check(), at: Date.now()};
       return images.state.ok ? null : images.state.problem;
+    },
+    /** Asks a remote provider how it is; the one answer serves everybody who has asked meanwhile. */
+    refresh() {
+      return asking ??= Promise.resolve(images.check()).then(state => {
+        images.state = {...state, at: Date.now()};
+        if (provider.remote && state.ok) cfg.account = state.account;
+        return images.state;
+      }).finally(() => { asking = null; });
     },
     get waiting() { return active + line.length; },
     /**
@@ -138,9 +175,25 @@ export async function createImages(cfg, {sandbox, log = null}) {
         });
       }
       // The place goes straight to the next one in line.
-      try { return await launch(job, Date.now() - asked); } finally { const next = line.shift(); if (next) next(); else active--; }
+      try { return await (provider.remote ? order : launch)(job, Date.now() - asked); } finally { const next = line.shift(); if (next) next(); else active--; }
     },
   };
+
+  /** A picture of a remote provider: nothing is started or written here. */
+  async function order({prompt, references = [], aspect, runId, signal, onLimits}, waited) {
+    const problem = images.unavailable(), started = Date.now();
+    if (problem) throw new ImageFailure("Создание картинок недоступно: " + problem + ".", "unavailable");
+    log.info("image.started", {run: runId, provider: provider.id, references: references.length, waitedSeconds: Math.round(waited / 1000) || undefined});
+    const fail = (message, reason, more = {}) => {
+      const seconds = more.seconds ?? Math.round((Date.now() - started) / 1000);
+      log.warn("image.failed", {run: runId, provider: provider.id, reason, seconds, output: masked(message)});
+      if (["network", "unavailable"].includes(reason)) images.refresh();
+      return Object.assign(new ImageFailure(message, reason), {seconds, waited, usage: more.usage ?? null});
+    };
+    const made = await provider.draw({prompt, references, aspect, maxBytes: cfg.maxMb * 1048576, limitSeconds: cfg.queueWaitSeconds + cfg.timeoutSeconds, signal, onLimits, fail});
+    log.info("image.generated", {run: runId, provider: provider.id, seconds: made.seconds, format: made.format, width: made.width, height: made.height, bytes: made.content.length});
+    return {...made, bytes: made.content.length, waited, message: ""};
+  }
 
   async function launch({prompt, references = [], aspect, tmpRoot, projectId, runId, signal, onLimits}, waited) {
     const problem = images.unavailable();
