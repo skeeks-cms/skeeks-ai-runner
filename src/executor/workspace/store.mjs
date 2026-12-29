@@ -5,6 +5,7 @@ import {createGit, zsplit} from "./git.mjs";
 import {WorkspaceError, cleanPath, resolveInside, openFile, blobSha, kindOf, findLinks} from "./paths.mjs";
 import {Blobs} from "./blobs.mjs";
 import {Storage, normalizeStorage} from "./storage.mjs";
+import {Spaces} from "./spaces.mjs";
 import {Lifecycle} from "./lifecycle.mjs";
 import {Moves} from "./move.mjs";
 
@@ -95,6 +96,8 @@ export class Workspaces {
     this.locks = new Map();
     this.gates = new Map();
     this.storage = new Storage(this);
+    // The place of a company: all projects of a client's service together.
+    this.spaces = new Spaces(this);
     // Deleted chats, the project trash and its term, files moved in from the CRM database (step З1в-7).
     this.lifecycle = new Lifecycle(this);
     // Chats moved to another project.
@@ -102,8 +105,8 @@ export class Workspaces {
     // The store counts towards the project's quota; a put and the store's cleanup share the lock "s<project>".
     this.blobs = new Blobs(this.root, config.maxAttachmentBytes ?? 25 * MB, {
       lock: (key, fn) => this.lock(key, fn),
-      room: (project, bytes) => this.storage.room(project, bytes, "места для файла " + Math.max(1, Math.round(bytes / 1024)) + " КБ нет"),
-      added: (project, bytes) => this.storage.added(project, bytes),
+      room: (project, bytes, options) => this.storage.room(project, bytes, "места для файла " + Math.max(1, Math.round(bytes / 1024)) + " КБ нет", options),
+      failed: project => this.storage.cache.delete(project),
     });
   }
 
@@ -484,7 +487,9 @@ export class Workspaces {
       const close = () => { if (!closed) { closed = true; this.leave(chat, gate); } };
       return {
         descriptor: {project, chat, mode: "project", draftDir: p.draft, projectDir: p.current, engineDir, gitDir: p.draftGit, tmpDir: p.tmp,
-          limits: room.limits, quota: room.quota},
+          limits: room.limits, quota: room.quota,
+          // Asked while the engine works: null, or why it must stop — the place of the company is over (Spaces.overrun).
+          overrun: () => this.spaces.overrun(project, chat, room.chatBytes)},
         refreshed, interrupted, restored,
         /** Pictures of the shared generator this run already made in an earlier delivery (README, «Картинки», the count). */
         images,
@@ -622,6 +627,9 @@ export class Workspaces {
         if (unresolved.length) {
           return {state: "diverged", main, head, base, files: await this.describe(p.bare, base, main, overlap), unresolved};
         }
+        // The files stand twice from here on, in the project and in the draft: that is the company's place too.
+        const space = this.spaces.of(project);
+        if (space) await this.lock("space" + space.id, async () => this.spaces.room(space, selected.reduce((sum, c) => sum + (c.op === "delete" ? 0 : c.size), 0)));
         // A part of the draft: those files only, on top of the project; the draft keeps the rest (and its base).
         const partial = selected.length < mine.length;
         let fastForward = false;
@@ -818,7 +826,7 @@ export class Workspaces {
     if (content.length > this.config.maxFileBytes) throw new WorkspaceError(413, "Файл слишком большой для проекта.");
     // A file of the project or of a draft takes room in the project's quota (twice in the project: history and current/).
     await this.storage.room(project, content.length * (chat ? 1 : 2), "места для файла " + Math.max(1, Math.round(content.length / 1024)) + " КБ нет");
-    return this.change(project, chat, user, async (repo, workTree, tmp, treeish) => {
+    return this.taken(project, () => this.change(project, chat, user, async (repo, workTree, tmp, treeish) => {
       const current = await this.entry(repo, treeish, path);
       if (expect !== undefined && (expect === "" ? current !== null : current?.sha !== expect)) {
         throw new WorkspaceError(409, "Файл изменился с тех пор, как его открыли.", {sha: current?.sha ?? null});
@@ -835,7 +843,12 @@ export class Workspaces {
       await fs.rename(temp, abs);
       await this.git(repo, ["add", "--", literal(path)]);
       return "Загружено: " + path;
-    });
+    }));
+  }
+
+  /** A write its room has been taken for (Storage.room): one that fails gives it back. */
+  async taken(project, write) {
+    try { return await write(); } catch (error) { this.storage.cache.delete(project); throw error; }
   }
 
   /** Deletes a file or a folder in the project or in the chat's draft. */

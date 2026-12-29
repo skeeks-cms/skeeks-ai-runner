@@ -1,4 +1,5 @@
 import {WorkspaceError} from "./paths.mjs";
+import {Spaces} from "./spaces.mjs";
 
 /**
  * File operations of the executor for the service (README, «Файловые операции»). The executor's handler
@@ -26,7 +27,9 @@ import {WorkspaceError} from "./paths.mjs";
  *   GET    /trash[?project=…]                            projects in the trash (id, when, until when, chats, size)
  *   POST   /trash/{id}/restore                           a project back from the trash
  *
- * A full quota answers 507 {error, reason: "quota", scope: project|draft, used, quota}.
+ *   PUT    /spaces/{space}                               the place of a company {limit: bytes|null, projects: [number…]} → {used, limit, trash, trashUntil, free} (spaces.mjs)
+ *
+ * A full quota answers 507 {error, reason: "quota", scope: project|draft|space, used, quota}.
  */
 const ROUTE = /^\/workspaces\/([0-9]{1,12})(?:\/chats\/([0-9]{1,12}))?(?:\/(index|usage|files|archive|diff|transfer|refresh|trash|import|move))?$/;
 const TRASH = /^\/trash(?:\/([0-9]{1,12}-[0-9]{13})\/(restore))?$/;
@@ -54,6 +57,23 @@ const userOf = value => {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
+
+/** The place of a company (spaces.mjs): true when the request was its route. */
+export async function spaceRoute(workspaces, req, res, url, send) {
+  const match = /^\/spaces\/([0-9]{1,12})$/.exec(url.pathname);
+  if (!match || req.method !== "PUT") return false;
+  if (!workspaces) { send(503, {error: "Рабочие папки не настроены на этом исполнителе (раздел workspaces).", reason: "no-workspaces"}); return true; }
+  try {
+    const space = workspaces.spaces.name({...await readJson(req, 1048576), id: Number(match[1])});
+    if (!space) return send(200, {limit: null}), true;
+    const state = await workspaces.spaces.state(space);
+    send(200, {...state, free: Spaces.free(state)});
+  } catch (error) {
+    if (error instanceof WorkspaceError) send(error.status, failure(error));
+    else throw error;
+  }
+  return true;
+}
 
 /** The store of attachments (blobs.mjs): true when the request was its route. */
 export async function storeRoute(workspaces, req, res, url, send) {

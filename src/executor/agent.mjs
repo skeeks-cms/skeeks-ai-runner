@@ -580,6 +580,8 @@ export async function work(run, {engines, options, workspaces = null}) {
   let folder = null;
   if (workspaces) {
     try {
+      // The place of the client's company, for this run and for whatever else its projects do meanwhile (workspace/spaces.mjs).
+      if (job.space) workspaces.spaces.name(job.space);
       folder = await workspaces.prepare({project: run.project.id, chat: run.chat, run: run.id, user: Number(chat.owner_id), stopped: () => !!run.stopReason, siteOnly: run.auto});
     } catch (error) {
       run.checkStop();

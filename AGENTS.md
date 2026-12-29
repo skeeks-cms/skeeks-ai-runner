@@ -57,7 +57,7 @@
 node tests/executor-scenarios.mjs     # 44 (47 на Linux): служба, договор с сервисом, браузер с подставным Playwright
 node tests/workspace-scenarios.mjs    # 134: рабочие папки, Git, хранение, жизненный цикл
 node tests/sandbox-scenarios.mjs      # 18 на любой системе; 79 на Linux — закрытая среда
-node tests/folder-scenarios.mjs       # 166 без изоляции; 169 на Linux — движок в папке в закрытой среде, подставные Codex и OpenCode
+node tests/folder-scenarios.mjs       # 169 без изоляции; 172 на Linux — движок в папке в закрытой среде, подставные Codex и OpenCode
 node tests/image-scenarios.mjs        # 40 без изоляции; 41 на Linux — генератор картинок с подставным Codex
 node tests/site-scenarios.mjs         # 50, с --playwright 53: цели поручения, ключи, запись на сайт (подставной сайт tests/fake-site.mjs)
 node tests/approval-scenarios.mjs     # 53: режим «Подтверждать за меня» — запись внутри поручения, сбои, отдельная сессия без CRM

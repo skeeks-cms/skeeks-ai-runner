@@ -22,7 +22,8 @@ const KEY = /^([0-9]{1,12})\/([0-9a-f]{64})$/;
 export class Blobs {
   /**
    * `hooks` (from the workspaces): lock(key, fn) — the lock a put shares with the store's cleanup (storage.mjs,
-   * sweep); room(project, bytes) — throws 507 when the project's quota has no room; added(project, bytes).
+   * sweep); room(project, bytes, options) — takes the bytes or throws 507
+   * when the project or its company has no room; failed(project) — the write they were taken for has not come out.
    */
   constructor(root, maxBytes, hooks = {}) {
     this.root = join(root, "store");
@@ -43,7 +44,7 @@ export class Blobs {
   path(project, sha) { return join(this.root, String(project), sha.slice(0, 2), sha); }
 
   /** Stores bytes for a project; returns {key, sha256, size}. */
-  async put(project, content) {
+  async put(project, content, options) {
     if (!Buffer.isBuffer(content)) throw new WorkspaceError(400, "Нет содержимого файла.");
     if (content.length > this.maxBytes) throw new WorkspaceError(413, "Файл больше " + Math.round(this.maxBytes / 1048576) + " МБ.");
     const sha = createHash("sha256").update(content).digest("hex");
@@ -59,12 +60,13 @@ export class Blobs {
           return answer;
         }
       } catch {}
-      await this.hooks.room?.(project, content.length);
-      await fs.mkdir(join(this.root, String(project), sha.slice(0, 2)), {recursive: true, mode: 0o700});
-      const temp = path + ".tmp-" + randomBytes(6).toString("hex");
-      await fs.writeFile(temp, content, {flag: "wx", mode: 0o600});
-      await fs.rename(temp, path);
-      this.hooks.added?.(project, content.length);
+      await this.hooks.room?.(project, content.length, options);
+      try {
+        await fs.mkdir(join(this.root, String(project), sha.slice(0, 2)), {recursive: true, mode: 0o700});
+        const temp = path + ".tmp-" + randomBytes(6).toString("hex");
+        await fs.writeFile(temp, content, {flag: "wx", mode: 0o600});
+        await fs.rename(temp, path);
+      } catch (error) { this.hooks.failed?.(project); throw error; }
       return answer;
     });
   }

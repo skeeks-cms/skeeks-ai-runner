@@ -3,6 +3,7 @@ import {join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {folderBytes} from "../sandbox/launch.mjs";
 import {WorkspaceError} from "./paths.mjs";
+import {Spaces} from "./spaces.mjs";
 import {ENGINE_CACHES, ENGINE_FOLDERS} from "../../folder/index.mjs";
 
 /**
@@ -174,11 +175,35 @@ export class Storage {
       {reason: "quota", scope: "project", used: usage.used, quota: usage.quota});
   }
 
-  /** Room for `bytes` more in the project, or 507 with what is full and what to do. */
-  async room(project, bytes, what) {
-    const usage = await this.usage(project);
-    if (usage.used + bytes > usage.quota) throw this.full(usage, {what: what ?? "места для файла " + human(bytes) + " нет"});
-    return usage;
+  /** The chat's folder measured now, its project's usage brought to it; returns the bytes of the folder. */
+  async refreshChat(project, chat) {
+    const bytes = await folderBytes([this.ws.paths(project, chat).chatDir]);
+    const usage = this.cache.get(project);
+    if (usage) {
+      let item = usage.chats.find(c => c.chat === chat && c.state === "active");
+      if (!item) usage.chats.push(item = {chat, bytes: 0, state: "active", usedAt: Date.now()});
+      usage.used += bytes - item.bytes;
+      usage.parts.drafts += bytes - item.bytes;
+      item.bytes = bytes;
+      this.remember(project, usage);
+    }
+    return bytes;
+  }
+
+  /**
+   * Room for `bytes` more in the project and in the place of its company (spaces.mjs), or 507 with what is full and what to do. The bytes
+   * are taken at once: two writes into two projects of a company cannot both get its last place. A write that fails gives them back by
+   * dropping the cached usage (`cache.delete`). `space: false` — the bytes only change the project inside the company.
+   */
+  async room(project, bytes, what, {space: whole = true} = {}) {
+    const space = whole ? this.ws.spaces.of(project) : null;
+    return this.ws.lock(space ? "space" + space.id : "room" + project, async () => {
+      const usage = await this.usage(project);
+      if (usage.used + bytes > usage.quota) throw this.full(usage, {what: what ?? "места для файла " + human(bytes) + " нет"});
+      if (space) await this.ws.spaces.room(space, bytes);
+      this.added(project, bytes);
+      return usage;
+    });
   }
 
   /**
@@ -189,16 +214,19 @@ export class Storage {
   async runRoom(project, chat, engine = this.ws.paths(project, chat).engine) {
     const usage = await this.measure(project);
     if (usage.used >= usage.quota) throw this.full(usage);
+    const space = this.ws.spaces.of(project), whole = space ? await this.ws.spaces.state(space) : null;
+    if (whole && Spaces.free(whole) < MB) throw Spaces.full(whole);
     const p = this.ws.paths(project, chat);
     const chatBytes = usage.chats.find(c => c.chat === chat && c.state === "active")?.bytes ?? 0;
     const watched = await folderBytes([p.draft, engine]);
-    const limit = Math.min(usage.parts.current + this.cfg.quota.draftBytes, usage.quota - (usage.used - chatBytes) - (chatBytes - watched));
+    // What is left to the company bounds the start; how several runs share it is watched while they work (Spaces.overrun).
+    const limit = Math.min(usage.parts.current + this.cfg.quota.draftBytes, usage.quota - (usage.used - chatBytes) - (chatBytes - watched), whole ? watched + Spaces.free(whole) : Infinity);
     if (limit - watched < MB) {
       throw new WorkspaceError(507, "Черновик чата занимает " + human(watched) + " — это предел для черновика (" + human(Math.max(limit, 0)) + ": файлы проекта и ещё " +
         human(this.cfg.quota.draftBytes) + ", в проекте занято " + human(usage.used) + " из " + human(usage.quota) + "). Перенесите готовое в проект и удалите лишнее из черновика в «Файлах проекта» или попросите администратора увеличить место.",
         {reason: "quota", scope: "draft", used: usage.used, quota: usage.quota});
     }
-    return {limits: {diskMb: Math.max(1, Math.floor(limit / MB))}, quota: {used: usage.used, quota: usage.quota, draftLimit: limit}};
+    return {limits: {diskMb: Math.max(1, Math.floor(limit / MB))}, quota: {used: usage.used, quota: usage.quota, draftLimit: limit}, chatBytes};
   }
 
   /** The disk of the root: used share, and whether new runs are refused (quota.diskFullPercent). */

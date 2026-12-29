@@ -7,7 +7,7 @@ import {Run, Stop} from "./run.mjs";
 import {work} from "./agent.mjs";
 import {revertRun} from "./revert.mjs";
 import {createWorkspaces} from "./workspace/store.mjs";
-import {storeRoute, trashRoute, workspaceRoute} from "./workspace/http.mjs";
+import {spaceRoute, storeRoute, trashRoute, workspaceRoute} from "./workspace/http.mjs";
 import {startSandbox} from "./sandbox/index.mjs";
 import {probeTools} from "./sandbox/tools.mjs";
 import {probeBrowser} from "./browser-worker.mjs";
@@ -303,6 +303,7 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       if (req.method === "GET" && match) return send(200, status(Number(match[1]), service));
       if (await workspaceRoute(workspaces, req, res, url, send)) return;
       if (await storeRoute(workspaces, req, res, url, send)) return;
+      if (await spaceRoute(workspaces, req, res, url, send)) return;
       if (await trashRoute(workspaces, req, res, url, send)) return;
       if (req.method === "POST" && url.pathname === "/control/housekeeping") {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);

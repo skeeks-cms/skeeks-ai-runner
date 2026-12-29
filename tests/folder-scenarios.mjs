@@ -77,7 +77,7 @@ const fake = http.createServer(async (req, res) => {
         r.status = "running";
         return send(200, {message: r.message, messageId: 1, confirmed: r.confirmed, state: r.state, cancel: r.cancel, model: r.model ?? null, effort: null,
           redelivered: r.redelivered, knowledge: r.knowledge ?? {globalRules: "Правила SkeekS", skills: [{name: "site-content", description: "Тексты", body: "Текст навыка site-content"}], projectRules: "", projectSkills: ""}, ...(r.link ? {record: r.link} : {}), ...(r.project ? {project: r.project} : {}),
-          ...(r.audience !== undefined ? {audience: r.audience} : {}), ...(r.memory !== undefined ? {memory: r.memory} : {})});
+          ...(r.audience !== undefined ? {audience: r.audience} : {}), ...(r.space ? {space: r.space} : {}), ...(r.memory !== undefined ? {memory: r.memory} : {})});
       case "get":
         return send(200, {id: r.chat, site_id: 6, ai_project_id: 6, owner_id: 1, engine: r.engine ?? "test", engine_sessions: {}, catalog_revs: {}, history: [{id: 1, role: "user", text: r.message}], files: [], company_id: r.company ?? null, pending: null});
       case "agentEvent":
@@ -1096,6 +1096,16 @@ try {
     ok(/mcp:attach_to_answer=ошибка:В проекте занято .*Файл остаётся в черновике чата/.test(attach.finish.text) && !(attach.finish.attachments ?? []).length,
       "a full project: attach_to_answer answers the engine with a tool error saying what is full, nothing is attached");
     await restart({quota: {diskFullPercent: 100}});
+    // The place of a company (workspace/spaces.mjs): two runs at once, each within its own bound, together above the company's.
+    const taken = await (await fetch(EXEC + "/workspaces/6/usage?fresh=1", {headers: {"x-skeeks-ai-bridge": KEY}})).json();
+    const space = {id: 1761, limit: taken.used + 6 * 1048576, projects: [6]};
+    const [first, second, quiet] = await Promise.all([go(42, "#sleep=2 #fbig=big/a.bin:4000 #sleep=12", {chat: 3042, space}), go(43, "#sleep=2 #fbig=big/b.bin:4000 #sleep=12", {chat: 3043, space}), go(44, "#sleep=6", {chat: 3044, space})]);
+    const stopped = [first, second].filter(r => r.status === "failed" && /^Место закончилось: занято .* на все проекты\..*Работа остановлена, сделанное осталось в черновике\.$/.test(r.finish.text));
+    ok(stopped.length === 2 && committed(3042).includes("big/a.bin"), "two runs of a company grow above its place together: both are stopped while they work, what they made stays: " + first.finish.text);
+    ok(quiet.status === "succeeded", "a run of the same company that adds nothing goes on to its end");
+    const late = await go(45, "#fwrite=x.txt:1", {chat: 3045, space});
+    ok(late.status === "failed" && /^Место закончилось: занято/.test(late.finish.text), "the next run does not begin and says why");
+    await go(46, "#fread=.gitignore", {chat: 3046, space: {...space, limit: null}});
   }
 
   // --- the step mode stays as the fallback ---

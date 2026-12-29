@@ -406,6 +406,16 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     run.onEnough = () => { if (s.passes?.ready) { late = true; answered.abort(); } };
     const lateTimer = until ? setTimeout(() => { late = true; answered.abort(); }, Math.max(1000, until - Date.now())) : null;
     let idleTimer = null, endTimer = null;
+    // Runs of a company grow together: the one that adds when its place is over stops (workspace/spaces.mjs).
+    const crowded = new AbortController();
+    let looking = false;
+    const watch = ws.overrun ? setInterval(async () => {
+      if (looking) return;
+      looking = true;
+      try { const why = await ws.overrun(); if (why && !crowded.signal.aborted) crowded.abort(why); }
+      catch (error) { run.log.warn("space.check", {run: run.id, error}); }
+      finally { looking = false; }
+    }, (run.config.sandbox?.limits?.diskCheckSeconds ?? 5) * 1000) : null;
     const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => idle.abort(), engine.idleSeconds * 1000); };
     let copied = [];
     try {
@@ -422,7 +432,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
           limits: {...engine.limits, ...(ws.limits?.diskMb ? {diskMb: Math.min(ws.limits.diskMb, engine.limits?.diskMb ?? Infinity)} : {}),
             timeoutSeconds: Math.max(1, Math.ceil((run.deadlineAt - Date.now()) / 1000) + 30)},
           network: engine.network, sent: s.sent,
-          signal: AbortSignal.any([signal, idle.signal, answered.signal]),
+          signal: AbortSignal.any([signal, idle.signal, answered.signal, crowded.signal]),
           // The addresses of this launch are known only here: the engine's settings are written before its start.
           setup: async ctx => {
             const p = pathsOf(ctx);
@@ -454,6 +464,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         lines.on("line", line => { touch(); stdout = (stdout + line.slice(0, 2000) + "\n").slice(-4000); chain = chain.then(async () => { for (const event of reader.push(line)) { await onEvent(event); clearTimeout(endTimer); if (event.last && !failure) endTimer = setTimeout(() => answered.abort(), run.config.runs.engineEndSeconds * 1000); } }).catch(error => run.log.warn("engine.event", {run: run.id, error})); });
         const done = await launch.done;
         clearTimeout(endTimer);
+        if (crowded.signal.aborted && !signal.aborted && done.reason === "aborted") Object.assign(done, {reason: "space", ok: false});
         if (answered.signal.aborted && !signal.aborted && done.reason === "aborted") {
           run.log.warn("engine.lingered", {run: run.id, engine: engine.id, seconds: Math.round(done.seconds)});
           Object.assign(done, {reason: "exit", code: 0, ok: true, error: null});
@@ -518,6 +529,9 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         if (idle.signal.aborted) throw new Stop("step-timeout");
         return done;
       }, 0);
+      if (result.reason === "space") {
+        throw Object.assign(new Error(crowded.signal.reason.message + " Работа остановлена, сделанное осталось в черновике."), {engineFailure: true});
+      }
       if (result.reason === "disk" && ws.quota) {
         // The draft reached its limit: the engine is stopped, what it made stays in the draft (committed after the run).
         throw Object.assign(new Error("Место закончилось: черновик чата дошёл до предела " + human(result.limits.diskMb * 1048576) + " (в проекте было занято " +
@@ -553,7 +567,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     } finally {
       clearTimeout(idleTimer);
       clearTimeout(endTimer);
-      clearTimeout(lateTimer);
+      clearTimeout(lateTimer); clearInterval(watch);
       run.onEnough = null;
       if (!room) s.stopCommands?.();
       mcp.stop();

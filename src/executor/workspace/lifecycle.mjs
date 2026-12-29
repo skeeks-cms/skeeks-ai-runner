@@ -3,6 +3,8 @@ import {join} from "node:path";
 import {randomBytes} from "node:crypto";
 import {folderBytes} from "../sandbox/launch.mjs";
 import {WorkspaceError, cleanPath, resolveInside, blobSha} from "./paths.mjs";
+import {Spaces} from "./spaces.mjs";
+import {human} from "./storage.mjs";
 
 /**
  * Life cycle of the working folders (technical project ai-workspaces.md, section 6; step З1в-7): a chat's draft
@@ -202,6 +204,12 @@ export class Lifecycle {
         if (!(await this.pristine(project))) {
           throw new WorkspaceError(409, "После удаления в проекте появились новые файлы или черновики чатов. Чтобы вернуть прежние файлы, сначала удалите текущие файлы проекта в корзину, затем верните нужные.");
         }
+        const space = ws.spaces.of(project);
+        if (space) {
+          // Back it counts as used again, so there must be room for it; the trash gets that much lighter.
+          const whole = await ws.spaces.state(space), size = await folderBytes([dir]);
+          if (whole.used + size > whole.limit) throw Spaces.full(whole, "Вернуть проект (" + human(size) + ") некуда");
+        }
         // The empty project opened meanwhile (by a listing or a first run) gives its place back.
         const p = ws.paths(project);
         if (existsSync(p.dir)) {
@@ -325,7 +333,7 @@ export class Lifecycle {
     });
     const total = items.reduce((sum, f) => sum + f.content.length, 0);
     await ws.storage.room(project, total * 2, "места для переносимых файлов нет");
-    return ws.lock("p" + project, async () => {
+    return ws.taken(project, () => ws.lock("p" + project, async () => {
       const p = await ws.ensureProject(project);
       const before = await ws.rev(p.bare, "refs/heads/main");
       const result = {added: [], same: [], conflicts: []};
@@ -358,6 +366,6 @@ export class Lifecycle {
       ws.storage.cache.delete(project);
       this.log?.info("workspace.imported", {project, added: result.added.length, conflicts: result.conflicts.length, same: result.same.length});
       return {state: "imported", project, previous: before, main: after, changes: await ws.changes(p.bare, before, after), ...result};
-    });
+    }));
   }
 }

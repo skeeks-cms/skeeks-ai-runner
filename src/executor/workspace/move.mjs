@@ -144,6 +144,8 @@ export class Moves {
     return existsSync(join(p.draftGit, "HEAD")) ? ws.lock("c" + chat, () => ws.summary(p)) : null;
   }
 
+  other(from, to) { const spaces = this.ws.spaces; return spaces.of(from) !== spaces.of(to); }
+
   async copyAttachments(from, to, shas) {
     let attachments = 0, missing = 0;
     for (const sha of new Set(shas)) {
@@ -155,7 +157,8 @@ export class Moves {
         if (!existsSync(this.ws.blobs.path(to, sha))) missing++;
         continue;
       }
-      await this.ws.blobs.put(to, content);
+      // From one project of a company to another: its place stays the same once the source is cleaned.
+      await this.ws.blobs.put(to, content, {space: this.other(from, to)});
       attachments++;
     }
     return {attachments, missing};
@@ -175,7 +178,7 @@ export class Moves {
 
     const target = await ws.ensureProject(to), usage = await ws.storage.usage(to);
     const bytes = changed.reduce((sum, c) => sum + c.size * 2, 0) + usage.parts.repo + usage.parts.current + await folderBytes(ENGINE_FOLDERS.map(name => join(p.chatDir, name)));
-    await ws.storage.room(to, bytes, "места для файлов переносимого чата нет");
+    await ws.storage.room(to, bytes, "места для файлов переносимого чата нет", {space: this.other(p.project, to)});
     await fs.rm(dir, {recursive: true, force: true});
     const fresh = join(dir, "new"), work = join(fresh, "work"), git = join(fresh, "git"), d = {gitDir: git, workTree: work};
     await fs.mkdir(join(fresh, "engine"), {recursive: true, mode: 0o700});
