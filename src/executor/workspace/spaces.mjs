@@ -14,9 +14,9 @@ import {human} from "./storage.mjs";
  *
  * «Taken» is what a person sees and can clean: files of the projects, drafts of the chats, attachments, archived drafts. What he deletes is
  * free at once. The history of changes and the trash he can neither see nor take away, so they are not in it, but the disk holds them:
- * everything together is no more than CEILING limits (a file lies there twice, with its copy in the history; cleaned out and filled again — four times). Nothing is ever removed for the bound: reading, downloading and deleting go on, only adding stops.
+ * everything together is no more than CEILING limits (a file lies there twice, with its copy in the history; handed over to the project — three and four times; cleaned out and filled again — more). Nothing is ever removed for the bound: reading, downloading and deleting go on, only adding stops.
  */
-const CEILING = 4, MB = 1048576;
+const CEILING = 5, MB = 1048576;
 const list = async dir => { try { return await fs.readdir(dir); } catch { return []; } };
 const date = at => new Date(at).toLocaleDateString("ru-RU", {day: "numeric", month: "long", timeZone: "Europe/Moscow"});
 

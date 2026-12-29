@@ -130,10 +130,10 @@ try {
   await ws.ensure(U); await ws.blobs.put(U, bytes(4.5));
   ok(full(await refusal(ws.lifecycle.restoreProject(trashed.trash.id))) && existsSync(join(root, "trash", "projects", trashed.trash.id, "state.json")), "back it does not fit: refused, it stays in the trash");
   await ws.lifecycle.trashProject(U, {user: 5});
-  for (let i = 0; i < 2; i++) { await ws.blobs.put(T, bytes(5)); await ws.lifecycle.trashProject(T, {user: 5}); }
+  for (let i = 0; i < 3; i++) { await ws.blobs.put(T, bytes(5.5)); await ws.lifecycle.trashProject(T, {user: 5}); }
   await ws.blobs.put(T, bytes(4));
   error = await refusal(ws.blobs.put(T, bytes(1.5)));
-  ok(full(error), "filled, thrown away and filled again: with the trash a service holds no more than four limits");
+  ok(full(error), "filled, thrown away and filled again: with the trash a service holds no more than five limits");
   ok(full(error) && /корзина и история изменений занимают .* Корзина начнёт освобождаться \d+ /.test(error.message), "and the refusal names the trash and when it empties: " + error?.message);
   await ws.lifecycle.housekeeping(Date.now() + 40 * 86400000);
   ok((await ws.spaces.state(third())).trash === 0 && (await ws.blobs.put(T, bytes(0.5))).size > 0, "the trash emptied by its term gives the place back");
