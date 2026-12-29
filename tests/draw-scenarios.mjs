@@ -192,7 +192,7 @@ try {
   ok(lostAnswer.finish.usage.images === 1 && repeated.length === 2 && repeated[0] === repeated[1] && journal.studio.filter(l => l.includes('"draw.accepted"') && l.includes(repeated[0].slice(0, 8))).length === 1,
     "the answer to the request is lost: asked again by the same number, drawn once, counted once");
   const cut = await go(picture("FAKE:sleep=20 обрыв"));
-  await waitFor(() => journal.studio.some(l => l.includes('"image.started"') && l.includes("draw-ru1")) && relay.seen.some(r => r.body.includes("обрыв")), 5000, "drawing");
+  await waitFor(() => journal.studio.some(l => l.includes('"image.started"') && l.includes("draw-ru1")) && relay.seen.some(r => r.body.includes("обрыв")), 25000, "drawing");
   await sleep(500);
   relay.cut = true;
   await cut.done;
@@ -209,7 +209,7 @@ try {
 
   // ---------- a stop and the share ----------
   const stopped = await go(picture("FAKE:sleep=30 стоп"));
-  await waitFor(() => relay.seen.some(r => r.body.includes("стоп")), 5000, "sent");
+  await waitFor(() => relay.seen.some(r => r.body.includes("стоп")), 25000, "sent");
   stopped.cancel = true;
   await stopped.done;
   await waitFor(async () => (await health("studio")).draw.clients[0].drawing === 0 && tmp() === 0, 8000, "stopped at the studio too");

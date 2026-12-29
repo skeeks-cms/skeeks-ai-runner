@@ -234,6 +234,8 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       // The last backup, for the CRM to see that it is late; null — none is set up. No name of the store, no path.
       backup: backup === undefined ? undefined : backup === null ? null : {at: backup.at ?? null, ok: backup.ok === true},
       draw: draw ? draw.state() : undefined,
+      // The ordinary set as the closed environment shows it: the CRM compares its servers by it.
+      tools: tools?.found && !tools.skipped ? tools.found : undefined,
       sandbox: sandbox ? {mode: sandbox.mode, isolated: sandbox.isolated} : undefined,
       browser: !options.browser ? "выключен" : !options.browser.state ? "не проверен" : options.browser.state.ok ? "готов" : "не работает: " + options.browser.state.problem,
       images: !images ? "выключено" : !images.state ? "не проверено" : images.state.ok ? "готово (" + images.provider.title + ", " + images.state.version + (images.waiting ? "; в работе и в очереди: " + images.waiting : "") + ")" : "не работает: " + images.state.problem,
