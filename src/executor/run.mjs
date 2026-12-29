@@ -79,7 +79,9 @@ export class Run {
     this.targets = Object.fromEntries(delivery.targets.map(({kind, url, key}) => [kind, {kind, key, origin: url, rest: url + "/cms/rest-api"}]));
     // The CRM with the employee's rights; null — the run works without it.
     this.target = this.targets.crm ?? null;
-    this.secrets = [token, this.bridgeKey, ...delivery.targets.map(t => t.key)];
+    // The pass of the run for the shared gateway of models (sandbox/gateway.mjs); null — the CRM gives none.
+    this.pass = delivery.pass ?? null;
+    this.secrets = [token, this.bridgeKey, ...delivery.targets.map(t => t.key), ...(this.pass ? [this.pass] : [])];
     this.acceptedAt = Date.now();
     this.deadlineAt = this.acceptedAt + delivery.timeLimitSeconds * 1000;
     this.lastContact = Date.now();

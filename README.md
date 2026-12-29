@@ -624,6 +624,20 @@ const result = await launch.done;
 | `linux.protectGit` | `true` | `.git` папки поручения только для чтения: коммиты делает исполнитель снаружи |
 | `linux.nestedUserNamespaces` | `false` | `true` разрешает программам в среде собственные пространства имён (песочница движка вторым слоем) |
 
+### Общий шлюз моделей
+
+Поставщик с `gateway: true` в `sandbox.gateway.providers` — это не поставщик, а шлюз студии (`skeeks-ai-gateway`). Ключа поставщика на машине тогда нет, есть свой ключ к шлюзу. Подключение сервера целиком — [docs/new-server.md](docs/new-server.md).
+
+```json
+"deepseek": {"gateway": true, "baseUrl": "https://<шлюз>:18781/v1/executor/deepseek", "spare": ["https://<запасной>:18781/v1/executor/deepseek"], "keyFile": "…/gateway.key"}
+```
+
+- **Метка поручения** приходит от CRM (`POST /runs`, поле `pass`), движку не показывается. Нет метки — запрос не уходит.
+- **Запасной шлюз** спрашивается, только когда первый не взял запрос: нет соединения или ответ с `X-Skeeks-AI-Failover: 1`. Номер запроса тот же. Начатый и оборванный ответ сам не повторяется. Молчащий шлюз 30 секунд стоит последним, для всех поручений машины.
+- **Дневной предел шлюза** (`day limit`) — отдельная причина `spend`: человеку «Дневной предел расхода исчерпан», подключение для других не закрывается.
+- **Остаток на счёте** спрашивается у шлюза, CRM получает его как раньше.
+- **Вернуться на свой ключ:** `baseUrl` поставщика, его `keyFile`, без `gateway`, и перезапуск службы.
+
 ### Средства движков
 
 Испытание 20.12.2026 показало: движку в закрытой среде не хватало обычных средств, и он пытался поставить Blender или рисовать на голом Python. Обычные средства — системные пакеты машины, их видно в среде только для чтения через `/usr`; ставит их `ops/install.sh`:
@@ -1512,6 +1526,7 @@ node tests/script-scenarios.mjs [--part=write|look] [--playwright=<модуль>
 node tests/check-scenarios.mjs --playwright=<модуль> [--channel=chrome] [--part=rules-1|rules-2|rules-3|site|runs-1|runs-2|runs-3] > out.txt   # проверка сайта; части независимы, их можно запускать вместе
 node tests/revert-scenarios.mjs [--python=python3] > out.txt
 node tests/image-scenarios.mjs > out.txt
+node tests/shared-gateway-scenarios.mjs > out.txt   # общий шлюз моделей: метка, номер запроса, запасной
 node tests/draw-scenarios.mjs > out.txt   # рисование для другого сервера: два исполнителя, связь с обрывами
 ```
 

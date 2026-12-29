@@ -61,6 +61,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
         if (!u || typeof u !== "object") return [];
         const id = typeof message.id === "string" ? message.id : "call-" + calls.size;
         const now = {input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0};
+        // The program's own message about a refusal («API Error: …») has the shape of an answer and no tokens: no call of the model.
+        if (!now.input && !now.output) return [];
         const before = calls.get(id);
         const delta = {input: Math.max(0, now.input - (before?.input ?? 0)), cached: Math.max(0, now.cached - (before?.cached ?? 0)), output: Math.max(0, now.output - (before?.output ?? 0))};
         calls.set(id, {input: Math.max(now.input, before?.input ?? 0), cached: Math.max(now.cached, before?.cached ?? 0), output: Math.max(now.output, before?.output ?? 0)});
@@ -99,6 +101,8 @@ export function claudeFolder({bin = "claude", binArgs = [], tools = TOOLS, defau
           const u = event.usage ?? {};
           const total = {input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
             cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0, calls: Number(event.num_turns) || 1};
+          // Refused by the supplier at the first request: a turn for the program, no call for the model — nothing was read or written, so nothing is to be paid.
+          if ((event.is_error || event.subtype !== "success") && !total.input && !total.output && !shown.calls) total.calls = 0;
           // The result holds the totals of this launch: what the calls already reported is not counted twice.
           // The window of the model as Claude Code knows it (modelUsage.<model>.contextWindow; through another provider's
           // gateway — Claude Code's own figure for that model name).

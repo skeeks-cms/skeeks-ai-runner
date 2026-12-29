@@ -230,7 +230,7 @@ export function createLinuxSandbox(config, {log} = {}) {
         }
       }
       if (Object.keys(config.gateway.providers).length && spec.gateway !== false) {
-        gateway = createGateway({providers: config.gateway.providers, log, run: spec.runId});
+        gateway = createGateway({providers: config.gateway.providers, log, run: spec.runId, pass: spec.pass});
         sockets.push({name: "gateway.sock", path: join(runDir, "gateway.sock"), port: GATEWAY_PORT});
         await gateway.listen(sockets.at(-1).path);
       }

@@ -83,7 +83,8 @@ export function validateDelivery(d, service, token) {
   if ((d.version === 4) !== (d.action === "revert") || (d.version !== 4 && d.action !== undefined)) throw bad("Некорректное действие поручения.");
   if (d.version === 4 && (targets.length !== 1 || targets[0].kind !== "site")) throw bad("У возврата прежнего одна цель — сайт проекта.");
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
-  return {run: d.run, chat: d.chat, lease: d.lease, project: {kind: project.kind, id: project.id},
+  if (d.pass !== undefined && (typeof d.pass !== "string" || !/^[A-Za-z0-9_-]{20,1200}\.[A-Za-z0-9_-]{40,200}$/.test(d.pass))) throw bad("Некорректная метка поручения.");
+  return {run: d.run, chat: d.chat, lease: d.lease, ...(d.pass ? {pass: d.pass} : {}), project: {kind: project.kind, id: project.id},
     workspace: {project: project.id, chat: d.chat, mode: "project"}, targets, auto: d.version === 3, revert: d.version === 4, timeLimitSeconds: d.timeLimitSeconds};
 }
 

@@ -34,7 +34,7 @@ export function createNoneSandbox(config, {log} = {}) {
     if (!existsSync(spec.draftDir)) throw new SandboxError("Нет папки поручения: " + spec.draftDir);
     const limits = launchLimits(config.limits, spec.limits);
     const providers = config.gateway.providers;
-    const gateway = Object.keys(providers).length ? createGateway({providers, log, run: spec.runId}) : null;
+    const gateway = Object.keys(providers).length ? createGateway({providers, log, run: spec.runId, pass: spec.pass}) : null;
     const address = gateway ? await gateway.listen({host: "127.0.0.1", port: 0}) : null;
     const services = {}, started = [];
     const release = async () => { await gateway?.close(); await closeServices(started); };

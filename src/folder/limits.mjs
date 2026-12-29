@@ -107,6 +107,8 @@ const NETWORK = /stream disconnected|request timed out|error sending request|con
 export function troubleOf(text, status = 0) {
   // Claude Code: «Server is temporarily limiting requests (not your usage limit)».
   const said = String(text ?? "").replace(/\(not your usage limit\)/gi, "");
+  // The studio's gateway of models: a bound of the day of ours, not a limit of the supplier — the connection is not closed for others.
+  if (/skeeks-ai gateway: day limit/i.test(said)) return "spend";
   if (LIMIT.some(pattern => pattern.test(said))) return "limit";
   if (status === 402 || BALANCE.test(said)) return "balance";
   if (status >= 500 || BUSY.test(said)) return "busy";
@@ -130,6 +132,7 @@ export function troubleText(kind, resetsAt = null, scope = null) {
     case "limit": if (scope === "model") return "Лимит этой модели исчерпан. Попробуйте снова " + retryWhen(resetsAt) + " или выберите другую модель.";
       return "Лимит подключения этого движка исчерпан. Попробуйте снова " + retryWhen(resetsAt) + ". Если ответ нужен сейчас, выберите другой движок в новом чате.";
     case "balance": return "На подключении этого движка закончились средства или оно не оплачено. Сообщите администратору.";
+    case "spend": return "Дневной предел расхода исчерпан. Новые поручения можно отправить завтра.";
     case "busy": return "Модель сейчас перегружена или недоступна. Повторите поручение через несколько минут.";
     case "rate": return "Модель получила слишком много запросов сразу. Повторите поручение " + (resetsAt ? retryWhen(resetsAt) : "через несколько минут") + ".";
     case "network": return "Связь с моделью прервалась. Повторите поручение.";

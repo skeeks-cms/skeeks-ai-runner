@@ -426,7 +426,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         let built;
         const launch = await sandbox.run({
           draftDir: ws.draftDir, projectDir: ws.projectDir, engineDir: ws.engineDir, gitDir: ws.gitDir,
-          projectId: run.project.id, runId: String(run.id),
+          projectId: run.project.id, runId: String(run.id), pass: run.pass,
           services: [mcp.service],
           // The draft's limit for this run (storage.mjs, runRoom) and the engine's own, whichever is lower.
           limits: {...engine.limits, ...(ws.limits?.diskMb ? {diskMb: Math.min(ws.limits.diskMb, engine.limits?.diskMb ?? Infinity)} : {}),

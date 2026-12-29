@@ -142,8 +142,23 @@ export function normalizeSandbox(raw, base, problems) {
         try { const url = new URL(value.balanceUrl); if (baseUrl && url.origin === new URL(baseUrl).origin && !url.username && !url.password) balanceUrl = url.href; } catch {}
         if (!balanceUrl) problems.push(label + ".balanceUrl — адрес остатка на счёте на том же узле, что baseUrl (ключ не уходит на другой адрес), или false");
       }
+      // `gateway: true` — not a supplier but the studio's own gateway (skeeks-ai-gateway): the key is this machine's, every request carries the pass of its run and a
+      // number of its own; `spare` — other gateways of the same kind, asked when the first one is away.
+      const shared = value?.gateway === true, spare = [];
+      if (value?.gateway !== undefined && typeof value.gateway !== "boolean") problems.push(label + ".gateway — true, если baseUrl указывает на шлюз студии (skeeks-ai-gateway)");
+      if (value?.spare !== undefined && (!shared || !Array.isArray(value.spare) || value.spare.length > 3)) problems.push(label + ".spare — до трёх адресов запасных шлюзов, только вместе с gateway: true");
+      else for (const address of value?.spare ?? []) {
+        try { const url = new URL(address); if (!["http:", "https:"].includes(url.protocol)) throw Error(); spare.push(url.href.replace(/\/+$/, "")); } catch { problems.push(label + ".spare — адреса вида https://узел:порт/v1/executor/<поставщик>"); }
+      }
+      if (shared) {
+        for (const address of [baseUrl, ...spare].filter(Boolean)) {
+          const url = new URL(address);
+          if (url.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) problems.push(label + ": ключ шлюза между машинами уходит только по https");
+        }
+        if (baseUrl && value.balanceUrl === undefined) balanceUrl = baseUrl + "/balance";
+      }
       if (baseUrl && typeof value?.keyFile === "string" && value.keyFile) {
-        config.gateway.providers[name] = {baseUrl, auth, keyFile: expand(value.keyFile, base), ...(balanceUrl ? {balanceUrl} : {})};
+        config.gateway.providers[name] = {baseUrl, auth, keyFile: expand(value.keyFile, base), ...(balanceUrl ? {balanceUrl} : {}), ...(shared ? {gateway: true, spare} : {})};
       }
     }
   }
