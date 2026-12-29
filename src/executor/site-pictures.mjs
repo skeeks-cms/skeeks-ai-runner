@@ -3,6 +3,7 @@ import {mkdir, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {Stop} from "./run.mjs";
 import {ImageFailure} from "./images.mjs";
+import {withPermit} from "./picture-permit.mjs";
 import {act} from "./acts.mjs";
 import {uploading} from "./site.mjs";
 import {forSite} from "./pictures.mjs";
@@ -185,7 +186,7 @@ export async function generated(s, one, prompt, signal, failed = () => {}) {
       if (signal.aborted) throw signal.reason;
       // A spent limit is the same for all the rest: nothing is asked again.
       if (s.picturesOver) throw new ImageFailure(s.picturesOver, "limit");
-      try { made = await images.generate({prompt, references: [], aspect: one.aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal, onLimits: s.imageLimits}); }
+      try { made = await withPermit(s, () => images.generate({prompt, references: [], aspect: one.aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal, onLimits: s.imageLimits})); }
       catch (error) { if (!(error instanceof ImageFailure) || attempt || !["no-file", "error"].includes(error.reason)) throw error; }
     }
     try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }

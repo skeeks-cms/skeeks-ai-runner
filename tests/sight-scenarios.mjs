@@ -42,6 +42,13 @@ try {
   const draw = async pictures => { const r = order(call("image_generate", {prompt: "кофейня"}), {auto: false, start: {audience: "client", ...pictures}}); await deliver(r); return ended(r).then(() => r); };
   const [none, some, free] = [await draw({pictures: {left: 0, why: "Юнитов на картинку не хватает: одна стоит 100 тыс."}}), await draw({pictures: {left: 2}}), await draw({})];
   ok(none.finish.text.includes("Юнитов на картинку не хватает") && none.status === "succeeded" && !none.finish.usage.images && some.finish.usage.images === 1 && free.finish.usage.images === 1, "no pictures left for today: refused before the generator; with some left or without a number it draws");
+  // Several runs of one service draw at once: each picture is asked for (agentPicture).
+  const askFor = async (prompts, more) => { const r = order(prompts.map(prompt => call("image_generate", {prompt})).join(" "), {auto: false, start: {audience: "client", pictures: {left: 9, ask: true}}}); Object.assign(r, more); await deliver(r); await ended(r); return r; };
+  const [twice, lost, down] = [await askFor(["кофейня", "чашка"], {pictureNo: {after: 1, why: "Предел картинок по вашей услуге на сегодня исчерпан: 5 в сутки. Снова можно завтра в 00:00."}}), await askFor(["FAKE:refused"], {}), await askFor(["кофейня"], {pictureDown: true})];
+  ok(twice.pictures.length === 2 && twice.pictures.every(p => /^[0-9a-f]{16}$/.test(p.take)) && twice.finish.usage.images === 1 && twice.finish.text.includes("5 в сутки. Снова можно завтра в 00:00"), "each picture is asked for; the second is refused in the words of the service, the first stays");
+  ok(lost.pictures.length === 2 && lost.pictures[1].back === lost.pictures[0].take && !lost.finish.usage.images, "one that has not come out is given back");
+  ok(!down.finish.usage.images && down.status === "succeeded" && down.finish.text.includes("Повторите чуть позже"), "the service does not answer: no picture past the bound, the order goes on");
+  ok(!some.pictures && !free.pictures, "a service that does not ask for it gets no questions");
   const over = order(call("image_generate", {prompt: "FAKE:limit"}), {auto: false, start: {audience: "client"}});
   await deliver(over);
   await ended(over);

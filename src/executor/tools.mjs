@@ -24,6 +24,7 @@ import {planSchemaOf, sitePlan} from "./site-plan.mjs";
 import {drawingRefusal} from "./drawing.mjs";
 import {noPicturesWhy, picturesSchema, picturesSpent, sitePictures, withPictures} from "./site-pictures.mjs";
 import {typesetArgs} from "./typeset.mjs";
+import {withPermit} from "./picture-permit.mjs";
 import {draftScripts, scriptAlone, scriptsWait, withScripts} from "./page-scripts.mjs";
 import {replaceEverywhere, replaceSchema} from "./everywhere.mjs";
 import {askSections} from "./brief-turn.mjs";
@@ -357,10 +358,10 @@ export function runTools(s) {
         const started = Date.now();
         let made;
         try {
-          const drawn = images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
+          const drawn = withPermit(s, () => images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
             onQueue: ahead => run.event("Жду очереди на создание картинки (впереди " + ahead + ")", "thinking"),
             // Limits of the generator's connection; one that is nobody's (a sign-in of its own) cannot be named to the service.
-            onLimits: windows => { const account = images.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); }});
+            onLimits: windows => { const account = images.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); }}));
           s.drawing = drawn.catch(() => {});
           made = await drawn;
         } catch (error) {
