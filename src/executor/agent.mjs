@@ -12,6 +12,7 @@ import {settleAsked, withoutButton} from "./confirm-all.mjs";
 import {memoryContext} from "./memory.mjs";
 import {scriptsOffered} from "./page-scripts.mjs";
 import {audienceOf, refusalText, wording} from "./audience.mjs";
+import {fitAnswer} from "./answer.mjs";
 
 /**
  * The work of one run. Two ways to do it, chosen by the engine's setting `mode`:
@@ -398,7 +399,7 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
       history.push({attachment: selected.name, ...(image ? {imageProvided: true} : parsed)});
       continue;
     }
-    if (step.action === "answer") return String(step.answer).slice(0, 6000);
+    if (step.action === "answer") return fitAnswer(step.answer);
     if (step.action === "schema" && typeof step.tool === "string" && step.tool.startsWith("group:")) {
       const key = step.tool.slice(6), tools = groups.get(key);
       if (!tools) { history.push({error: "Такого раздела нет.", catalogGroups: [...groups].map(([group, list]) => ({group, title: groupTitle(group), operations: list.map(t => t.name)}))}); continue; }
@@ -498,7 +499,7 @@ async function loop(s, message, {messageId, outcome = null, resumed = null, inte
     protocol: "Поиск в этом сообщении завершён. Верни только answer. Ответь по подтверждённым результатам. Если сведений мало, обозначь границы поиска и задай конкретный вопрос, который поможет продолжить. Не утверждай, что записи нет, если просмотрена только часть данных."
   }, image, request, history);
   if (final.action === "answer" && typeof final.answer === "string" && final.answer.trim()) {
-    return final.answer.trim().slice(0, 6000);
+    return fitAnswer(final.answer.trim());
   }
   return "Я остановился на лимите шагов поиска. Продолжить поиск в этом чате?";
 }

@@ -6,6 +6,7 @@
  */
 import {readFileSync} from "node:fs";
 import {join} from "node:path";
+import {ANSWER_MAX, fitAnswer} from "../src/executor/answer.mjs";
 import {pictureText} from "../src/executor/audience.mjs";
 import * as bench from "./approval-bench.mjs";
 import {BLIND_LINES, BLIND_NOTE, isBlind, normalizeBlind, withoutPictures} from "../src/folder/sight.mjs";
@@ -15,6 +16,9 @@ let error = null;
 try {
   ok(isBlind("claude", "deepseek-v4-pro") && isBlind("claude", "deepseek-v4-pro[1m]") && !isBlind("claude", "deepseek-flash") && !isBlind("claude", "k3.1-pro") && !isBlind("codex", "gpt-6.2-sol") && !isBlind("claude", null), "V4 Pro is one by the supplier's own page, the rest are not");
   ok(isBlind("claude", "other", ["other"]) && !isBlind("claude", "deepseek-v4-pro", []), "the settings say it for others and take it back");
+  const long = "Пункт договора. ".repeat(2000), cut = fitAnswer(long);
+  ok(fitAnswer("Коротко") === "Коротко" && fitAnswer(long.slice(0, ANSWER_MAX)).length === ANSWER_MAX, "an answer that fits is not touched");
+  ok(cut.length <= ANSWER_MAX && cut.length > ANSWER_MAX - 300 && /(Пункт|договора\.)\n\nОтвет обрезан/.test(cut) && cut.endsWith("файлом."), "a longer one ends at a word and says so");
   const problems = [];
   ok(normalizeBlind(undefined, "x", problems) === null && normalizeBlind(["a"], "x", problems).length === 1 && !problems.length && ["a", {}, [1], [""]].every(bad => normalizeBlind(bad, "x", problems) === null) && problems.length === 4, "a wrong list is named");
   const [picture, worded, plain] = withoutPictures([{name: "a", call: async () => ({text: "{\"width\":390}", image: "AAAA", isError: false})}, {name: "b", call: async () => ({text: "x", isError: true})}, {name: "c", call: async () => "строка"}]);

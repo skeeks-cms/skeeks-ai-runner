@@ -23,6 +23,7 @@ import {loginBack, loginIn} from "./login.mjs";
 import {masked, tailOf} from "./mask.mjs";
 import {documentsLine} from "./sandbox/tools.mjs";
 import {accessOf, composePrompt} from "./prompt.mjs";
+import {ANSWER_MAX, fitAnswer} from "./answer.mjs";
 
 /**
  * A run of an engine that works in its folder (engines.<id>.mode: "folder"; technical project, section 5).
@@ -596,7 +597,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
     passed = await runPasses(s, {launch: (text, options) => pass(text, options), aside, notes: () => s.pending ? [] : run.takeNotes()}, answer);
     answer = passed.answer;
     // Shown and waiting for the person: the run is over, the build is not (passes.mjs, pause).
-    if (passed.paused) return [answer, passed.line].filter(Boolean).join("\n\n").slice(0, 6000);
+    if (passed.paused) return [answer, passed.line].filter(Boolean).join("\n\n").slice(0, ANSWER_MAX);
   }
   for (turns = 1; ;) {
     // Messages the employee sent during the work reach the engine as the next turn of the same session.
@@ -634,5 +635,5 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   // What the program has put on the site and nobody has said (site-compose.mjs) is told by the program: the model may forget to.
   const lines = [passed?.line, picturesLine(s, answer) ?? drawnLine(s, answer), [checked?.line, leavingLeft(s, checked?.leaving)].filter(Boolean).join(" "), ...settled.texts, claimsLine(s), commonLine(s), s.unsaidFacts?.length ? "Проверьте на сайте: этого не было в ваших сообщениях — " + s.unsaidFacts.slice(0, 12).join("; ") + "." : null].filter(Boolean).map(line => run.hide(line).slice(0, 990));
   // What the program has to say is never cut: the engine's own words give way, down to a fair part of the answer.
-  return lines.length ? [answer.slice(0, Math.max(1200, 5990 - lines.reduce((sum, line) => sum + line.length + 2, 0))), ...lines].join("\n\n") : answer.slice(0, 6000);
+  return lines.length ? [fitAnswer(answer, Math.max(1200, ANSWER_MAX - 10 - lines.reduce((sum, line) => sum + line.length + 2, 0))), ...lines].join("\n\n") : fitAnswer(answer);
 }
