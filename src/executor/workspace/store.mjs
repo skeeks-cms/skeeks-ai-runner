@@ -825,7 +825,7 @@ export class Workspaces {
     if (!Buffer.isBuffer(content)) throw new WorkspaceError(400, "Нет содержимого файла.");
     if (content.length > this.config.maxFileBytes) throw new WorkspaceError(413, "Файл слишком большой для проекта.");
     // A file of the project or of a draft takes room in the project's quota (twice in the project: history and current/).
-    await this.storage.room(project, content.length * (chat ? 1 : 2), "места для файла " + Math.max(1, Math.round(content.length / 1024)) + " КБ нет");
+    await this.storage.room(project, content.length * (chat ? 1 : 2), "места для файла " + Math.max(1, Math.round(content.length / 1024)) + " КБ нет", {history: chat ? 0 : content.length});
     return this.taken(project, () => this.change(project, chat, user, async (repo, workTree, tmp, treeish) => {
       const current = await this.entry(repo, treeish, path);
       if (expect !== undefined && (expect === "" ? current !== null : current?.sha !== expect)) {

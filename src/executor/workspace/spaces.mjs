@@ -12,12 +12,11 @@ import {human} from "./storage.mjs";
  * (agentStart.space), and nothing of it is kept here past a restart: the next write or the run delivered again names it anew. A project
  * nobody has named (the studio's own, an older service) has the bound of a project only.
  *
- * Counted: everything a project takes (Storage.measure) in all its projects — history, files, drafts, attachments, archive. Apart from it
- * — what lies in the trash: it cannot be taken away by hand, so counting it as used would leave a full company without a way to make
- * room. But then a company could fill its place, throw it away and fill it again: what is used and what is in the trash hold together no
- * more than TWICE the limit. Nothing is ever removed for the bound: reading, downloading and deleting go on, only adding stops.
+ * «Taken» is what a person sees and can clean: files of the projects, drafts of the chats, attachments, archived drafts. What he deletes is
+ * free at once. The history of changes and the trash he can neither see nor take away, so they are not in it, but the disk holds them:
+ * everything together is no more than CEILING limits (a file lies there twice, with its copy in the history; cleaned out and filled again — four times). Nothing is ever removed for the bound: reading, downloading and deleting go on, only adding stops.
  */
-const TWICE = 2, MB = 1048576;
+const CEILING = 4, MB = 1048576;
 const list = async dir => { try { return await fs.readdir(dir); } catch { return []; } };
 const date = at => new Date(at).toLocaleDateString("ru-RU", {day: "numeric", month: "long", timeZone: "Europe/Moscow"});
 
@@ -44,16 +43,18 @@ export class Spaces {
 
   of(project) { return this.items.get(this.owner.get(project)) ?? null; }
 
-  /** {used, limit, trash, trashUntil}: now, with the drafts of the runs that are going measured anew. */
+  /** {used, hidden, limit, trash, trashUntil}: now, with the drafts of the runs that are going measured anew; hidden — the history. */
   async state(space) {
-    let used = 0;
+    let used = 0, hidden = 0;
     for (const project of space.projects) {
       const usage = await this.ws.storage.usage(project);
       for (const {chat} of [...usage.chats]) if (this.ws.busy(chat)) await this.ws.storage.refreshChat(project, chat);
-      used += (this.ws.storage.cache.get(project) ?? usage).used;
+      const now = this.ws.storage.cache.get(project) ?? usage;
+      used += now.used - now.history;
+      hidden += now.history;
     }
     const {bytes, until} = await this.trash(space);
-    return {used, limit: space.limit, trash: bytes, trashUntil: until};
+    return {used, hidden, limit: space.limit, trash: bytes, trashUntil: until};
   }
 
   /** The trash of the space: an entry never changes, so it is measured once. */
@@ -82,23 +83,26 @@ export class Spaces {
     return {bytes, until};
   }
 
-  /** How much more may be added. */
-  static free(state) { return Math.max(0, Math.min(state.limit - state.used, TWICE * state.limit - state.used - state.trash)); }
+  /** What is left on the disk with the history and the trash. */
+  static disk(state) { return CEILING * state.limit - state.used - state.hidden - state.trash; }
 
-  static full(state, what = null) {
-    const byTrash = state.used < state.limit && TWICE * state.limit - state.used - state.trash <= state.limit - state.used;
-    const text = byTrash
-      ? "Добавить файлы пока нельзя: в корзине " + human(state.trash) + ", вместе с занятым местом это предел." + (state.trashUntil ? " Корзина начнёт освобождаться " + date(state.trashUntil) + "." : "")
+  /** How much more may be added. */
+  static free(state) { return Math.max(0, Math.min(state.limit - state.used, Spaces.disk(state))); }
+
+  static full(state, what = null, byDisk = Spaces.disk(state) < state.limit - state.used) {
+    const text = byDisk
+      ? "Добавить файлы пока нельзя: корзина и история изменений занимают " + human(state.trash + state.hidden) + "." + (state.trashUntil ? " Корзина начнёт освобождаться " + date(state.trashUntil) + "." : "")
       : (what ? what + ": занято " : "Место закончилось: занято ") + human(state.used) + " из " + human(state.limit) + " на все проекты." +
         " Удалите ненужные чаты, файлы или проекты либо перейдите на тариф, где места больше.";
     return new WorkspaceError(507, text + " Открывать и скачивать файлы можно.", {reason: "quota", scope: "space", used: state.used, quota: state.limit});
   }
 
-  /** Room for `bytes` more of a project in the place of its company, or 507. Called by Storage.room under the lock of the space. */
-  async room(space, bytes) {
+  /** Room for `bytes` more of a project in the place of its company (`all` — on the disk, with the history), or 507. Called by Storage.room under the lock of the space. */
+  async room(space, bytes, all = bytes) {
     const state = await this.state(space);
-    const free = Spaces.free(state);
-    if (free < bytes || free === 0) throw Spaces.full(state, free > 0 ? "Не хватает места, нужно ещё " + human(bytes) : null);
+    const left = state.limit - state.used;
+    if (left < bytes || left <= 0) throw Spaces.full(state, left > 0 ? "Не хватает места, нужно ещё " + human(bytes) : null, false);
+    if (Spaces.disk(state) < all) throw Spaces.full(state, null, true);
     return state;
   }
 

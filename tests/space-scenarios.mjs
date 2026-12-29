@@ -99,6 +99,26 @@ try {
   ws.spaces.name({id: 3, limit: Math.ceil(used + 2 * MB), projects: [F, G, H]});
   ok((await ws.blobs.put(H, bytes(0.5))).size > 0, "with room again a file is taken at once, no nightly work needed");
 
+  // ---------- what a person deletes is free at once ----------
+  const P = 1000061, Q = 1000062, limit5 = () => ws.spaces.name({id: 7, limit: 10 * MB, projects: [P, Q]}), used7 = async () => (await ws.spaces.state(limit5())).used / MB;
+  limit5();
+  await ws.write(P, null, "photo.bin", bytes(3), {user: 5});
+  ok(Math.abs(await used7() - 3) < 0.2, "a file of 3 MB takes 3, not 6: its copy in the history is not counted");
+  await ws.write(P, null, "photo.bin", bytes(3), {user: 5});
+  ok(Math.abs(await used7() - 3) < 0.2, "written over: still 3");
+  await ws.remove(P, null, "photo.bin", {user: 5});
+  now = await ws.spaces.state(limit5());
+  ok(now.used < 0.2 * MB && now.hidden > 5.5 * MB, "deleted: free at once, the history stays on the disk and is known (hidden)");
+  const own = (await ws.blobs.put(P, bytes(2))).key.split("/")[1], both2 = (await ws.blobs.put(P, bytes(1))).key.split("/")[1], fresh = (await ws.blobs.put(P, bytes(0.5))).key.split("/")[1];
+  const talk = await ws.prepare({project: P, chat: 61, run: 61, user: 5}); await put(talk.descriptor.draftDir, "picture.png", bytes(1)); await talk.finish({message: "Картинка"});
+  const old = new Date(Date.now() - 3600000); for (const s of [own, both2]) await fs.utimes(ws.blobs.path(P, s), old, old);
+  const before = await used7(), gone = await ws.lifecycle.deleteChat(P, 61, [own, fresh]);
+  ok(gone.attachments === 1 && before - await used7() > 2.9 && existsSync(ws.blobs.path(P, both2)) && !existsSync(ws.blobs.path(P, own)), "a deleted chat takes its draft and its attachments at once; one another chat has stays");
+  ok(existsSync(ws.blobs.path(P, fresh)), "an attachment stored just now stays for the nightly cleanup: a message with the same bytes may be on its way");
+  ok((await ws.lifecycle.deleteChat(P, 62, [both2.replace(/./g, "0")])).attachments === 0 && (await refusal(ws.lifecycle.deleteChat(P, 63, ["../x"])))?.status === 400, "an unknown object is passed by, a bad list refused");
+  await ws.blobs.put(Q, bytes(1)); await ws.lifecycle.trashProject(Q, {reason: "service_ended"});
+  ok((await ws.lifecycle.trash(Q))[0].reason === "service_ended", "a project of a service that is over goes to the trash with its reason");
+
   // ---------- the trash ----------
   const T = 1000031, U = 1000032;
   const third = () => ws.spaces.name({id: 4, limit: 6 * MB, projects: [T, U]});
@@ -110,12 +130,11 @@ try {
   await ws.ensure(U); await ws.blobs.put(U, bytes(4.5));
   ok(full(await refusal(ws.lifecycle.restoreProject(trashed.trash.id))) && existsSync(join(root, "trash", "projects", trashed.trash.id, "state.json")), "back it does not fit: refused, it stays in the trash");
   await ws.lifecycle.trashProject(U, {user: 5});
-  await ws.blobs.put(T, bytes(2));
-  error = await refusal(ws.blobs.put(T, bytes(2.5)));
-  ok(full(error), "filled, thrown away and filled again: used and trash together stop at twice the limit");
-  await ws.blobs.put(T, bytes(Math.max(0.01, (await ws.spaces.state(third()), Spaces.free(await ws.spaces.state(third()))) / MB - 0.02)));
-  error = await refusal(ws.blobs.put(T, bytes(0.5)));
-  ok(full(error) && /в корзине .* Корзина начнёт освобождаться \d+ /.test(error.message), "and the refusal names the trash and when it empties: " + error?.message);
+  for (let i = 0; i < 2; i++) { await ws.blobs.put(T, bytes(5)); await ws.lifecycle.trashProject(T, {user: 5}); }
+  await ws.blobs.put(T, bytes(4));
+  error = await refusal(ws.blobs.put(T, bytes(1.5)));
+  ok(full(error), "filled, thrown away and filled again: with the trash a service holds no more than four limits");
+  ok(full(error) && /корзина и история изменений занимают .* Корзина начнёт освобождаться \d+ /.test(error.message), "and the refusal names the trash and when it empties: " + error?.message);
   await ws.lifecycle.housekeeping(Date.now() + 40 * 86400000);
   ok((await ws.spaces.state(third())).trash === 0 && (await ws.blobs.put(T, bytes(0.5))).size > 0, "the trash emptied by its term gives the place back");
 

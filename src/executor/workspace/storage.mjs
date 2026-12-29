@@ -127,13 +127,17 @@ export class Storage {
     const ws = this.ws, p = ws.paths(project);
     const bytes = dir => folderBytes([dir]);
     const parts = {repo: await bytes(p.repo), current: await bytes(p.current), tmp: await bytes(p.tmp), drafts: 0, store: await bytes(this.storeDir(project)), archive: 0};
+    // Copies nobody sees: the history of the project and of its drafts. A deleted file stays there (Spaces: not in «taken» of a company).
+    let history = parts.repo;
     const chats = new Map();
     for (const name of await list(join(p.dir, "chats"))) {
       if (!/^[0-9]{1,12}$/.test(name)) continue;
       const cp = ws.paths(project, Number(name));
       const size = await bytes(cp.chatDir);
+      const git = await bytes(cp.draftGit);
       parts.drafts += size;
-      chats.set(Number(name), {chat: Number(name), bytes: size, state: "active", usedAt: await this.lastUsed(cp), ...(ws.busy(Number(name)) ? {busy: true} : {})});
+      history += git;
+      chats.set(Number(name), {chat: Number(name), bytes: size, git, state: "active", usedAt: await this.lastUsed(cp), ...(ws.busy(Number(name)) ? {busy: true} : {})});
     }
     for (const name of await list(this.archiveDir(project))) {
       if (!/^[0-9]{1,12}$/.test(name)) continue;
@@ -146,7 +150,7 @@ export class Storage {
       if (state) chats.set(Number(name), {chat: Number(name), bytes: size + (chats.get(Number(name))?.bytes ?? 0), state: "archived", archivedAt: state.archivedAt ?? null, usedAt: state.usedAt ?? null});
     }
     const used = Object.values(parts).reduce((sum, n) => sum + n, 0);
-    return this.remember(project, {project, used, parts, chats: [...chats.values()].sort((a, b) => a.chat - b.chat), measuredAt: Date.now()});
+    return this.remember(project, {project, used, history, parts, chats: [...chats.values()].sort((a, b) => a.chat - b.chat), measuredAt: Date.now()});
   }
 
   remember(project, usage) {
@@ -163,10 +167,10 @@ export class Storage {
     return this.measure(project);
   }
 
-  /** A write of `bytes` succeeded: the cached usage follows until the next measurement. */
-  added(project, bytes) {
+  /** A write of `bytes` is let in, `history` of them into the history: the cached usage follows until the next measurement. */
+  added(project, bytes, history = 0) {
     const usage = this.cache.get(project);
-    if (usage) { usage.used += bytes; this.remember(project, usage); }
+    if (usage) { usage.used += bytes; usage.history += history; this.remember(project, usage); }
   }
 
   full(usage, extra = {}) {
@@ -177,14 +181,15 @@ export class Storage {
 
   /** The chat's folder measured now, its project's usage brought to it; returns the bytes of the folder. */
   async refreshChat(project, chat) {
-    const bytes = await folderBytes([this.ws.paths(project, chat).chatDir]);
+    const p = this.ws.paths(project, chat), bytes = await folderBytes([p.chatDir]), git = await folderBytes([p.draftGit]);
     const usage = this.cache.get(project);
     if (usage) {
       let item = usage.chats.find(c => c.chat === chat && c.state === "active");
-      if (!item) usage.chats.push(item = {chat, bytes: 0, state: "active", usedAt: Date.now()});
+      if (!item) usage.chats.push(item = {chat, bytes: 0, git: 0, state: "active", usedAt: Date.now()});
       usage.used += bytes - item.bytes;
       usage.parts.drafts += bytes - item.bytes;
-      item.bytes = bytes;
+      usage.history += git - item.git;
+      Object.assign(item, {bytes, git});
       this.remember(project, usage);
     }
     return bytes;
@@ -193,15 +198,15 @@ export class Storage {
   /**
    * Room for `bytes` more in the project and in the place of its company (spaces.mjs), or 507 with what is full and what to do. The bytes
    * are taken at once: two writes into two projects of a company cannot both get its last place. A write that fails gives them back by
-   * dropping the cached usage (`cache.delete`). `space: false` — the bytes only change the project inside the company.
+   * dropping the cached usage (`cache.delete`). `history` — how many of them only repeat the file in the history. `space: false` — the bytes only change the project inside the company.
    */
-  async room(project, bytes, what, {space: whole = true} = {}) {
+  async room(project, bytes, what, {space: whole = true, history = 0} = {}) {
     const space = whole ? this.ws.spaces.of(project) : null;
     return this.ws.lock(space ? "space" + space.id : "room" + project, async () => {
       const usage = await this.usage(project);
       if (usage.used + bytes > usage.quota) throw this.full(usage, {what: what ?? "места для файла " + human(bytes) + " нет"});
-      if (space) await this.ws.spaces.room(space, bytes);
-      this.added(project, bytes);
+      if (space) await this.ws.spaces.room(space, bytes - history, bytes);
+      this.added(project, bytes, history);
       return usage;
     });
   }

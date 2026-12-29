@@ -21,8 +21,8 @@ import {Spaces} from "./spaces.mjs";
  *   PUT    /store/{project}                              store an attachment (bytes) → {key, sha256, size}
  *   GET    /store/{project}/{sha256}                     the bytes of a stored attachment
  *   POST   /store/{project}/sweep                        cleanup by the CRM's list of live objects {keep: [sha256…]}
- *   DELETE /workspaces/{project}/chats/{chat}            the chat is deleted: its draft and archive to the chat trash (lifecycle.mjs)
- *   POST   /workspaces/{project}/trash                   the project to the trash {reason?: deleted|site_deleted|site_disabled, user?}
+ *   DELETE /workspaces/{project}/chats/{chat}            the chat is deleted {objects?: [sha256…]}: its draft, archive and attachments to the chat trash (lifecycle.mjs)
+ *   POST   /workspaces/{project}/trash                   the project to the trash {reason?: deleted|site_deleted|site_disabled|service_ended, user?}
  *   POST   /workspaces/{project}/import                  files from the CRM database {files: [{path, base64}], user?, subject?}
  *   GET    /trash[?project=…]                            projects in the trash (id, when, until when, chats, size)
  *   POST   /trash/{id}/restore                           a project back from the trash
@@ -141,7 +141,7 @@ export async function workspaceRoute(workspaces, req, res, url, send) {
   const path = url.searchParams.get("path") ?? "";
   try {
     if (!op && !chat && req.method === "POST") return send(200, await workspaces.ensure(project)), true;
-    if (!op && chat && req.method === "DELETE") return send(200, await workspaces.lifecycle.deleteChat(project, chat)), true;
+    if (!op && chat && req.method === "DELETE") return send(200, await workspaces.lifecycle.deleteChat(project, chat, (await readJson(req, 1048576)).objects ?? [])), true;
     if (op === "trash" && !chat && req.method === "POST") {
       const body = await readJson(req);
       return send(200, await workspaces.lifecycle.trashProject(project, {reason: body.reason, user: userOf(body.user) ?? null})), true;

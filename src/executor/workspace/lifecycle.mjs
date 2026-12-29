@@ -30,7 +30,7 @@ import {human} from "./storage.mjs";
  *   until the project comes back. A project comes back only while its place is empty (no files of the new one).
  * - Busy chats block: a project is not trashed and a chat is not deleted while a run holds its draft (409).
  */
-const HOUR = 3600000, DAY = 24 * HOUR;
+const HOUR = 3600000, DAY = 24 * HOUR, OBJECT_MINUTES = 5;
 const TRASH_ID = /^([0-9]{1,12})-([0-9]{13})$/;
 const NUM = /^[0-9]{1,12}$/;
 
@@ -88,9 +88,11 @@ export class Lifecycle {
   /**
    * The chat is deleted in the CRM: its draft, its engine folder and its archive leave the project (to the chat trash
    * for deletedChatDays), its branch leaves repo.git, its mapping is removed. Refused while the chat runs anything.
-   * Attachments are not touched here: the store's cleanup removes them once the CRM stops listing their keys.
+   * `objects` — attachments nothing else of the project refers to any more (the CRM says so): they go to the trash with the chat, so its place
+   * is free at once. One stored within OBJECT_MINUTES stays for the store's cleanup: the same bytes may be on their way into a new message.
    */
-  async deleteChat(project, chat) {
+  async deleteChat(project, chat, objects = []) {
+    if (!Array.isArray(objects) || objects.length > 10000 || objects.some(s => typeof s !== "string" || !/^[0-9a-f]{64}$/.test(s))) throw new WorkspaceError(400, "Список вложений чата — sha256 объектов хранилища.");
     const ws = this.ws;
     await ws.moves.settle(chat);
     const info = await this.chatInfo(chat);
@@ -101,19 +103,29 @@ export class Lifecycle {
       return await ws.lock("p" + project, () => ws.lock("c" + chat, async () => {
         const p = ws.paths(project, chat), archive = ws.storage.archiveDir(project, chat);
         const hasDraft = existsSync(p.chatDir), hasArchive = existsSync(archive);
-        if (hasDraft || hasArchive) {
+        let attachments = 0;
+        if (hasDraft || hasArchive || objects.length) {
           const now = Date.now(), dir = join(this.chatTrash(), project + "-" + chat + "-" + now);
           await fs.mkdir(dir, {recursive: true, mode: 0o700});
           await writeAtomic(join(dir, "state.json"), {project, chat, deletedAt: now, purgeAt: now + this.cfg.deletedChatDays * DAY});
           // Links an agent left are removed first: nothing ever walks through one.
           if (hasDraft) { await ws.removeLinks(p.draft); await move(p.chatDir, join(dir, "draft")); }
           if (hasArchive) await move(archive, join(dir, "archive"));
+          await ws.lock("s" + project, async () => {
+            for (const sha of new Set(objects)) {
+              const path = ws.blobs.path(project, sha), st = await fs.lstat(path).catch(() => null);
+              if (!st?.isFile() || st.mtimeMs > now - OBJECT_MINUTES * 60000) continue;
+              await fs.mkdir(join(dir, "store"), {recursive: true, mode: 0o700});
+              if (await move(path, join(dir, "store", sha))) attachments++;
+            }
+          });
+          if (!hasDraft && !hasArchive && !attachments) await fs.rm(dir, {recursive: true, force: true});
         }
         if (existsSync(join(p.repo, "HEAD"))) await ws.git(p.bare, ["update-ref", "-d", "refs/heads/chat/" + chat], {ok: [0, 1, 128]});
         await fs.rm(this.mapping(chat), {force: true});
         ws.storage.cache.delete(project);
         this.log?.info("workspace.chat.deleted", {project, chat, draft: hasDraft || undefined, archive: hasArchive || undefined});
-        return {deleted: true, project, chat, draft: hasDraft, archive: hasArchive};
+        return {deleted: true, project, chat, draft: hasDraft, archive: hasArchive, attachments};
       }));
     } finally {
       ws.leave(chat, gate);
@@ -153,7 +165,7 @@ export class Lifecycle {
       const now = Date.now(), id = project + "-" + now, dir = this.trashDir(id);
       await fs.mkdir(dir, {recursive: true, mode: 0o700});
       const state = {state: "trashing", project, id, trashedAt: now, purgeAt: now + this.cfg.trashDays * DAY,
-        reason: ["deleted", "site_deleted", "site_disabled"].includes(reason) ? reason : "deleted", user: Number.isSafeInteger(user) && user > 0 ? user : null, chats};
+        reason: ["deleted", "site_deleted", "site_disabled", "service_ended"].includes(reason) ? reason : "deleted", user: Number.isSafeInteger(user) && user > 0 ? user : null, chats};
       await writeAtomic(join(dir, "state.json"), state);
       await this.settleTrash(id, state);
       this.log?.info("workspace.project.trashed", {project, trash: id, reason: state.reason, chats: chats.length});
@@ -207,7 +219,7 @@ export class Lifecycle {
         const space = ws.spaces.of(project);
         if (space) {
           // Back it counts as used again, so there must be room for it; the trash gets that much lighter.
-          const whole = await ws.spaces.state(space), size = await folderBytes([dir]);
+          const whole = await ws.spaces.state(space), size = await folderBytes([dir]) - await folderBytes([join(dir, "project", "repo.git")]);
           if (whole.used + size > whole.limit) throw Spaces.full(whole, "Вернуть проект (" + human(size) + ") некуда");
         }
         // The empty project opened meanwhile (by a listing or a first run) gives its place back.
@@ -332,7 +344,7 @@ export class Lifecycle {
       return {path: cleanPath(f.path), content: f.content, sha: blobSha(f.content)};
     });
     const total = items.reduce((sum, f) => sum + f.content.length, 0);
-    await ws.storage.room(project, total * 2, "места для переносимых файлов нет");
+    await ws.storage.room(project, total * 2, "места для переносимых файлов нет", {history: total});
     return ws.taken(project, () => ws.lock("p" + project, async () => {
       const p = await ws.ensureProject(project);
       const before = await ws.rev(p.bare, "refs/heads/main");
