@@ -1579,3 +1579,7 @@ cd /opt/skeeks-ai-executor && npm ci --omit=dev
 2. В /etc/skeeks-ai-google/google.json хранить объект с полями profile (разрешённый профиль antigravity из subscriptions.profiles шлюза с service равным null), allow (разрешённые узлы Google), sandbox (mode linux, requireIsolation true, network.internet off, ограничения ресурсов и настройки linux, без gateway). Запись profiles.antigravity в общем реестре аккаунтов определяет engine, bin, model и account. Имя каталога account должно соответствовать входу программы. Не копировать в настройки файлы входа и ключи.
 3. Под пользователем службы проверить командой node bin/google-subscriptions.mjs /etc/skeeks-ai-google/google.json /etc/skeeks-ai-accounts/profiles.json --check. Установить ops/systemd/google-subscriptions.service.example под именем skeeks-ai-subscriptions.service, подставив WORKER_UID и ACCOUNT. Сохранить StateDirectory существующей службы. Использовать skeeks-ai-subscriptions.socket. При обновлении заменить только комплект из списка и перезапустить свободную службу.
 4. На исполнителе проверить tests/remote-real.mjs с antigravity и --500 в отдельной временной папке. Краткосрочная подписанная метка передаётся по стандартному вводу. Сверить расход по идентификатору запуска.
+
+### Выбор Gemini
+
+В профиле Google поле models задаёт дополнительные идентификаторы Gemini, например ["gemini-helium"]. Укажите их в профиле подписки на шлюзе и в профиле отдельной службы Google. Обе службы проверяют выбор. Без списка доступна только основная модель.

@@ -59,7 +59,8 @@ export async function turn({sandbox, config, root, start, send, call, signal, li
       !Number.isSafeInteger(chat) || chat < 1 || !Number.isSafeInteger(run) || run < 1 ||
       !/^[a-z][a-z0-9-]{0,23}$/.test(server) || !Number.isSafeInteger(owner) || owner < 1 ||
       (start.service === null && options.ownerUserIds?.length && !options.ownerUserIds.includes(owner)) ||
-      model !== options.defaultModel || (session && !/^[a-zA-Z0-9_-]{1,120}$/.test(session))) throw Error("scope");
+      (model !== options.defaultModel && !(kind === "antigravity" && typeof model === "string" &&
+        /^gemini-[a-z0-9.-]{1,70}$/.test(model) && Array.isArray(profile.models) && profile.models.includes(model))) || (session && !/^[a-zA-Z0-9_-]{1,120}$/.test(session))) throw Error("scope");
   const auth = start.service === null ? options.auth : {type: "subscription", dir: join(root, "accounts", start.profile)};
   const engine = await createFolderEngine(kind, {...options, auth, ownSandbox: "read-only"});
   const folder = join(root, "sessions", start.profile, server, String(owner), String(start.service), String(chat), kind);
