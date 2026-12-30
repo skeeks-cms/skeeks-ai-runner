@@ -8,7 +8,7 @@ export function responseImage({plan, model}) {
     id: "codex", title: "Codex через шлюз",
     check: () => ({ok:true, version:model}),
     async draw({pass, prompt, references, aspect, maxBytes, limitSeconds, signal, fail}) {
-      if (!pass) throw fail("Для рисования нужна подключённая подписка владельца.", "login");
+      if (!pass) throw fail("CRM не выдала разрешение на рисование.", "login");
       const started = Date.now(), timeout = AbortSignal.timeout(limitSeconds * 1000);
       const content = [{type:"input_text", text:prompt + (ASPECTS[aspect] ? "\nAspect: " + ASPECTS[aspect] : "")}];
       for (const ref of references) {
@@ -18,12 +18,11 @@ export function responseImage({plan, model}) {
       }
       let picture, usage, complete = false;
       try {
-        const answer = await fetch(plan.baseUrl + "/responses", {
+        const answer = await fetch(plan.baseUrl + "/images", {
           method:"POST", redirect:"error", signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
           headers:{"content-type":"application/json", "x-skeeks-ai-request":randomBytes(16).toString("hex"),
             "x-skeeks-ai-pass":pass, authorization:"Bearer " + (await readFile(plan.keyFile,"utf8")).trim()},
-          body:JSON.stringify({model, store:false, stream:true, instructions:"Use the image_generation tool to make one image.",
-            input:[{role:"user", content}], tools:[{type:"image_generation",output_format:"png"}], tool_choice:"auto"}),
+          body:JSON.stringify({model, content}),
         });
         if (!answer.ok) { await answer.body?.cancel(); throw Error(); }
         let pending = "";
