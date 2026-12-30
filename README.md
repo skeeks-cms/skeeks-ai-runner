@@ -1570,3 +1570,12 @@ cd /opt/skeeks-ai-executor && npm ci --omit=dev
 ```
 
 Зависимости закреплены точными версиями в `package.json` и `package-lock.json` (вместе с вложенными): `npm ci` ставит ровно их и ничего не меняет в файле. На машине исполнения это делает `ops/install.sh`. Профиль Claude (`profiles/claude`) ставится на сервере движков: `npm install --omit=dev` в его папке.
+
+## Отдельная служба Google на шлюзе
+
+Для личного профиля antigravity служба работает через локальный сокет. Сеть и запуск программы ограничивает среда Linux. Файлы поручения и shell_run остаются на исполнителе. Программа на шлюзе видит пустую рабочую папку. Здесь не нужны база проектов, ключи связи, сервер HTTP исполнителя или npm install.
+
+1. Из корня репозитория собрать комплект командой tar -czf google.tar.gz -T ops/google-files.txt и распаковать в /opt/skeeks-ai-google. Node.js и agy устанавливаются отдельно. Нужны bwrap, действующий пользовательский systemd и подготовленная среда из раздела про запуск в Linux.
+2. В /etc/skeeks-ai-google/google.json хранить объект с полями profile (разрешённый профиль antigravity из subscriptions.profiles шлюза с service равным null), allow (разрешённые узлы Google), sandbox (mode linux, requireIsolation true, network.internet off, ограничения ресурсов и настройки linux, без gateway). Запись profiles.antigravity в общем реестре аккаунтов определяет engine, bin, model и account. Имя каталога account должно соответствовать входу программы. Не копировать в настройки файлы входа и ключи.
+3. Под пользователем службы проверить командой node bin/google-subscriptions.mjs /etc/skeeks-ai-google/google.json /etc/skeeks-ai-accounts/profiles.json --check. Установить ops/systemd/google-subscriptions.service.example под именем skeeks-ai-subscriptions.service, подставив WORKER_UID и ACCOUNT. Сохранить StateDirectory существующей службы. Использовать skeeks-ai-subscriptions.socket. При обновлении заменить только комплект из списка и перезапустить свободную службу.
+4. На исполнителе проверить tests/remote-real.mjs с antigravity и --500 в отдельной временной папке. Краткосрочная подписанная метка передаётся по стандартному вводу. Сверить расход по идентификатору запуска.

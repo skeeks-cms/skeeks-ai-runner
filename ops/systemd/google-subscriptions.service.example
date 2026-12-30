@@ -1,0 +1,22 @@
+[Unit]
+Description=SkeekS AI isolated subscription programs
+Requires=skeeks-ai-subscriptions.socket
+After=skeeks-ai-subscriptions.socket
+[Service]
+User=skai-exec
+Group=skai-exec
+ExecStart=/usr/local/bin/node /opt/skeeks-ai-google/bin/google-subscriptions.mjs /etc/skeeks-ai-google/google.json /etc/skeeks-ai-accounts/profiles.json
+RuntimeDirectory=skeeks-ai-subscriptions
+RuntimeDirectoryMode=0700
+StateDirectory=skeeks-ai-subscriptions
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user/WORKER_UID
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/skeeks-ai-accounts/antigravity/ACCOUNT
+InaccessiblePaths=-/var/lib/skeeks-ai-accounts/codex
+MemoryMax=256M
+Restart=on-failure
