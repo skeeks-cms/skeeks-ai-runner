@@ -4,7 +4,7 @@ import {createSandbox} from "../src/executor/sandbox/index.mjs";
 import {createMcpServer} from "../src/executor/mcp.mjs";
 import {createFolderEngine} from "../src/folder/index.mjs";
 import {shellTool} from "../src/executor/shell.mjs";
-import {mkdtemp, rm, readFile, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, rm, readFile, writeFile} from "node:fs/promises";
 import {randomBytes} from "node:crypto";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
@@ -23,12 +23,28 @@ try {
   for await (const pass of createInterface({input:process.stdin})) {
     if (!pass.trim()) continue;
     const value = randomBytes(6).toString("hex");
-    await writeFile(join(draftDir,"source.txt"),value);
+    const large = process.argv.includes("--500");
+    const target = Math.floor(Math.random()*500);
+    const path = i => join(draftDir,"group"+Math.floor(i/25),"item"+i+".txt");
+    if (large) {
+      for (let i=0;i<500;i++) {
+        if (!(i%25)) await mkdir(join(draftDir,"group"+i/25),{recursive:true});
+        await writeFile(path(i),i===target ? "target="+value+"\n" : "item="+i+"\n");
+      }
+    } else await writeFile(join(draftDir,"source.txt"),value);
     const run = {id: 91001001,project:{id:91001001},deadlineAt:Date.now()+100000,log:{info(){}}};
     const s = {run,engine,options:{sandbox},workspace:{draftDir}};
     const tool = shellTool(s,{object:(properties,required)=>({type:"object",properties,required}),note(){},say:t=>t,refuse:text=>({text,isError:true})});
-    const mcp = createMcpServer({tools:[tool]});
-    const built = engine.launch({prompt:"Use only the skeeks shell_run MCP tool. Run exactly this command once: cp source.txt result.txt && cat result.txt . The period after the space is punctuation, not part of the command. Reply with the content of result.txt only.",
+    const t0 = Date.now(), durations = [];
+    const mcp = createMcpServer({tools:[{...tool,async call(args) {
+      const start = Date.now();
+      const result = await tool.call(args);
+      durations.push({ms:Date.now()-start,chars:JSON.stringify(result).length});
+      return result;
+    }}]});
+    const built = engine.launch({prompt:large ?
+      "В проекте 500 текстовых файлов по подпапкам. Найди строку, начинающуюся с target=, замени только target= на checked=, проверь результат. Используй shell_run, не печатай все файлы. Ответь только значением после знака равенства." :
+      "Use only the skeeks shell_run MCP tool. Run exactly this command once: cp source.txt result.txt && cat result.txt . The period after the space is punctuation, not part of the command. Reply with the content of result.txt only.",
       session,model:engine.defaultModel,mcp:{tools:["shell_run"]}});
     const launch = await engine.remote(mcp,sandbox).run({pass,signal:AbortSignal.timeout(105000),limits:{timeoutSeconds:110},setup(){}});
     launch.stdin.end(built.stdin);
@@ -41,7 +57,14 @@ try {
       if (e.text?.includes(value)) ok=true;
     }
     const result = await launch.done;
-    const file = (await readFile(join(draftDir,"result.txt"),"utf8").catch(()=>"")) === value;
+    console.log({elapsed:Date.now()-t0,durations});
+    let file = true;
+    if (large) {
+      for (let i=0;i<500;i++) {
+        const got = await readFile(path(i),"utf8").catch(()=>null);
+        if (got !== (i===target ? "checked="+value+"\n" : "item="+i+"\n")) file = false;
+      }
+    } else file = (await readFile(join(draftDir,"result.txt"),"utf8").catch(()=>"")) === value;
     console.log(kind,{ok,file,exit:result.code,tools:mcp.stats.calls,errors:mcp.stats.errors,input:usage?.input,cached:usage?.cached,output:usage?.output,calls:usage?.calls});
     assert.ok(ok && file && result.ok && mcp.stats.calls && usage?.output && session);
   }
