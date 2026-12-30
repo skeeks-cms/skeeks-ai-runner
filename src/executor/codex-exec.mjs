@@ -35,6 +35,7 @@ export async function runExecServer({sandbox, spec, signal, command, post, contr
     },
     async close() {
       closing = true;
+      controller.abort();
       child.stdin.end();
       child.kill();
       await child.done;

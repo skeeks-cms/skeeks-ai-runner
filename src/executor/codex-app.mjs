@@ -118,8 +118,8 @@ export async function driveApp(launch, start, report) {
         report({type: "usage", sessionTotals: true, input: t.inputTokens, cached: t.cachedInputTokens,
           output: t.outputTokens, calls});
       }
-      if (msg.method === "item/started") {
-        const label = {commandExecution: "Выполняю команду", fileChange: "Правлю файлы", mcpToolCall: "Вызываю инструмент"}[p.item?.type];
+      if (msg.method === "item/started" || (msg.method === "item/completed" && p.item?.type === "fileChange" && p.item.status === "completed")) {
+        const label = {commandExecution: "Выполняю команду", fileChange: msg.method === "item/completed" ? "Файлы изменены" : null, mcpToolCall: "Вызываю инструмент"}[p.item?.type];
         if (label) report({type: "tool", label});
       }
       if (msg.method === "item/completed" && p.item?.type === "agentMessage" && p.item.text)

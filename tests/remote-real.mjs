@@ -33,6 +33,8 @@ try {
         await writeFile(path(i),i===target ? "target="+value+"\n" : "item="+i+"\n");
       }
     } else await writeFile(join(draftDir,"source.txt"),value);
+    if (native && !large) await writeFile(join(draftDir,"check.sh"),
+      'set -eu\ntest "$PWD" = /work\ntest ! -e /engine/codex/auth.json\ntest -z "${SKEEKS_AI_MCP_TOKEN-}${OPENAI_API_KEY-}${SKEEKS_AI_MODEL_TOKEN-}"\ncp source.txt result.txt\ncat result.txt\n');
     const run = {id: 91001001,project:{id:91001001},deadlineAt:Date.now()+100000,log:{info(){}}};
     const s = {run,engine,options:{sandbox},workspace:{draftDir}};
     const tool = shellTool(s,{object:(properties,required)=>({type:"object",properties,required}),note(){},say:t=>t,refuse:text=>({text,isError:true})});
@@ -45,16 +47,17 @@ try {
     }}]});
     const built = engine.launch({prompt:native ? (large ?
       "Найди в подпапках среди 500 файлов строку, начинающуюся с target=. Штатным apply_patch замени только target= на checked=, проверь результат. Ответь только значением после знака равенства." :
-      "Use the native shell to run cp source.txt result.txt && cat result.txt and reply only with the resulting value.") : large ?
+      "Use the native shell to run sh check.sh once and reply only with its output. If it fails, stop.") : large ?
       "В проекте 500 текстовых файлов по подпапкам. Найди строку, начинающуюся с target=, замени только target= на checked=, проверь результат. Используй shell_run, не печатай все файлы. Ответь только значением после знака равенства." :
       "Use only the skeeks shell_run MCP tool. Run exactly this command once: cp source.txt result.txt && cat result.txt . The period after the space is punctuation, not part of the command. Reply with the content of result.txt only.",
       session,model:engine.defaultModel,mcp:{tools:native ? [] : ["shell_run"]}});
     const launch = await engine.remote(mcp,sandbox).run({draftDir,projectId:run.project.id,runId:String(run.id),pass,signal:AbortSignal.timeout(105000),limits:{timeoutSeconds:110},setup(){}});
     launch.stdin.end(built.stdin);
-    let ok = false, usage;
+    let ok = false, usage, patched = false;
     for await (const line of createInterface({input:launch.stdout})) {
       const e = JSON.parse(line);
       if (native && e.type==="tool") console.log(e.label);
+      if (e.type==="tool" && e.label==="Файлы изменены") patched = true;
       if (e.type==="session") session=e.id;
       if (e.type==="usage") usage=e;
       if (e.type==="error") console.log("failure",e.kind,e.message?.slice(0,120));
@@ -71,5 +74,6 @@ try {
     } else file = (await readFile(join(draftDir,"result.txt"),"utf8").catch(()=>"")) === value;
     console.log(kind,{ok,file,exit:result.code,tools:mcp.stats.calls,errors:mcp.stats.errors,input:usage?.input,cached:usage?.cached,output:usage?.output,calls:usage?.calls});
     assert.ok(ok && file && result.ok && (native ? mcp.stats.calls===0 : mcp.stats.calls) && usage?.output && session);
+    if (native && large) assert.ok(patched);
   }
 } finally { await rm(draftDir,{recursive:true,force:true}); }

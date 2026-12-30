@@ -4,8 +4,8 @@ import {PassThrough, Readable} from "node:stream";
 import {createInterface} from "node:readline";
 import {runExecServer} from "./codex-exec.mjs";
 
-// The gateway runs an official agent, never a provider-compatible API. The only calls
-// coming back are MCP requests of this launch. The existing MCP dispatcher owns rights.
+// The gateway runs the official agent. MCP keeps the run's original dispatcher.
+// Only an explicitly configured project sandbox accepts the separate exec stream.
 export function remoteAdapter(auth) {
   return {
     personal: true, commands: auth.execServer ? "native" : "apart", remote: (mcp, sandbox) => ({
@@ -18,7 +18,7 @@ export function remoteAdapter(auth) {
         const started = Date.now(), controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, spec.signal, AbortSignal.timeout(spec.limits.timeoutSeconds * 1000)]);
         const done = (async () => {
-          let code = 1, connected = false, project;
+          let code = 1, connected = false, project, reason;
           try {
             const headers = {"content-type": "application/json", authorization: "Bearer " + (await readFile(auth.keyFile, "utf8")).trim(),
               "x-skeeks-ai-pass": spec.pass, "x-skeeks-ai-request": randomBytes(16).toString("hex")};
@@ -59,10 +59,10 @@ export function remoteAdapter(auth) {
             code = 1;
             if (!signal.aborted) stdout.write(JSON.stringify({type: "error", message: "Шлюз подписки не принял поручение или связь прервалась."}) + "\n");
           } finally {
+            reason = spec.signal.aborted ? "aborted" : signal.aborted ? "timeout" : "exit";
             await project?.close();
             stdout.end(); stderr.end(); mcp.stop();
           }
-          const reason = spec.signal.aborted ? "aborted" : signal.aborted ? "timeout" : "exit";
           controller.abort();
           return {ok: code === 0, code, started: connected, reason, seconds: (Date.now() - started) / 1000};
         })();
