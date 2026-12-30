@@ -1,0 +1,47 @@
+{
+  "listen": {"host": "127.0.0.1", "port": 18764, "allowFrom": []},
+  "service": {
+    "url": "https://crm.example",
+    "bridgeKeyFile": "/etc/skeeks-ai-executor/bridge.key",
+    "allowedTargets": []
+  },
+  "runs": {
+    "maxConcurrent": 0,
+    "heartbeatSeconds": 20,
+    "contactTimeoutSeconds": 120,
+    "maxSteps": 24,
+    "stepTimeoutSeconds": 600,
+    "drainSeconds": 90
+  },
+  "engines": {
+    "claude-deepseek": {
+      "enabled": true,
+      "mode": "folder",
+      "bin": "/opt/skeeks-ai/engines/claude/node_modules/.bin/claude",
+      "auth": {"type": "gateway", "provider": "deepseek"},
+      "defaultModel": "deepseek-flash",
+      "env": {
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-flash",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-flash"
+      }
+    },
+    "test": {"enabled": false}
+  },
+  "browser": {"enabled": true, "playwright": "/opt/skeeks-ai/engines/playwright/node_modules/playwright", "channel": ""},
+  "attachments": {"python": "python3"},
+  "workspaces": {"root": "/var/lib/skeeks-ai-executor/workspaces", "git": "git", "maxFileMb": 50, "maxArchiveMb": 200,
+    "quota": {"projectMb": 2048, "draftMb": 500, "diskFullPercent": 85},
+    "retention": {"screenshotDays": 90, "archiveDraftDays": 30, "storeGraceHours": 24, "gcDays": 7, "tmpHours": 6, "trashDays": 30, "deletedChatDays": 7},
+    "housekeeping": {"intervalMinutes": 60}},
+  "sandbox": {
+    "mode": "linux",
+    "requireIsolation": true,
+    "limits": {"timeoutSeconds": 3600, "memoryMb": 0, "cpuPercent": 150, "tasks": 256, "diskMb": 2048, "fileMb": 50, "tmpMb": 256},
+    "network": {"allow": [], "deny": ["localhost", "crm.example"], "internet": "read"},
+    "gateway": {"providers": {"deepseek": {"baseUrl": "https://api.deepseek.com/anthropic", "keyFile": "/etc/skeeks-ai-executor/keys/deepseek.key", "auth": "x-api-key"}}},
+    "linux": {"manager": "user", "readOnlyPaths": ["/opt/skeeks-ai/engines"]}
+  },
+  "log": {"level": "info"}
+}
