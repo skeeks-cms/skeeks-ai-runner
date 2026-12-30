@@ -57,8 +57,10 @@ const SERVICE = "http://127.0.0.1:" + await listen(fake), SERVICE2 = "http://127
 const probe = http.createServer(), PORT = await listen(probe), EXEC = "http://127.0.0.1:" + PORT;
 await new Promise(r => probe.close(r));
 // A site of the internet for the commands: open for reading by the rules, whatever it is sent is counted here.
-const outside = {bytes: 0}, world = http.createServer((req, res) => res.end("страница"));
-world.on("connection", socket => socket.on("data", chunk => { outside.bytes += chunk.length; }));
+// CONNECT carries raw bytes. An HTTP parser closes on the first NUL and
+// loses the tail when the kernel delivers 18000 bytes in several chunks.
+const outside = {bytes: 0}, world = (await import("node:net")).createServer();
+world.on("connection", socket => socket.on("error", () => {}).on("data", chunk => { outside.bytes += chunk.length; }));
 const WORLD = await listen(world);
 const keyFile = join(dir, "bridge.key");
 writeFileSync(keyFile, KEY, {mode: 0o600});

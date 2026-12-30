@@ -144,7 +144,7 @@ export function createLinuxSandbox(config, {log} = {}) {
     for (const path of cfg.etcPaths ?? [...ETC, ...etcPython()]) args.push("--ro-bind-try", path, path);
     for (const name of ["passwd", "group", "hosts", "resolv.conf", "nsswitch.conf"]) args.push("--ro-bind", join(runtimeRoot, "etc", name), "/etc/" + name);
     for (const path of cfg.readOnlyPaths) args.push("--ro-bind", path, path);
-    args.push("--bind", spec.draftDir, "/work");
+    args.push(spec.readOnlyDraft ? "--ro-bind" : "--bind", spec.draftDir, "/work");
     // The draft's git kept outside the draft (spec.gitDir) is shown read-only as /work/.git: status, diff and
     // log work inside, a commit does not — the executor commits outside. A `.git` of the draft itself is read-only too.
     if (spec.gitDir) args.push("--ro-bind", spec.gitDir, "/work/.git");

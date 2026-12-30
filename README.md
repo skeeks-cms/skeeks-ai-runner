@@ -1,5 +1,7 @@
 # skeeks-ai-runner
 
+Удалённые программы по подписке и разделение доступа описаны в [инструкции](docs/subscriptions.md).
+
 Исполнитель SkeekS AI на Node.js: самостоятельная служба, которая принимает поручения от центрального сервиса (`skeeks/cms-ai-service` в CRM), запускает программы движков (Codex, Claude, OpenCode) в рабочей папке чата внутри среды запуска или, в запасном режиме, ведёт их шаги с общим договором шага (`src/engine.mjs`) и сообщает ход и итог через мост сервиса.
 
 План и решения — [platform-plan, crm/ai.md](https://github.com/skeeks-cms/platform-plan/blob/main/crm/ai.md) и технический проект [crm/ai-workspaces.md](https://github.com/skeeks-cms/platform-plan/blob/main/crm/ai-workspaces.md) (этот пакет — шаги З1в-1 — З1в-4: исполнитель как служба, рабочие папки, среда запуска, движки в режиме папки).

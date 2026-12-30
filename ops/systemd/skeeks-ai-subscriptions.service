@@ -1,0 +1,20 @@
+[Unit]
+Description=SkeekS AI isolated subscription programs
+Requires=skeeks-ai-subscriptions.socket
+After=skeeks-ai-subscriptions.socket
+[Service]
+User=skai-exec
+Group=skai-exec
+ExecStart=/usr/local/bin/node /opt/skeeks-ai-executor/bin/subscription-worker.mjs /etc/skeeks-ai-executor/executor.json /etc/skeeks-ai-executor/subscriptions.json
+RuntimeDirectory=skeeks-ai-subscriptions
+RuntimeDirectoryMode=0700
+StateDirectory=skeeks-ai-subscriptions
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/skeeks-ai-executor/login
+MemoryMax=256M
+Restart=on-failure

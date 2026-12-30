@@ -91,6 +91,7 @@ async function check() {
       const unsupported = engine.versionProblem?.(version);
       if (unsupported) { out("Движок " + id + " (в папке): не готов — " + unsupported); continue; }
       const login = options.auth.type === "subscription" ? "вход по подписке из " + options.auth.dir + (engine.loginFiles.some(name => existsSync(join(options.auth.dir, ...name.split("/")))) ? "" : " — файла входа там нет")
+        : options.auth.type === "remote" ? "личная подписка на шлюзе"
         : options.auth.type === "gateway" ? "ключ через шлюз, поставщик " + options.auth.provider : "без входа";
       out("Движок " + id + " (в папке): готов (" + version + "; " + login + ")" + (options.kind === "test" ? " — тестовый, не для рабочей установки" : ""));
       available++;

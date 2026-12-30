@@ -424,7 +424,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         launches++;
         copied = await loginIn(engine, home);
         let built;
-        const launch = await sandbox.run({
+        const launch = await (engine.remote ? engine.remote(mcp, sandbox) : sandbox).run({
           draftDir: ws.draftDir, projectDir: ws.projectDir, engineDir: ws.engineDir, gitDir: ws.gitDir,
           projectId: run.project.id, runId: String(run.id), pass: run.pass,
           services: [mcp.service],
@@ -461,7 +461,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
         let chain = Promise.resolve();
         const lines = createInterface({input: launch.stdout, crlfDelay: Infinity});
         const drained = new Promise(resolve => lines.once("close", resolve));
-        lines.on("line", line => { touch(); stdout = (stdout + line.slice(0, 2000) + "\n").slice(-4000); chain = chain.then(async () => { for (const event of reader.push(line)) { await onEvent(event); clearTimeout(endTimer); if (event.last && !failure) endTimer = setTimeout(() => answered.abort(), run.config.runs.engineEndSeconds * 1000); } }).catch(error => run.log.warn("engine.event", {run: run.id, error})); });
+        lines.on("line", line => { touch(); if (!engine.remote) stdout = (stdout + line.slice(0, 2000) + "\n").slice(-4000); chain = chain.then(async () => { for (const event of reader.push(line)) { await onEvent(event); clearTimeout(endTimer); if (event.last && !failure) endTimer = setTimeout(() => answered.abort(), run.config.runs.engineEndSeconds * 1000); } }).catch(error => run.log.warn("engine.event", {run: run.id, error})); });
         const done = await launch.done;
         clearTimeout(endTimer);
         if (crowded.signal.aborted && !signal.aborted && done.reason === "aborted") Object.assign(done, {reason: "space", ok: false});

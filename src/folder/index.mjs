@@ -53,6 +53,7 @@ export async function createFolderEngine(kind, options = {}) {
     default: throw new Error("Неизвестный движок SkeekS AI: " + kind);
   }
   const auth = options.auth ?? {type: "none"};
+  if (auth.type === "remote") adapter = (await import("../executor/remote.mjs")).remoteAdapter(auth);
   return {
     kind, folder: true, stateless: false, home: kind,
     loginFiles: [], failure: () => null,
@@ -63,6 +64,7 @@ export async function createFolderEngine(kind, options = {}) {
     programCost: options.programCost ?? auth.type === "none",
     context: options.context ?? {}, blind: options.blind ?? null, limits: options.limits ?? {}, idleSeconds: options.idleSeconds ?? 1200, defaultModel: options.defaultModel ?? adapter.defaultModel ?? null,
     version() {
+      if (adapter.remote) return "удалённая программа";
       if (!adapter.versionCommand) return "встроенная программа";
       const [command, ...args] = adapter.versionCommand;
       const probe = spawnSync(command, args, {encoding: "utf8", timeout: 20000, windowsHide: true});

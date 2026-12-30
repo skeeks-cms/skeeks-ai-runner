@@ -103,5 +103,5 @@ export function createMcpServer({tools, log, run, name = "skeeks", instructions 
     listen: target => new Promise((resolve, reject) => { server.once("error", reject); server.listen(target, () => resolve(server.address())); }),
     close: () => new Promise(resolve => { closed = true; for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }),
   };
-  return {token, stats, service, /** No further tool runs (the run is being stopped); answers stay polite errors. */ stop: () => { closed = true; }};
+  return {token, stats, service, rpc, stop: () => { closed = true; }};
 }

@@ -1,0 +1,10 @@
+[Unit]
+Description=SkeekS AI local subscription socket
+[Socket]
+ListenStream=/run/skeeks-ai-subscriptions.sock
+SocketUser=root
+SocketGroup=skai-gw
+SocketMode=0660
+RemoveOnStop=true
+[Install]
+WantedBy=sockets.target

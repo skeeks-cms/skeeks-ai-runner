@@ -177,7 +177,13 @@ function folderEngine(id, raw, config, base, problems) {
     else engine.config = raw.config;
   }
   const auth = raw.auth ?? {type: "none"};
-  if (!auth || typeof auth !== "object" || !["none", "subscription", "gateway"].includes(auth.type)) problems.push(label + ".auth.type — none, subscription (вход по подписке) или gateway (ключ через шлюз исполнителя)");
+  if (auth?.type === "remote") {
+    const shared = config.sandbox.gateway.providers[auth.gateway];
+    if (!["codex", "antigravity"].includes(id) || !shared?.gateway || !shared.baseUrl.startsWith("https://") ||
+        config.sandbox.mode !== "linux" || raw.ownerUserIds?.length !== 1 || !raw.defaultModel) {
+      problems.push(label + ".auth.remote — нужен личный профиль codex или antigravity, Linux, defaultModel и общий HTTPS-шлюз");
+    } else engine.auth = {type: "remote", url: new URL("/v1/subscription/" + id, shared.baseUrl).href, keyFile: shared.keyFile};
+  } else if (!auth || typeof auth !== "object" || !["none", "subscription", "gateway"].includes(auth.type)) problems.push(label + ".auth.type — none, subscription, remote или gateway");
   else if (auth.type === "subscription") {
     if (typeof auth.dir !== "string" || !auth.dir) problems.push(label + ".auth.dir — папка входа движка на этой машине (в ней выполнен вход в аккаунт)");
     engine.auth = {type: "subscription", dir: expand(auth.dir, base)};
@@ -204,7 +210,7 @@ function folderEngine(id, raw, config, base, problems) {
     if (engine.ownerUserIds?.length) engine.ownerService = raw.ownerService ?? config.service.id;
     if (engine.ownerService && !config.services.some(s => s.id === engine.ownerService)) problems.push(label + ".ownerService — имя сервиса из services");
   }
-  if (raw.kind === "antigravity") {
+  if (raw.kind === "antigravity" && auth?.type !== "remote") {
     // A personal plan is one person's (the publisher's terms): without its owner's number the engine does not start at all.
     if (engine.auth?.type !== "subscription") problems.push(label + ".auth.type — только subscription: вход владельца подписки");
     if (engine.ownerUserIds?.length !== 1) problems.push(label + ".ownerUserIds — ровно один номер: личной подпиской пользуется только её владелец");
