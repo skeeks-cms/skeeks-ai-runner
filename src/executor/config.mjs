@@ -183,6 +183,12 @@ function folderEngine(id, raw, config, base, problems) {
         config.sandbox.mode !== "linux" || raw.ownerUserIds?.length !== 1 || !raw.defaultModel) {
       problems.push(label + ".auth.remote — нужен личный профиль codex или antigravity, Linux, defaultModel и общий HTTPS-шлюз");
     } else engine.auth = {type: "remote", url: new URL("/v1/subscription/" + id, shared.baseUrl).href, keyFile: shared.keyFile};
+    if (auth.execServer !== undefined && engine.auth) {
+      if (id !== "codex" || typeof auth.execServer !== "string" || !auth.execServer.startsWith("/") || auth.execServer.includes("..") ||
+          !config.sandbox.linux.readOnlyPaths.some(root => auth.execServer.startsWith(root + "/"))) {
+        problems.push(label + ".auth.execServer — абсолютный путь к программе Codex в readOnlyPaths закрытой среды");
+      } else engine.auth.execServer = auth.execServer;
+    }
   } else if (!auth || typeof auth !== "object" || !["none", "subscription", "gateway"].includes(auth.type)) problems.push(label + ".auth.type — none, subscription, remote или gateway");
   else if (auth.type === "subscription") {
     if (typeof auth.dir !== "string" || !auth.dir) problems.push(label + ".auth.dir — папка входа движка на этой машине (в ней выполнен вход в аккаунт)");

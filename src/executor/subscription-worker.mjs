@@ -6,6 +6,7 @@ import {join} from "node:path";
 import {createInterface} from "node:readline";
 import {createFolderEngine} from "../folder/index.mjs";
 import {loginIn, loginBack} from "./login.mjs";
+import {driveApp, prepareApp, projectLink} from "./codex-app.mjs";
 
 // The local program receives a fresh MCP bearer. No keys or addresses from
 // the executor are forwarded. Only the run's dispatcher can carry out a tool.
@@ -46,12 +47,14 @@ export function usageCounter(before = {}) {
   };
 }
 
-export async function turn({sandbox, config, root, start, send, call, signal}) {
+export async function turn({sandbox, config, root, start, send, call, signal, link}) {
   const {kind, session, model, effort, prompt, tools, chat, run, server, owner} = start;
   const profile = Object.hasOwn(config.profiles, start.profile) && config.profiles[start.profile];
   if (!profile || profile.engine !== kind || profile.owner !== owner || profile.service !== start.service ||
       profile.server !== server || !/^[a-z][a-z0-9-]{0,23}$/.test(start.profile)) throw Error("profile");
   const options = config.engines[kind];
+  const native = start.execServer === true;
+  if (native && (kind !== "codex" || profile.execServer !== true || start.service !== null)) throw Error("scope");
   if (!sandbox.isolated || !["codex", "antigravity"].includes(kind) || options?.auth?.type !== "subscription" ||
       !Number.isSafeInteger(chat) || chat < 1 || !Number.isSafeInteger(run) || run < 1 ||
       !/^[a-z][a-z0-9-]{0,23}$/.test(server) || !Number.isSafeInteger(owner) || owner < 1 ||
@@ -68,6 +71,7 @@ export async function turn({sandbox, config, root, start, send, call, signal}) {
   // the source login on the next launch. Treat both as one transient login.
   const clearLogin = async () => {
     const files = [...engine.loginFiles];
+    if (kind === "codex") files.push("environments.toml");
     if (kind === "antigravity") files.push(".gemini/antigravity-cli/antigravity-oauth-token-unified-session");
     for (const name of files) await rm(join(home, name), {force: true});
   };
@@ -82,7 +86,7 @@ export async function turn({sandbox, config, root, start, send, call, signal}) {
     if (!copied.length) throw Error("login");
     const launch = await sandbox.run({
       draftDir: work, engineDir: folder, projectId: chat, runId: "subscription-" + run,
-      services: [mcp.service], signal, readOnlyDraft: true, gateway: false,
+      services: native ? [mcp.service, link.service] : [mcp.service], signal, readOnlyDraft: true, gateway: false,
       network: {allow: [...options.network.allow, ...(kind === "antigravity" && profile.googleIdentity === true ? ["www.googleapis.com:443"] : [])], internet: "off"},
       limits: {...options.limits, timeoutSeconds: 7200},
       async setup(ctx) {
@@ -91,7 +95,8 @@ export async function turn({sandbox, config, root, start, send, call, signal}) {
             "For ALL project operations including file reads, edits and commands use only the skeeks MCP tools. " +
             "Use shell_run for files and commands in the actual remote workspace. Never inspect local credentials.\n\n" + prompt,
           mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools}});
-        if (kind === "codex") {
+        if (native) prepareApp(built, ctx);
+        else if (kind === "codex") {
           built.files["config.toml"] = 'web_search = "disabled"\n' + built.files["config.toml"].replace("[features]",
             "[features]\nshell_tool = false\nunified_exec = false\nmulti_agent = false\nmulti_agent_v2 = false\ncomputer_use = false\nshell_snapshot = false");
         } else {
@@ -111,7 +116,7 @@ export async function turn({sandbox, config, root, start, send, call, signal}) {
     });
     launch.stderr.resume();
     launch.stdin.on("error", () => {});
-    launch.stdin.end(built.stdin);
+    if (!native) launch.stdin.end(built.stdin);
     const reader = engine.reader({model, resumed: !!session});
     function report(event) {
       if (event.type === "usage") return send({usage: count(event)});
@@ -122,11 +127,12 @@ export async function turn({sandbox, config, root, start, send, call, signal}) {
       const {detail, last, ...safe} = event;
       send({event: safe});
     }
-    for await (const line of createInterface({input: launch.stdout})) {
+    if (native) await driveApp(launch, start, report);
+    else for await (const line of createInterface({input: launch.stdout})) {
       for (const event of reader.push(line)) report(event);
     }
     const result = await launch.done;
-    for (const event of reader.end()) report(event);
+    if (!native) for (const event of reader.end()) report(event);
     if (engine.journal && current) {
       const found = await engine.journal({home, session: current, model, since: before, launchSince: before});
       if (found?.usage) send({usage: count({...found.usage, calls: found.calls})});
@@ -158,6 +164,7 @@ export function worker(options) {
       for (const item of pending.values()) item.reject(Error("closed"));
       pending.clear();
     }
+    const link = projectLink(send, stop);
     socket.on("error", stop);
     socket.on("close", () => { stop(); if (!task) busy = false; });
     const lines = createInterface({input: socket});
@@ -166,9 +173,10 @@ export function worker(options) {
       try {
         const msg = JSON.parse(line);
         if (!task && msg.start) {
-          task = turn({...options, start: msg.start, send, call, signal: controller.signal})
+          task = turn({...options, start: msg.start, send, call, link, signal: controller.signal})
             .catch(() => false).then(ok => { send({done: true, ok}); socket.end(); busy = false; });
         } else if (msg.cancel) stop();
+        else if (msg.exec !== undefined) link.receive(msg.exec);
         else {
           pending.get(msg.seq)?.resolve(msg.result);
           pending.delete(msg.seq);

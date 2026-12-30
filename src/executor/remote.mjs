@@ -2,12 +2,13 @@ import {randomBytes} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {PassThrough, Readable} from "node:stream";
 import {createInterface} from "node:readline";
+import {runExecServer} from "./codex-exec.mjs";
 
 // The gateway runs an official agent, never a provider-compatible API. The only calls
 // coming back are MCP requests of this launch. The existing MCP dispatcher owns rights.
 export function remoteAdapter(auth) {
   return {
-    personal: true, commands: "apart", remote: (mcp, sandbox) => ({
+    personal: true, commands: auth.execServer ? "native" : "apart", remote: (mcp, sandbox) => ({
       async run(spec) {
         if (!sandbox.isolated || !spec.pass) throw Object.assign(Error("Для подписки нужна закрытая среда и метка CRM."), {engineFailure: true});
         const ctx = {mode: "remote", isolated: true, workDir: "/work", engineDir: "/engine", tmpDir: "/tmp",
@@ -17,7 +18,7 @@ export function remoteAdapter(auth) {
         const started = Date.now(), controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, spec.signal, AbortSignal.timeout(spec.limits.timeoutSeconds * 1000)]);
         const done = (async () => {
-          let code = 1, connected = false;
+          let code = 1, connected = false, project;
           try {
             const headers = {"content-type": "application/json", authorization: "Bearer " + (await readFile(auth.keyFile, "utf8")).trim(),
               "x-skeeks-ai-pass": spec.pass, "x-skeeks-ai-request": randomBytes(16).toString("hex")};
@@ -32,13 +33,19 @@ export function remoteAdapter(auth) {
               throw Error("status");
             }
             connected = true;
+            if (auth.execServer) project = await runExecServer({sandbox, spec, signal, command: auth.execServer, post, controller});
             const lines = createInterface({input: Readable.fromWeb(response.body), crlfDelay: Infinity});
             lines.on("error", () => lines.close());
             let finished = false;
             for await (const line of lines) {
               if (finished) throw Error("trailing data");
               const item = JSON.parse(line);
-              if (item.done) { code = item.ok ? 0 : 1; finished = true; continue; }
+              if (item.done) { code = item.ok && (!project || project.used) ? 0 : 1; finished = true; continue; }
+              if (typeof item.exec === "string") {
+                if (!project) throw Error("unexpected exec-server");
+                await project.write(item.exec);
+                continue;
+              }
               if (item.rpc) {
                 // Let the MCP dispatcher answer unsupported discovery requests
                 // with JSON-RPC Method not found, just as on its local transport.
@@ -52,6 +59,7 @@ export function remoteAdapter(auth) {
             code = 1;
             if (!signal.aborted) stdout.write(JSON.stringify({type: "error", message: "Шлюз подписки не принял поручение или связь прервалась."}) + "\n");
           } finally {
+            await project?.close();
             stdout.end(); stderr.end(); mcp.stop();
           }
           const reason = spec.signal.aborted ? "aborted" : signal.aborted ? "timeout" : "exit";
@@ -62,7 +70,7 @@ export function remoteAdapter(auth) {
       },
     }),
     launch({prompt, model, effort, session, mcp}) {
-      return {model, stdin: JSON.stringify({prompt, model, effort, session, tools: mcp.tools})};
+      return {model, stdin: JSON.stringify({prompt, model, effort, session, tools: mcp.tools, execServer: !!auth.execServer})};
     },
     reader() { return {push: line => [JSON.parse(line)], end: () => []}; },
   };
