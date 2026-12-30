@@ -57,6 +57,8 @@ export async function probeTools(sandbox) {
       const [name, value] = line.trim().split(/\s+/);
       if (name) found[name] = value === "0" ? false : value === "1" ? true : value;
     }
+    // The CRM takes a false of /health/ready for a trouble of the server: an optional program that is not there is not named at all.
+    for (const tool of ENGINE_TOOLS) if (tool.optional && !found[tool.name]) delete found[tool.name];
     const missing = ENGINE_TOOLS.filter(tool => !found[tool.name] && !tool.optional);
     const text = ENGINE_TOOLS.filter(tool => found[tool.name] || !tool.optional).map(tool => tool.label + (found[tool.name] ? (typeof found[tool.name] === "string" ? " " + found[tool.name] : "") : " — нет")).join(", ") +
       (missing.length ? "; поставить на машине: " + missing.map(tool => tool.package).join(" ") + " (ops/install.sh)" : "");

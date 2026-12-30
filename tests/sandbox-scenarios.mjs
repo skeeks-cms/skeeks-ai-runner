@@ -30,6 +30,15 @@ const events = [];
 const log = {debug() {}, info: (event, fields) => events.push({level: "info", event, ...fields}), warn: (event, fields) => events.push({level: "warn", event, ...fields}),
   error: (event, fields) => events.push({level: "error", event, ...fields})};
 
+// An optional program that is not there is neither a trouble nor a false in /health/ready (the CRM tells the administrators of those); an ordinary one is.
+{
+  const {probeTools, ENGINE_TOOLS} = await import("../src/executor/sandbox/tools.mjs"), {Readable, Writable} = await import("node:stream");
+  const probe = lack => probeTools({isolated: true, run: async () => ({stdout: Readable.from(ENGINE_TOOLS.map(t => t.name + " " + (lack.includes(t.name) ? 0 : 1) + "\n")), stderr: Readable.from([]), stdin: new Writable({write(c, e, n) { n(); }}),
+    done: new Promise(r => setTimeout(() => r({reason: "exit"}), 30))})});
+  const small = await probe(["soffice"]), poor = await probe(["tesseract"]);
+  ok(small.ok && !("soffice" in small.found) && !/LibreOffice/.test(small.text) && !poor.ok && poor.found.tesseract === false && poor.found.soffice === true, "an optional program that is not there is not named, an ordinary one is");
+}
+
 /** Starts a command in the environment and collects its output. */
 async function launch(sandbox, spec) {
   const started = await sandbox.run(spec);
