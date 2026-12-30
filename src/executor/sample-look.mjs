@@ -252,7 +252,7 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     if (freeMb() < config.minFreeMb) throw refusal(429, "busy", "Мало памяти.");
   }
 
-  async function once(look, url, system, own) {
+  async function once(look, url, system, own, pass) {
     const started = Date.now();
     try {
       await room();
@@ -268,7 +268,7 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
       const {raw, colors, first, phone} = seen.study, u = understood(raw, colors, phone);
       if (raw.letters < 60 && !raw.pictures) throw refusal(422, "empty", "Пустая страница.");
       const facts = {заголовок: clip(seen.evidence.title), ...u.facts};
-      const said = own ? {answer: null, usage: null, reason: "own"} : await talk.describe({system, text: JSON.stringify({сайт: facts}), pictures: config.vision ? [first, "data:image/jpeg;base64," + seen.base64] : [], seconds: config.modelSeconds});
+      const said = own ? {answer: null, usage: null, reason: "own"} : await talk.describe({pass, system, text: JSON.stringify({сайт: facts}), pictures: config.vision ? [first, "data:image/jpeg;base64," + seen.base64] : [], seconds: config.modelSeconds});
       // The caller compares the devices with the page's own words: a line of its text is not a device.
       Object.assign(look, {state: "done", seen: u.seen, signs: u.signs, acts: u.acts, motion: u.motion, facts, words: String(seen.evidence.text ?? "").slice(0, 5000), ...(own ? {own: seen.study.own} : {}), answer: said.answer, usage: said.usage, model: said.reason ?? "ok", picture: colors.picture, host: new URL(seen.evidence.finalUrl).hostname});
     } catch (error) {
@@ -279,7 +279,7 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     }
   }
 
-  function start(request, service) {
+  function start(request, service, pass) {
     if (!request || request.version !== 1 || typeof request.url !== "string" || typeof request.system !== "string" || !request.system) throw refusal(400, "request", "Некорректный запрос просмотра.");
     const address = webView.check(request.url);
     if (address.refused) throw refusal(422, "address", "Адрес не открывается.");
@@ -288,7 +288,7 @@ export function createSampleLook({config, talk, webView, unavailable = async () 
     const id = randomBytes(16).toString("hex"), own = request.own === true, look = {state: "looking", service, at: Date.now()};
     looks.set(id, look);
     waiting++;
-    last = last.then(() => once(look, address.url.href, request.system, own)).finally(() => { waiting--; });
+    last = last.then(() => once(look, address.url.href, request.system, own, pass)).finally(() => { waiting--; });
     return {id};
   }
   function result(id, service) {

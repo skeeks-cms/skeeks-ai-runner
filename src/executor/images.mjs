@@ -1,3 +1,4 @@
+import {responseImage} from "../images/responses.mjs";
 import {existsSync} from "node:fs";
 import {mkdir, readdir, readFile, rm, stat, writeFile} from "node:fs/promises";
 import {randomBytes} from "node:crypto";
@@ -54,12 +55,13 @@ export function normalizeImages(raw, engines, expand, problems, secretFile = nul
   if (r.engine !== undefined && (!named || named.kind !== provider || named.mode !== "folder")) { problems.push("images.engine — ключ включённого движка " + provider + " в режиме folder"); named = null; }
   const engine = named ?? Object.values(engines).find(e => e.kind === provider && e.mode === "folder" && e.auth?.type === "subscription") ?? null;
   const authDir = own.auth?.dir !== undefined ? expand(own.auth.dir) : engine?.auth?.type === "subscription" ? engine.auth.dir : null;
-  if (!authDir) {
+  const plan = named?.auth?.plan && !authDir ? named.auth.plan : null;
+  if (!authDir && !plan) {
     if (r.enabled === true) problems.push("images: нет входа для " + provider + " — задайте images." + provider + ".auth.dir (папка входа) или включите движок " + provider + " в режиме folder со входом по подписке");
     return null;
   }
-  const settings = {authDir, bin: engine?.bin ?? provider, binArgs: engine?.binArgs ?? [], network: engine?.network === false ? {allow: []} : {allow: engine?.network?.allow ?? []},
-    model: null, ownSandbox: engine?.ownSandbox};
+  const settings = {authDir, plan, route: plan ? engine.auth.provider : null, bin: engine?.bin ?? provider, binArgs: engine?.binArgs ?? [], network: engine?.network === false ? {allow: []} : {allow: engine?.network?.allow ?? []},
+    model: plan ? engine.defaultModel : null, ownSandbox: engine?.ownSandbox};
   if (own.bin !== undefined) {
     if (typeof own.bin !== "string" || !own.bin) problems.push("images." + provider + ".bin — программа");
     else settings.bin = /[\\/]/.test(own.bin) ? expand(own.bin) : own.bin;
@@ -118,14 +120,14 @@ export class ImageFailure extends Error {
 /** The shared generator of the executor: `generate()` for the tool, `state`/`check()` for /health/ready and check. */
 export async function createImages(cfg, {sandbox, log = null}) {
   log ??= {debug() {}, info() {}, warn() {}, error() {}};
-  const provider = await createImageProvider(cfg.provider, cfg.settings);
+  const provider = cfg.settings.plan ? responseImage(cfg.settings) : await createImageProvider(cfg.provider, cfg.settings);
   const parallel = cfg.parallel ?? 1, line = [];
   let active = 0, asking = null;
   const images = {
     provider, config: cfg, state: null,
     /** {ok, version?, problem?}: the program answers its version and the sign-in file is there. */
     check() {
-      if (provider.remote) return provider.check();
+      if (provider.remote || cfg.settings.plan) return provider.check();
       const version = provider.version();
       if (!version) return {ok: false, problem: "программа " + cfg.settings.bin + " не запускается"};
       const missing = provider.loginFiles.filter(name => !existsSync(join(provider.auth.dir, ...name.split("/"))));
@@ -175,12 +177,12 @@ export async function createImages(cfg, {sandbox, log = null}) {
         });
       }
       // The place goes straight to the next one in line.
-      try { return await (provider.remote ? order : launch)(job, Date.now() - asked); } finally { const next = line.shift(); if (next) next(); else active--; }
+      try { return await (provider.remote || cfg.settings.plan ? order : launch)(job, Date.now() - asked); } finally { const next = line.shift(); if (next) next(); else active--; }
     },
   };
 
   /** A picture of a remote provider: nothing is started or written here. */
-  async function order({prompt, references = [], aspect, runId, signal, onLimits}, waited) {
+  async function order({pass, prompt, references = [], aspect, runId, signal, onLimits}, waited) {
     const problem = images.unavailable(), started = Date.now();
     if (problem) throw new ImageFailure("Создание картинок недоступно: " + problem + ".", "unavailable");
     log.info("image.started", {run: runId, provider: provider.id, references: references.length, waitedSeconds: Math.round(waited / 1000) || undefined});
@@ -190,7 +192,7 @@ export async function createImages(cfg, {sandbox, log = null}) {
       if (["network", "unavailable"].includes(reason)) images.refresh();
       return Object.assign(new ImageFailure(message, reason), {seconds, waited, usage: more.usage ?? null});
     };
-    const made = await provider.draw({prompt, references, aspect, maxBytes: cfg.maxMb * 1048576, limitSeconds: cfg.queueWaitSeconds + cfg.timeoutSeconds, signal, onLimits, fail});
+    const made = await provider.draw({pass, prompt, references, aspect, maxBytes: cfg.maxMb * 1048576, limitSeconds: cfg.queueWaitSeconds + cfg.timeoutSeconds, signal, onLimits, fail});
     log.info("image.generated", {run: runId, provider: provider.id, seconds: made.seconds, format: made.format, width: made.width, height: made.height, bytes: made.content.length});
     return {...made, bytes: made.content.length, waited, message: ""};
   }

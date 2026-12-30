@@ -358,7 +358,7 @@ export function runTools(s) {
         const started = Date.now();
         let made;
         try {
-          const drawn = withPermit(s, () => images.generate({prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
+          const drawn = withPermit(s, () => images.generate({pass: run.imagePass, prompt: text, references: samples, aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal: run.stepAbort?.signal,
             onQueue: ahead => run.event("Жду очереди на создание картинки (впереди " + ahead + ")", "thinking"),
             // Limits of the generator's connection; one that is nobody's (a sign-in of its own) cannot be named to the service.
             onLimits: windows => { const account = images.config.account; if (account) keepLimits(s.limits ??= new Map(), windows, account === s.engine?.id ? null : account); }}));

@@ -1,3 +1,4 @@
+import {randomBytes} from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import {flat, heardAs, numbersIn} from "./brief.mjs";
@@ -46,7 +47,7 @@ export function normalizeTalk(raw, providers, problems) {
     if (!m || name in headers || /auth|key|token|secret|cookie|password/.test(name) || /^(host|connection|transfer-encoding|content-.*|expect|te|upgrade)$/.test(name)) problems.push(wrong + ": «" + (m?.[1] ?? "строка " + (raw.headers.indexOf(line) + 1)) + "»");
     else headers[name] = m[2].trim();
   }
-  return {look: normalizeLook(raw.look, problems), headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
+  return {shared: provider?.gateway === true, look: normalizeLook(raw.look, problems), headers, provider: raw.provider, keyFile: provider?.keyFile ?? "", url: url?.href ?? "", model: String(raw.model ?? ""), auth: raw.auth ?? "bearer", params: plain(params) ? params : {},
     // The service waits for two calls one after another: a second one is made only while there is time for it (cms-ai-service, SiteTalk::LATE).
     maxConcurrent: int("maxConcurrent", 2, 1, 16), maxWaiting: int("maxWaiting", 4, 0, 100), waitSeconds: int("waitSeconds", 5, 0, 15), timeoutSeconds: int("timeoutSeconds", 12, 1, 20), maxTokens: int("maxTokens", 1500, 100, 16000)};
 }
@@ -155,11 +156,12 @@ export function createTalk({config, log}) {
   });
 
   /** {status, text}; the reason of a failure is ours, never the provider's words: they may repeat the message. */
-  const ask = (body, seconds = config.timeoutSeconds) => new Promise((resolve, reject) => {
+  const ask = (body, seconds = config.timeoutSeconds, pass) => new Promise((resolve, reject) => {
+    if (config.shared && !pass) return reject(refusal(403, "pass", "Нет метки гостевого запроса."));
     const key = secretFile(config.keyFile, "talk", []);
     if (!key) return reject(refusal(503, "key", "Ключ поставщика недоступен."));
     const url = new URL(config.url), text = JSON.stringify(body);
-    const request = (url.protocol === "https:" ? https : http).request(url, {method: "POST", headers: {...config.headers, "content-type": "application/json", "content-length": Buffer.byteLength(text), ...(config.auth === "x-api-key" ? {"x-api-key": key} : {authorization: "Bearer " + key})}}, answer => {
+    const request = (url.protocol === "https:" ? https : http).request(url, {method: "POST", headers: {...config.headers, ...(config.shared ? {"x-skeeks-ai-pass":pass, "x-skeeks-ai-request":randomBytes(16).toString("hex")} : {}), "content-type": "application/json", "content-length": Buffer.byteLength(text), ...(config.auth === "x-api-key" ? {"x-api-key": key} : {authorization: "Bearer " + key})}}, answer => {
       const parts = [];
       let size = 0;
       answer.on("data", part => { size += part.length; if (size > 1048576) request.destroy(Error("size")); else parts.push(part); });
@@ -195,7 +197,7 @@ export function createTalk({config, log}) {
    * {system, messages: [{role, text}], heard: [words of the person], known?: values of the brief as text, told?: what else a reply may rest on} → {answer, unheard: {field: figures}, untold: [sentences], strange: [{said, figures}] of the reply when `told` is given, usage, model, spoke}. A field that is
    * not of the person is taken out of answer.set. spoke — there is a number in his last words (the service asks again, not twice).
    */
-  async function talk(request) {
+  async function talk(request, pass) {
     const bad = () => refusal(400, "request", "Некорректный запрос разговора.");
     if (!plain(request) || request.version !== 1 || typeof request.system !== "string" || !request.system || !Array.isArray(request.messages) || !request.messages.length || request.messages.length > 300
       || request.messages.some(m => !plain(m) || !["user", "assistant"].includes(m.role) || typeof m.text !== "string") || !Array.isArray(request.heard) || request.heard.some(h => typeof h !== "string") || (request.known !== undefined && typeof request.known !== "string") || (request.told !== undefined && typeof request.told !== "string")) throw bad();
@@ -206,7 +208,7 @@ export function createTalk({config, log}) {
       let got;
       try {
         got = read(await ask({...config.params, model: config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"},
-          messages: [{role: "system", content: request.system}, ...request.messages.map(m => ({role: m.role, content: m.text}))]}));
+          messages: [{role: "system", content: request.system}, ...request.messages.map(m => ({role: m.role, content: m.text}))]}, undefined, pass));
       } finally { free(); }
       usage = got.usage; failures = 0;
       const unheard = {}, words = request.heard.join("\n");
@@ -250,14 +252,14 @@ export function createTalk({config, log}) {
    * The page of a stranger in its own call (sample-look.mjs): facts and pictures in, an object or null out. A provider that takes no pictures is asked once more without them;
    * whatever fails, the program's own facts are enough to go on, so nothing is thrown.
    */
-  async function describe({system, text, pictures = [], seconds}) {
+  async function describe({system, text, pictures = [], seconds, pass}) {
     let reason = null;
     for (const images of pictures.length ? [pictures, []] : [[]]) {
       try {
         await place();
         try {
           return read(await ask({...(config.look?.params ?? config.params), model: config.look?.model ?? config.model, max_tokens: config.maxTokens, stream: false, response_format: {type: "json_object"}, messages: [{role: "system", content: system},
-            {role: "user", content: images.length ? [{type: "text", text}, ...images.map(url => ({type: "image_url", image_url: {url}}))] : text}]}, seconds));
+            {role: "user", content: images.length ? [{type: "text", text}, ...images.map(url => ({type: "image_url", image_url: {url}}))] : text}]}, seconds, pass));
         } finally { free(); }
       } catch (error) {
         reason = error.reason ?? "failed";

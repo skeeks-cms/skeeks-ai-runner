@@ -83,8 +83,9 @@ export function validateDelivery(d, service, token) {
   if ((d.version === 4) !== (d.action === "revert") || (d.version !== 4 && d.action !== undefined)) throw bad("Некорректное действие поручения.");
   if (d.version === 4 && (targets.length !== 1 || targets[0].kind !== "site")) throw bad("У возврата прежнего одна цель — сайт проекта.");
   if (!Number.isSafeInteger(d.timeLimitSeconds) || d.timeLimitSeconds < 1 || d.timeLimitSeconds > 7200) throw bad("Некорректный срок поручения.");
+  if (d.imagePass !== undefined && (typeof d.imagePass !== "string" || !/^[A-Za-z0-9_-]{20,1200}\.[A-Za-z0-9_-]{40,200}$/.test(d.imagePass))) throw bad("Некорректная метка рисования.");
   if (d.pass !== undefined && (typeof d.pass !== "string" || !/^[A-Za-z0-9_-]{20,1200}\.[A-Za-z0-9_-]{40,200}$/.test(d.pass))) throw bad("Некорректная метка поручения.");
-  return {run: d.run, chat: d.chat, lease: d.lease, ...(d.pass ? {pass: d.pass} : {}), project: {kind: project.kind, id: project.id},
+  return {run: d.run, chat: d.chat, lease: d.lease, ...(d.imagePass ? {imagePass:d.imagePass} : {}), ...(d.pass ? {pass: d.pass} : {}), project: {kind: project.kind, id: project.id},
     workspace: {project: project.id, chat: d.chat, mode: "project"}, targets, auto: d.version === 3, revert: d.version === 4, timeLimitSeconds: d.timeLimitSeconds};
 }
 
@@ -305,12 +306,12 @@ export function createExecutor({config, log, engines: loaded, problems = {}, wor
       }
       if (req.method === "POST" && url.pathname === "/talk" && talk) {
         if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
-        try { return send(200, await talk.talk(await body(req))); }
+        try { return send(200, await talk.talk(await body(req), req.headers["x-skeeks-ai-pass"])); }
         catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request", ...(error.usage ? {usage: error.usage} : {})}); }
       }
       if (url.pathname === "/talk/look" && req.method === "POST" && look) {
         if (draining) return send(503, {error: "Исполнитель перезапускается.", reason: "draining"});
-        try { return send(202, look.start(await body(req), service.id)); } catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request"}); }
+        try { return send(202, look.start(await body(req), service.id, req.headers["x-skeeks-ai-pass"])); } catch (error) { return send(error.status || 500, {error: error.status ? error.message : "Ошибка исполнителя.", reason: error.reason ?? "request"}); }
       }
       const looked = /^\/talk\/look\/([0-9a-f]{32})$/.exec(url.pathname);
       if (looked && req.method === "GET" && look) { const found = look.result(looked[1], service.id); return found ? send(200, found) : send(404, {error: "Не найдено."}); }

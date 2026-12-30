@@ -81,7 +81,8 @@ export class Run {
     this.target = this.targets.crm ?? null;
     // The pass of the run for the shared gateway of models (sandbox/gateway.mjs); null — the CRM gives none.
     this.pass = delivery.pass ?? null;
-    this.secrets = [token, this.bridgeKey, ...delivery.targets.map(t => t.key), ...(this.pass ? [this.pass] : [])];
+    this.imagePass = delivery.imagePass ?? null;
+    this.secrets = [...(this.imagePass ? [this.imagePass] : []), token, this.bridgeKey, ...delivery.targets.map(t => t.key), ...(this.pass ? [this.pass] : [])];
     this.acceptedAt = Date.now();
     this.deadlineAt = this.acceptedAt + delivery.timeLimitSeconds * 1000;
     this.lastContact = Date.now();

@@ -186,7 +186,7 @@ export async function generated(s, one, prompt, signal, failed = () => {}) {
       if (signal.aborted) throw signal.reason;
       // A spent limit is the same for all the rest: nothing is asked again.
       if (s.picturesOver) throw new ImageFailure(s.picturesOver, "limit");
-      try { made = await withPermit(s, () => images.generate({prompt, references: [], aspect: one.aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal, onLimits: s.imageLimits})); }
+      try { made = await withPermit(s, () => images.generate({pass: run.imagePass, prompt, references: [], aspect: one.aspect, tmpRoot: s.workspace.tmpDir, projectId: run.project.id, runId: run.id, signal, onLimits: s.imageLimits})); }
       catch (error) { if (!(error instanceof ImageFailure) || attempt || !["no-file", "error"].includes(error.reason)) throw error; }
     }
     try { await s.imageMade?.(); } catch (error) { run.log.warn("image.counted", {run: run.id, error}); }
