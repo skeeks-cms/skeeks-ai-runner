@@ -59,6 +59,7 @@ export async function createFolderEngine(kind, options = {}) {
     loginFiles: [], failure: () => null,
     capabilities: {tools: "native", images: false, sessions: true, effort: false, usage: true, cost: false},
     ...adapter,
+    ...(auth.plan ? {personal:true, home:"codex-plan", usageCheck:null} : {}),
     id: options.id ?? adapter.id ?? kind,
     auth, network: options.network === false ? false : {allow: options.network?.allow ?? []},
     programCost: options.programCost ?? auth.type === "none",

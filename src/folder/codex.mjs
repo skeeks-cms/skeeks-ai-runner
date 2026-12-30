@@ -33,6 +33,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       // Codex cuts both down to what the model may have (context.mjs; checked on 0.180 with a double of the model, 2026-12-26).
       if (context) config.push("model_context_window = " + context.window, "model_auto_compact_token_limit = " + context.compactAt);
       if (gateway) config.push('model_provider = "skeeks"');
+      if (gateway?.catalog) config.push("model_catalog_json = " + toml(home + "/models.json"));
       // Plugins and apps of the ChatGPT account are not for an engine of the executor: CRM and sites come through its
       // MCP server only. With them on, Codex keeps a cache of the account's plugins (plugins/cache, cache/remote_plugin_catalog,
       // cache/codex_apps_tools — about 45 MB) in CODEX_HOME, that is in every chat's engine folder.
@@ -44,6 +45,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
         // 900 s: image_generate may wait in the machine's line and then generate (images.mjs: queueWaitSeconds + timeoutSeconds).
         'default_tools_approval_mode = "approve"', "required = true");
       if (gateway) config.push("", "[model_providers.skeeks]", 'name = "SkeekS AI"', "base_url = " + toml(gateway.url), 'env_key = "SKEEKS_AI_MODEL_TOKEN"', 'wire_api = "responses"');
+      if (gateway?.catalog) config.push("supports_websockets = false", "request_max_retries = 0", "stream_max_retries = 0");
       if (mode === "workspace-write") config.push("", "[sandbox_workspace_write]", "network_access = true");
       const args = [...binArgs, "exec", "--json", "--skip-git-repo-check", "-C", ctx.workDir];
       if (mode === "off") args.push("--dangerously-bypass-approvals-and-sandbox"); else args.push("-s", mode);
@@ -54,7 +56,7 @@ export function codexFolder({bin = "codex", binArgs = [], ownSandbox, defaultMod
       args.push("-");
       return {
         command: bin, args, stdin: prompt, model: model ?? null,
-        files: {"config.toml": config.join("\n") + "\n"},
+        files: {"config.toml": config.join("\n") + "\n", ...(gateway?.catalog ? {"models.json":JSON.stringify(gateway.catalog)} : {})},
         env: {...homeEnv(ctx, home), CODEX_HOME: home, SKEEKS_AI_MCP_TOKEN: mcp.token, ...(gateway ? {SKEEKS_AI_MODEL_TOKEN: gateway.token} : {}), ...extra},
       };
     },

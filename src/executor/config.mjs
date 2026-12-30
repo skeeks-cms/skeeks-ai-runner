@@ -196,6 +196,13 @@ function folderEngine(id, raw, config, base, problems) {
   } else if (auth.type === "gateway") {
     if (typeof auth.provider !== "string" || !config.sandbox.gateway.providers[auth.provider]) problems.push(label + ".auth.provider — имя поставщика из sandbox.gateway.providers");
     engine.auth = {type: "gateway", provider: auth.provider};
+    if (auth.personalPlan === true) {
+      const shared = config.sandbox.gateway.providers[auth.provider];
+      if (id !== "codex" || config.sandbox.mode !== "linux" || !shared?.gateway || !shared.baseUrl.startsWith("https://") ||
+          !shared.baseUrl.endsWith("/v1/executor/codex-plan") || shared.spare?.length || raw.ownerUserIds?.length !== 1 || !raw.defaultModel)
+        problems.push(label + " — личная подписка Codex требует одного владельца, Linux, defaultModel и отдельного HTTPS-маршрута без резерва");
+      else engine.auth.plan = {baseUrl:shared.baseUrl,keyFile:shared.keyFile};
+    }
   } else engine.auth = {type: "none"};
   // The program's own cost figure is its price list (Claude Code counts by the prices of Claude): true only for a program
   // that talks to its own provider at that provider's prices. Through the gateway of another provider or by a subscription

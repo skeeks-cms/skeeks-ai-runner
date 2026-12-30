@@ -4,6 +4,7 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {dirname, join} from "node:path";
 import {Stop} from "./run.mjs";
 import {createMcpServer} from "./mcp.mjs";
+import {planCatalog} from "./codex-catalog.mjs";
 import {browserUnavailable, runTools} from "./tools.mjs";
 import {withoutFiles} from "./brief.mjs";
 import {drawnLine} from "./drawing.mjs";
@@ -266,10 +267,11 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
   let currentUser = null;
   if (run.target) try { currentUser = (await run.api("/tools/cms_ai_current_user_get", {})).data; } catch (error) { if (error instanceof Stop) throw error; }
   const tools = runTools(s);
-  const gatewayOf = ctx => {
+  const gatewayOf = async (ctx,signal) => {
     if (engine.auth.type !== "gateway") return null;
     if (!ctx.gateway) throw Object.assign(new Error("Для движка «" + engine.id + "» не настроен шлюз ключей (sandbox.gateway.providers." + engine.auth.provider + ")."), {engineFailure: true});
-    return {url: ctx.gateway.url + "/" + engine.auth.provider, token: ctx.gateway.token};
+    const catalog = engine.auth.plan ? await planCatalog(engine.auth.plan,run.pass,s.model || engine.defaultModel,signal) : null;
+    return {url: ctx.gateway.url + "/" + engine.auth.provider, token: ctx.gateway.token, catalog};
   };
   const policy = resumed ? "Поручение продолжается после перезапуска исполнителя: твоя работа была прервана. Файлы в папке остались в том состоянии, до которого ты дошёл. Проверь, что уже сделано, и продолжи с этого места; сделанное не повторяй."
     : interrupted ? "Поручение было прервано сбоем исполнителя и передано заново. Файлы в папке остались в том состоянии, до которого дошла прошлая попытка. Проверь, что уже сделано, и продолжи; сделанное не повторяй." : "";
@@ -441,7 +443,7 @@ export async function folderLoop(s, message, {messageId, outcome = null, resumed
             built = await engine.launch({ctx, context, home: p.join(ctx.engineDir, engine.home), homeReal: home, session, resumed: !!resumed || interrupted,
               model: s.model || engine.defaultModel || undefined, effort: s.effort || undefined, message: text.message,
               prompt: continuing || room ? text.prompt : firstPrompt(ctx, text.prompt),
-              draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: (room?.tools ?? tools).map(tool => tool.name)}, gateway: gatewayOf(ctx)});
+              draftReal: ws.draftDir, mcp: {url: ctx.services.mcp.url + "/mcp", token: mcp.token, tools: (room?.tools ?? tools).map(tool => tool.name)}, gateway: await gatewayOf(ctx,signal)});
             for (const dir of built.dirs ?? []) await mkdir(join(home, ...dir.split("/")), {recursive: true, mode: 0o700});
             for (const [name, content] of Object.entries(built.files ?? {})) {
               const path = join(home, ...name.split("/"));
