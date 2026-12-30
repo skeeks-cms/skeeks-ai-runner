@@ -12,7 +12,8 @@
 #   1. Node.js from the publisher's archive (checksum pinned here) → /usr/local/lib/nodejs, links in /usr/local/bin;
 #      under /usr, so the closed environment sees it without a word in the settings;
 #   2. Claude Code (the program of the profile claude-deepseek) → /opt/skeeks-ai/engines/claude, pinned version;
-#   3. the helper that puts the DeepSeek key into its file: /usr/local/sbin/skeeks-ai-deepseek-key;
+#   3. more programs for documents (README, «Средства движков»): archives, PDF repair and compression, old Word and Excel;
+#      LibreOffice — only on a machine from 8 GB of memory with 20 GB of free disk (SKAI_OFFICE=1 or 0 decides otherwise);
 #   4. ops/install.sh --browser with the limits counted below: packages, the service user, folders, the unit,
 #      the closed environment, the browser;
 #   5. a draft of the settings of a node (config/node.example.json with the counted numbers) in place of the general
@@ -37,7 +38,6 @@ CONFIG="$ETC/executor.json"
 NODE_HOME="/usr/local/lib/nodejs/node-v$NODE_VERSION-linux-x64"
 ENGINES=/opt/skeeks-ai/engines
 CLAUDE="$ENGINES/claude"
-KEY_TOOL=/usr/local/sbin/skeeks-ai-deepseek-key
 MODE=install
 case "${1:-}" in
   "") ;; --check) MODE=check;; --versions) MODE=versions;;
@@ -59,7 +59,7 @@ if [ "$MODE" = versions ]; then
   say "Claude Code: $(v="$(claude_version)"; echo "${v:-нет}")"
   say "Playwright: $(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$ENGINES/playwright/node_modules/playwright/package.json" 2>/dev/null || echo нет)"
   say "Chromium: $(ls "$ENGINES/playwright/browsers" 2>/dev/null | grep '^chromium-' | paste -sd, || echo нет)"
-  for name in bubblewrap restic git python3 python3-pil python3-numpy python3-docx python3-openpyxl python3-lxml python3-pypdf weasyprint poppler-utils tesseract-ocr tesseract-ocr-rus imagemagick fonts-noto-core; do
+  for name in bubblewrap restic git python3 python3-pil python3-numpy python3-docx python3-openpyxl python3-lxml python3-pypdf weasyprint poppler-utils tesseract-ocr tesseract-ocr-rus imagemagick fonts-noto-core qpdf ghostscript catdoc antiword libreoffice-writer-nogui; do
     say "$name: $(pkg "$name")"
   done
   exit 0
@@ -126,10 +126,15 @@ else
   have "поставлено: Claude Code $CLAUDE_VERSION"
 fi
 
-# --- 3. the key helper ---
-if cmp -s "$HERE/deepseek-key.sh" "$KEY_TOOL"; then have "$KEY_TOOL"
-elif [ "$MODE" = check ]; then need "$KEY_TOOL (из ops/deepseek-key.sh)"
-else install -m 0700 -o root -g root "$HERE/deepseek-key.sh" "$KEY_TOOL"; have "$KEY_TOOL записан"; fi
+# --- 3. more programs for documents ---
+DOCS=(zip unzip 7zip file jq qpdf ghostscript catdoc antiword python3-xlrd libxml2-utils)
+FREE=$(($(stat -f -c '%a * %S' /) / 1073741824))
+OFFICE="${SKAI_OFFICE:-$([ "$TOTAL" -ge 7600 ] && { [ "$FREE" -ge 20 ] || [ "$(pkg libreoffice-writer-nogui)" != нет ]; } && echo 1 || echo 0)}"
+[ "$OFFICE" = 1 ] && DOCS+=(libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui) || say "LibreOffice не ставится: мало памяти или места (SKAI_OFFICE=1 — всё равно поставить)"
+LACK=(); for name in "${DOCS[@]}"; do [ "$(pkg "$name")" != нет ] || LACK+=("$name"); done
+if [ "${#LACK[@]}" = 0 ]; then have "программы документов: ${DOCS[*]}"
+elif [ "$MODE" = check ]; then need "программы документов: ${LACK[*]}"
+else apt-get update -q; apt-get install -y -q --no-install-recommends "${LACK[@]}"; have "поставлено: ${LACK[*]}"; fi
 
 # --- 4. the executor ---
 say "=== ops/install.sh ==="

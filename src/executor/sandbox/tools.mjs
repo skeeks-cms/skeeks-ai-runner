@@ -21,6 +21,8 @@ export const ENGINE_TOOLS = [
   {name: "weasyprint", label: "WeasyPrint", package: "weasyprint"},
   {name: "pdftotext", label: "pdftotext и pdftoppm", package: "poppler-utils"},
   {name: "tesseract", label: "Tesseract с русским", package: "tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng"},
+  // Only on a machine with room for it (ops/node.sh): its absence is not a fault.
+  {name: "soffice", label: "LibreOffice", package: "libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui", optional: true},
 ];
 
 const SCRIPT = [
@@ -33,6 +35,7 @@ const SCRIPT = [
   "command -v pdftotext >/dev/null 2>&1 && command -v pdftoppm >/dev/null 2>&1 && echo 'pdftotext 1' || echo 'pdftotext 0'",
   // Without the Russian data tesseract reads Russian scans as garbage: it counts only with «rus».
   "command -v tesseract >/dev/null 2>&1 && tesseract --list-langs 2>/dev/null | grep -qx rus && echo 'tesseract 1' || echo 'tesseract 0'",
+  "command -v soffice >/dev/null 2>&1 && echo 'soffice 1' || echo 'soffice 0'",
 ].join("\n");
 
 /** {ok, found: {name: version|true|false}, missing: [{label, package}], text} — or {skipped} without isolation. */
@@ -54,8 +57,8 @@ export async function probeTools(sandbox) {
       const [name, value] = line.trim().split(/\s+/);
       if (name) found[name] = value === "0" ? false : value === "1" ? true : value;
     }
-    const missing = ENGINE_TOOLS.filter(tool => !found[tool.name]);
-    const text = ENGINE_TOOLS.map(tool => tool.label + (found[tool.name] ? (typeof found[tool.name] === "string" ? " " + found[tool.name] : "") : " — нет")).join(", ") +
+    const missing = ENGINE_TOOLS.filter(tool => !found[tool.name] && !tool.optional);
+    const text = ENGINE_TOOLS.filter(tool => found[tool.name] || !tool.optional).map(tool => tool.label + (found[tool.name] ? (typeof found[tool.name] === "string" ? " " + found[tool.name] : "") : " — нет")).join(", ") +
       (missing.length ? "; поставить на машине: " + missing.map(tool => tool.package).join(" ") + " (ops/install.sh)" : "");
     return {ok: !missing.length, found, missing, text};
   } finally {
@@ -71,7 +74,8 @@ export function documentsLine(found) {
   if (!found) return null;
   const pdf = [found.weasyprint ? "создавай из HTML через weasyprint (шрифт Noto Sans)" : null, found.pdftotext ? "читай pdftotext и pdftoppm" : null, found.pypdf ? "склеивай pypdf" : null].filter(Boolean);
   const kinds = [found.docx ? "Word — python-docx" : null, found.openpyxl ? "Excel — openpyxl" : null, pdf.length ? "PDF — " + pdf.join(", ") : null].filter(Boolean);
-  if (!kinds.length && !found.tesseract) return null;
-  return "- Для документов всё уже установлено, ничего не ставь: " + [kinds.join(", "), found.tesseract ? "сканы — tesseract -l rus+eng" : null].filter(Boolean).join("; ") + "." +
+  if (!kinds.length && !found.tesseract && !found.soffice) return null;
+  return "- Для документов всё уже установлено, ничего не ставь: " + [kinds.join(", "), found.tesseract ? "сканы — tesseract -l rus+eng" : null,
+    found.soffice ? "Word, Excel и PowerPoint в PDF, старые .doc, .xls, .ppt — soffice --headless --convert-to" : null].filter(Boolean).join("; ") + "." +
     (found.pdftotext ? " Готовый документ посмотри глазами: переведи страницы в картинки в /tmp и проверь вид." : "");
 }

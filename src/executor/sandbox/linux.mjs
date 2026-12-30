@@ -35,7 +35,9 @@ const ETC = ["/etc/ssl", "/etc/ca-certificates", "/etc/ca-certificates.conf", "/
   "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types", "/etc/protocols", "/etc/services",
   // Settings the ordinary tools of the engines read (README, «Средства движков»): fonts for drawing text, ImageMagick's
   // configuration and limits, the system Python's own files (/etc/python3.12/sitecustomize.py).
-  "/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7"];
+  "/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7",
+  // Debian keeps the registry of LibreOffice here (a link from /usr/lib/libreoffice): without it soffice does not start.
+  "/etc/libreoffice"];
 /** /etc/python3 and /etc/python3.<minor> of this machine. */
 const etcPython = () => { try { return readdirSync("/etc").filter(name => /^python3(\.\d+)?$/.test(name)).map(name => "/etc/" + name); } catch { return []; } };
 const INSIDE_UID = 1000;

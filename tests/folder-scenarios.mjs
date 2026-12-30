@@ -250,7 +250,8 @@ try {
       const all = {docx: true, openpyxl: true, pypdf: true, weasyprint: true, pdftotext: true, tesseract: true};
       const line = documentsLine(all), some = documentsLine({docx: true, openpyxl: false, pdftotext: false});
       ok(line === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx, Excel — openpyxl, PDF — создавай из HTML через weasyprint (шрифт Noto Sans), читай pdftotext и pdftoppm, склеивай pypdf; сканы — tesseract -l rus+eng. Готовый документ посмотри глазами: переведи страницы в картинки в /tmp и проверь вид."
-        && some === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx." && documentsLine({numpy: true}) === null && documentsLine(null) === null && line.length < 330,
+        && some === "- Для документов всё уже установлено, ничего не ставь: Word — python-docx." && documentsLine({numpy: true}) === null && documentsLine(null) === null && line.length < 330
+        && documentsLine({...all, soffice: true}).includes("; Word, Excel и PowerPoint в PDF, старые .doc, .xls, .ppt — soffice --headless --convert-to. "),
         "documents: one short line names only the tools the environment has (" + line.length + " знаков); none — no line");
       const {instructionsText: instructions} = await import("../src/executor/folder.mjs");
       const base = {run: {target: {kind: "crm"}, targets: {}, auto: false, id: 1, hide: t => t}, site: null, siteDone: [], siteReverted: [], settled: [], files: []};

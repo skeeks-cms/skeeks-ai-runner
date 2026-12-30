@@ -622,13 +622,13 @@ const result = await launch.done;
 | `gateway.providers.<имя>` | — | `baseUrl` поставщика, `keyFile` — файл ключа (не значение), `auth`: `bearer` или `x-api-key`. Движок обращается к `<ctx.gateway.url>/<имя>/…` с маркером `ctx.gateway.token` |
 | `linux.manager`, `linux.helper` | `user`, — | Кто запускает службы (см. выше); для `system` — команда помощника |
 | `linux.readOnlyPaths` | `[]` | Что ещё видно в среде только для чтения: программы движков вне `/usr` (например `/opt/skeeks-ai/engines`) |
-| `linux.bwrap`, `linux.slice`, `linux.runtimeDir`, `linux.path`, `linux.etcPaths` | `/usr/bin/bwrap`, `skai`, каталог `RuntimeDirectory` службы, обычный `PATH`, сертификаты, библиотеки, шрифты (`/etc/fonts`), настройки ImageMagick и системного Python | Пути и имена |
+| `linux.bwrap`, `linux.slice`, `linux.runtimeDir`, `linux.path`, `linux.etcPaths` | `/usr/bin/bwrap`, `skai`, каталог `RuntimeDirectory` службы, обычный `PATH`, сертификаты, библиотеки, шрифты (`/etc/fonts`), настройки ImageMagick, LibreOffice и системного Python | Пути и имена |
 | `linux.protectGit` | `true` | `.git` папки поручения только для чтения: коммиты делает исполнитель снаружи |
 | `linux.nestedUserNamespaces` | `false` | `true` разрешает программам в среде собственные пространства имён (песочница движка вторым слоем) |
 
 ### Общий шлюз моделей
 
-Поставщик с `gateway: true` в `sandbox.gateway.providers` — это не поставщик, а шлюз студии (`skeeks-ai-gateway`). Ключа поставщика на машине тогда нет, есть свой ключ к шлюзу. Подключение сервера целиком — [docs/new-server.md](docs/new-server.md).
+Поставщик с `gateway: true` в `sandbox.gateway.providers` — это не поставщик, а шлюз студии (`skeeks-ai-gateway`). Ключа поставщика на машине тогда нет, есть свой ключ к шлюзу. Подключение сервера целиком — [docs/new-node.md](docs/new-node.md).
 
 ```json
 "deepseek": {"gateway": true, "baseUrl": "https://<шлюз>:18781/v1/executor/deepseek", "spare": ["https://<запасной>:18781/v1/executor/deepseek"], "keyFile": "…/gateway.key"}
@@ -651,6 +651,8 @@ const result = await launch.done;
 | ImageMagick | `imagemagick` (без рекомендуемых пакетов) | Преобразование, обрезка, сборка картинок |
 | Word, Excel | `python3-docx`, `python3-openpyxl`, `python3-lxml` | Чтение и создание DOCX и XLSX (формулы остаются формулами) |
 | PDF | `poppler-utils` (`pdftotext`, `pdftoppm`), `weasyprint`, `python3-pypdf` | Читать и переводить страницы в картинки; создавать из HTML; склеивать и резать |
+| Архивы, починка и сжатие PDF, старые Word и Excel | `zip unzip 7zip file jq qpdf ghostscript catdoc antiword python3-xlrd libxml2-utils` (ставит `ops/node.sh`) | Разобрать присланный архив, уменьшить PDF, прочитать `.doc` и `.xls` |
+| LibreOffice без интерфейса | `libreoffice-writer-nogui`, `-calc-nogui`, `-impress-nogui` (ставит `ops/node.sh` на машине от 8 ГБ) | Точный перевод Word, Excel и PowerPoint в PDF и старых форматов в новые. Необязателен: без него `check` нехватки не называет. Среде нужна папка `/etc/libreoffice` (есть в `linux.etcPaths` по умолчанию) |
 | Сканы | `tesseract-ocr`, `tesseract-ocr-rus`, `tesseract-ocr-eng` | Распознавание текста по-русски и по-английски |
 | Шрифты | `fonts-dejavu-core`, `fonts-liberation`, `fonts-noto-core` | Кириллица в создаваемых PDF |
 

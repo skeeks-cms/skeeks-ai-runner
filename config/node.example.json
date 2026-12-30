@@ -30,6 +30,7 @@
     "test": {"enabled": false}
   },
   "browser": {"enabled": true, "playwright": "/opt/skeeks-ai/engines/playwright/node_modules/playwright", "channel": ""},
+  "images": {"provider": "executor", "executor": {"url": "https://studio.crm.example:18765", "keyFile": "/etc/skeeks-ai-executor/keys/draw.key"}},
   "attachments": {"python": "python3"},
   "workspaces": {"root": "/var/lib/skeeks-ai-executor/workspaces", "git": "git", "maxFileMb": 50, "maxArchiveMb": 200,
     "quota": {"projectMb": 2048, "draftMb": 500, "diskFullPercent": 85},
@@ -39,8 +40,8 @@
     "mode": "linux",
     "requireIsolation": true,
     "limits": {"timeoutSeconds": 3600, "memoryMb": 0, "cpuPercent": 150, "tasks": 256, "diskMb": 2048, "fileMb": 50, "tmpMb": 256},
-    "network": {"allow": [], "deny": ["localhost", "crm.example"], "internet": "read"},
-    "gateway": {"providers": {"deepseek": {"baseUrl": "https://api.deepseek.com/anthropic", "keyFile": "/etc/skeeks-ai-executor/keys/deepseek.key", "auth": "x-api-key"}}},
+    "network": {"allow": [], "deny": ["localhost", "*.crm.example", "crm.example"], "internet": "read"},
+    "gateway": {"providers": {"deepseek": {"gateway": true, "baseUrl": "https://gateway.crm.example:18781/v1/executor/deepseek", "keyFile": "/etc/skeeks-ai-executor/keys/gateway.key"}}},
     "linux": {"manager": "user", "readOnlyPaths": ["/opt/skeeks-ai/engines"]}
   },
   "log": {"level": "info"}
